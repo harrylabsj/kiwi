@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MANIFEST_SCHEMA,
+  RELEASE_CHANNELS,
+  checkChannelResults,
   isFreshPublish,
   loadManifest,
   npmRegistryMetadata,
   parseNpmTarballFilename,
   parsePyPiFilename,
+  parseReleaseChannels,
+  selectedProducts,
   sha256Hex,
   sha512Base64,
   verifyNpmDownload,
@@ -351,6 +355,41 @@ describe("npmRegistryMetadata（npm 12 元数据响应规范化）", () => {
         /incomplete metadata for @harrylabsj\/kiwi@0\.12\.4/,
       );
     }
+  });
+
+  it("解析发布渠道：all / 子集 / 未知渠道拒绝", () => {
+    expect(parseReleaseChannels("all")).toEqual(Object.keys(RELEASE_CHANNELS));
+    expect(parseReleaseChannels("")).toEqual(Object.keys(RELEASE_CHANNELS));
+    expect(parseReleaseChannels("npm,merchant-cloud")).toEqual(["npm", "merchant-cloud"]);
+    expect(parseReleaseChannels("npm, npm")).toEqual(["npm"]);
+    expect(() => parseReleaseChannels("npm,bogus")).toThrow(/CHANNELS_INVALID/);
+  });
+
+  it("选定渠道映射到需要回读的 registry 产品", () => {
+    expect([...selectedProducts(parseReleaseChannels("npm,merchant-cloud"))].sort()).toEqual([
+      "@harrylabsj/kiwi",
+      "@harrylabsj/kiwi-merchant-cloud",
+    ]);
+    expect([...selectedProducts(["kiwi-catalog"])]).toEqual(["kiwi-catalog"]);
+  });
+
+  it("部分发布时选定渠道未成功即 fail-closed，未选渠道忽略", () => {
+    const ok = checkChannelResults({
+      channels: ["npm", "merchant-cloud"],
+      results: {
+        "publish-npm": "success",
+        "publish-kiwi-merchant-cloud": "success",
+        "publish-dsh-plugin": "skipped",
+      },
+    });
+    expect(ok).toEqual({ ok: true, problems: [] });
+
+    const bad = checkChannelResults({
+      channels: ["npm", "merchant-cloud"],
+      results: { "publish-npm": "success", "publish-kiwi-merchant-cloud": "skipped" },
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.problems.join("\n")).toMatch(/merchant-cloud: selected but publish-kiwi-merchant-cloud is skipped/);
   });
 
   it("元数据不完整不进入传播重试（立即 fail-closed，单次查询）", async () => {

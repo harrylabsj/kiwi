@@ -295,6 +295,54 @@ export async function pypiMetadata(name, version) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Release channel selection (partial publishes)
+// ---------------------------------------------------------------------------
+// The protected workflow can publish a subset of channels. The post-publish
+// verifier must then verify exactly that subset: verifying an unselected
+// channel would compare this run's freshly built manifest against a registry
+// version published by an older run and fail for the wrong reason.
+export const RELEASE_CHANNELS = Object.freeze({
+  npm: Object.freeze({ job: "publish-npm", product: "@harrylabsj/kiwi" }),
+  "dsh-plugin": Object.freeze({ job: "publish-dsh-plugin", product: "@harrylabsj/kiwi-dsh-plugin" }),
+  "merchant-cloud": Object.freeze({ job: "publish-kiwi-merchant-cloud", product: "@harrylabsj/kiwi-merchant-cloud" }),
+  "kiwi-catalog": Object.freeze({ job: "publish-kiwi-catalog", product: "kiwi-catalog" }),
+  "shopping-cli": Object.freeze({ job: "publish-shopping-cli", product: "shopping-cli" }),
+});
+
+/** Parse the workflow's `channels` input ("all" or a comma-separated list). */
+export function parseReleaseChannels(input) {
+  const raw = String(input ?? "").trim();
+  if (raw === "" || raw === "all") return Object.keys(RELEASE_CHANNELS);
+  const parts = raw.split(",").map((part) => part.trim()).filter((part) => part !== "");
+  if (parts.length === 0) throw new Error(`CHANNELS_INVALID: ${raw}`);
+  const unknown = parts.filter((part) => !Object.hasOwn(RELEASE_CHANNELS, part));
+  if (unknown.length > 0) throw new Error(`CHANNELS_INVALID: unknown channel(s) ${unknown.join(", ")}`);
+  return [...new Set(parts)];
+}
+
+/** Products whose registry downloads must be verified for the given channels. */
+export function selectedProducts(channels) {
+  return new Set(channels.map((channel) => RELEASE_CHANNELS[channel].product));
+}
+
+/**
+ * Fail closed when a *selected* channel did not publish successfully.
+ * `results` maps job id to the job's `result` (success/failure/skipped/cancelled).
+ * Unselected channels are ignored on purpose: they are expected to be skipped.
+ */
+export function checkChannelResults({ channels, results }) {
+  const problems = [];
+  for (const channel of channels) {
+    const { job } = RELEASE_CHANNELS[channel];
+    const result = results?.[job];
+    if (result !== "success") {
+      problems.push(`${channel}: selected but ${job} is ${result ?? "missing"} (expected success)`);
+    }
+  }
+  return { ok: problems.length === 0, problems };
+}
+
 /** Read the package/package.json inside an npm tarball. */
 export function npmTarballPackageJson(tarballPath) {
   const stdout = execFileSync("tar", ["-xOf", tarballPath, "package/package.json"], {
