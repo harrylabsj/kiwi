@@ -17,6 +17,10 @@ Project limits are plain<=256MiB (including actual expanded npm TAR budget), eac
 
 The default five registry jobs, protected kiwi-release human review/OIDC, immutable downloaded bundle, signing/provenance and idempotent published-version skip remain owned by the release workflow. No npm publish, dispatch, push, production upgrade, Docker, real merchant/provider/key/model charge, old DB migration or in-review platform asset operation is performed by these candidate builders. Registry success alone does not authorize deployment or WorkBuddy resubmission.
 
+## Partial-channel publishes (2026-11-29 fix)
+
+`verify-registry` used to be skipped whenever any `publish-*` job was skipped, so a partial publish (`channels=npm,merchant-cloud` and the like) silently lost its fail-closed registry verification. The job now runs with `!cancelled()` for `publish=true`, a gate step (`scripts/verify-release-channels.mjs`) fails it when a *selected* channel's publish job did not succeed, and `scripts/verify-registry-downloads.mjs` verifies only the selected channels via `VERIFY_CHANNELS` (the build manifest still contains every channel's artifacts).
+
 ## R1 independent-control corrections
 
 The original a668 source contract and A402 5-pass/3-fail controls remain archived. Tool admission now compares all 1942 regular files from the exact official npm12.2.0 tarball (SHA512 SRI and per-file path/size/SHA), not the entire locally cached directory. Corepack locator is optional and strictly bound to the same official hash/name/version/bin format; ordinary global npm without it passes. Unknown extras and any original payload byte change reject. The local release tool is an owned copy with only the 18 already observed generated Python cache files removed from that copy; no home/global cache is modified and no arbitrary pyc or malicious same-UID injection safety is claimed.

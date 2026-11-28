@@ -78,10 +78,10 @@ on:
         description: >-
           Comma-separated publish channels when publish=true: all (default),
           npm, dsh-plugin, merchant-cloud, kiwi-catalog, shopping-cli.
-          Non-selected channels are skipped. verify-registry only runs for a
-          full "all" publish: the built manifest contains unpublished
-          artifacts for skipped channels, so a partial run must verify its
-          own channel manually.
+          Non-selected channels are skipped, and verify-registry verifies
+          exactly the selected channels (fail closed). A partial run still
+          fixes the publish receipts in its own channel; unselected channels
+          keep whatever the registry already serves.
         required: false
         default: "all"
         type: string
@@ -886,7 +886,10 @@ jobs:
   verify-registry:
     name: Verify npm and PyPI downloads after publish (fail closed)
     needs: [publish-npm, publish-dsh-plugin, publish-kiwi-merchant-cloud, publish-kiwi-catalog, publish-shopping-cli]
-    if: inputs.publish == true
+    # A partial publish skips the unselected publish jobs. Without !cancelled()
+    # the implicit needs-success() would skip this fail-closed verification too,
+    # which is how the "verify-registry always skipped" defect hid itself.
+    if: ${{ !cancelled() && inputs.publish == true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -912,8 +915,17 @@ jobs:
           npm install --global npm@12.2.0
           node scripts/check-install-toolchain.mjs "$(npm --version)"
 
+      - name: Fail closed when a selected channel did not publish
+        env:
+          CHANNELS: ${{ inputs.channels }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/verify-release-channels.mjs
+
       - name: Verify registry downloads against built manifest (fail closed)
         env:
+          # Partial publishes verify only the selected channels; the build
+          # manifest always contains every channel's artifacts.
+          VERIFY_CHANNELS: ${{ inputs.channels }}
           # 本 run 真实发布的版本才用新构建 manifest 对比字节；幂等跳过的版本
           # registry 上是历史 run 构建（wheel/sdist 含打包时间戳，重建不保证
           # 逐字节一致），只校验 registry 自身摘要一致性。env 缺失默认 strict。

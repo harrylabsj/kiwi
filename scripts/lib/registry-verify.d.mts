@@ -72,3 +72,22 @@ export function pypiMetadata(name: string, version: string): Promise<{
 }>;
 
 export function npmTarballPackageJson(tarballPath: string): NpmTarballIdentity;
+
+// ---------------------------------------------------------------------------
+// Release channel selection (partial publishes)
+// ---------------------------------------------------------------------------
+export type ReleaseChannel = "npm" | "dsh-plugin" | "merchant-cloud" | "kiwi-catalog" | "shopping-cli";
+
+export const RELEASE_CHANNELS: Readonly<Record<ReleaseChannel, { job: string; product: string }>>;
+
+export function parseReleaseChannels(input: string | undefined | null): ReleaseChannel[];
+export function selectedProducts(channels: readonly ReleaseChannel[]): Set<string>;
+
+export interface ChannelResultsCheck {
+  ok: boolean;
+  problems: string[];
+}
+export function checkChannelResults(options: {
+  channels: readonly ReleaseChannel[];
+  results: Record<string, string | undefined>;
+}): ChannelResultsCheck;
