@@ -1,6 +1,6 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署核验为 2026-11-28（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署核验为 2026-11-29（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
@@ -13,6 +13,16 @@
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-11-29 kiwi 0.12.42 生产部署（kiwi-hk，0.12.41 → 0.12.42）
+
+- 部署前快照 `backups/pre-0.12.42-final-20261129-0715.tgz`（data+config）。
+- Veyquo runtime：官方 registry tarball（SHA-1 `2f0b309d…` 与 registry 元数据、发布日志一致）建 `releases/kiwi-0.12.42-20261129-0715`；新 drop-in `10-kiwi-runtime-0.12.42.conf` 生效，旧 `10-kiwi-runtime-0.12.41.conf` 改名 `.disabled-20261129-0715` 保留回滚。
+- Veyquo workbench：`releases/kiwi-0.12.42-workbench-20261129-0715`，drop-in 同样切换并保留旧配置。
+- 网关：`/opt/kiwi-gateway/app` 升级到 0.12.42（tarball SHA-1 复核一致，`--version` 输出 0.12.42），旧版保留 `app.prev-20261129-0715`。
+- 验证：kiwi-gateway、kiwi-merchant-v2、kiwi-workbench、kiwi-catalog 均 active；网关 `/health` 与两个 OAuth metadata 200；Veyquo agent-card 200、`/a2a` 405（预期）、`/merchant/` 200；catalog 0.5.31 未变；四服务近 10 分钟 error 日志为空。
+- 部署后端到端复验：对生产目录 + Veyquo 重新跑通 search → quote → negotiation（一轮 clarification）→ preaccept → agreement（条款核验一致）→ handoff（成交入口 `https://item.jd.com/100184922885.html`），非约束 agreement `agreement-01a22470-eaa8-724d-82fd-824047162623`；未下单/未付款/未锁库存。复验回执未写回 `build-inputs/`（避免改动已冻结源码契约），仅记台账。
+- 未变/未做：catalog 0.5.31 与 admin 0.2.32 未改动；WorkBuddy 除开通顾问 0.2.0 提交审核外未更新；`verify-registry` 缺陷未修。
 
 ## 2026-11-28 kiwi 0.12.42 / Merchant Cloud 0.12.42 发布（WorkBuddy 开通顾问资产 + 云端工作台策略修复）
 
