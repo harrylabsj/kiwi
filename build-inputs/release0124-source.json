@@ -250,7 +250,7 @@
     },
     {
       "path": "build-inputs/release-acceptance.json",
-      "sha256": "sha256:da2fd69bcffdc53d5a8cd3ea8ee18bde5910f06e59c1ebee8c9d3418f6e53461"
+      "sha256": "sha256:72c893ac4b4df46cb5e8953d0f5458a576eed4b13ad96757899ff44ed3450a77"
     },
     {
       "path": "build-inputs/release0124-npm12-payload.json",
