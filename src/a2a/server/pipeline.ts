@@ -735,10 +735,15 @@ export class InboundPipeline {
     const wire = validateWireEnvelope(payload.wire_payload);
     if (wire.action !== "rfq" || wire.actor !== "buyer" || wire.message_id !== ref.message_id ||
         wire.negotiation_id !== ref.negotiation_id || wire.digest !== ref.wire_digest) return null;
-    // 不将旧结果冒充当前结果：查该协商的后续事件（拒绝/取消/还价等），
-    // 若账本里已有更新的任务状态则覆盖状态但保留回执内容（provenance 不丢）；
-    // 没有后续状态事件时返回原历史快照（内存优先）。
-    const rich = this.tasks.get(task.id, owner) ?? task;
+    // 不将旧结果冒充当前结果。内存命中直接返回当前任务：商家侧任务状态流转（取消/完成/拒绝）目前只
+    // 存在于内存（TaskRegistry），账本仅记录 intake 状态——若内存命中时仍用
+    // 账本覆盖，会把已取消等较新的内存状态倒退回 intake 快照（例如买家取消后
+    // 经回执读出 submitted）。验收修订（2026-11-29）：覆盖仅限内存 miss。
+    const inMemory = this.tasks.get(task.id, owner);
+    if (inMemory !== null) return inMemory;
+    // 内存 miss（重启恢复）才回退账本：查该协商该任务的后续事件，取最新
+    // task_state 覆盖 intake 快照（账本有而内存无的持久事实）；没有后续状态
+    // 事件时返回原历史快照。
     let latestState: string | undefined;
     for (const entry of this.ledger.verifiedEvents(ref.negotiation_id)) {
       if (entry.remote_task_id !== task.id) continue;
@@ -747,10 +752,10 @@ export class InboundPipeline {
       const state = result === undefined ? undefined : result["task_state"];
       if (typeof state === "string" && isKnownTaskState(state)) latestState = state;
     }
-    if (latestState !== undefined && latestState !== rich.status.state) {
-      return { ...rich, status: { ...rich.status, state: latestState as A2ATask["status"]["state"] } };
+    if (latestState !== undefined && latestState !== task.status.state) {
+      return { ...task, status: { ...task.status, state: latestState as A2ATask["status"]["state"] } };
     }
-    return rich;
+    return task;
   }
 
   /** ListTasks（issue 10 / TCK CORE-LIST）：返回**本人**任务列表。 */
