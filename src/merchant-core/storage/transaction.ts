@@ -173,7 +173,13 @@ function hasLiveTransaction(db: DatabaseSync): boolean {
     if (isNestedTransactionError(error)) return true;
     throw error;
   }
-  db.exec("rollback"); // close only our newly opened, empty probe
+  try {
+    db.exec("rollback"); // close only our newly opened, empty probe
+  } catch {
+    // 空探针事务的 rollback 实际不会失败；万一失败按「仍有 live 事务」
+    // fail-closed，让后续写路径自己暴露真实状态而不是误判边界已死。
+    return true;
+  }
   return false;
 }
 

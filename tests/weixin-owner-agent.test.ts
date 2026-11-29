@@ -39,7 +39,8 @@ describe("WeChat owner Pi decider (offline only)", () => {
     for (let i = 0; i < 4; i++) await expect(decide(turn, signal)).rejects.toMatchObject({ code: "invalid_response" });
   });
 
-  it("refuses writes, arbitrary recipients, out-of-range ordinals, and multiple actions in one response", async () => {    const arrays = [
+  it("refuses writes, arbitrary recipients, out-of-range ordinals, and multiple actions in one response", async () => {
+    const arrays = [
       [fauxToolCall("publish_quote", {})],
       [fauxToolCall(ACTION, { action: "list", to: "other" })],
       [fauxToolCall(ACTION, { action: "draft", ordinal: 4 })],

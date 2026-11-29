@@ -3,8 +3,8 @@
  * 原地升级的文件手术脚本（供 kiwi-cloud-deploy 技能在升级流程第 4 步调用）。
  *
  * 只做一件事：把一个已校验过的新版本部署目录里的**程序文件**替换进既有发布目录，
- * 并逐字节保留 cloud.config.json 与 pilot/merchant.yaml；替换前把旧程序文件**移入**
- * 备份目录（rename，不产生删除事件），再把新文件拷入。
+ * 并逐字节保留 cloud.config.json 与 pilot/merchant.yaml；替换采用 copy-then-swap
+ * （新文件先拷到同目录临时名，旧文件移入备份目录，临时名再原子就位）。
  *
  * 为什么用移动而不是删除：WorkBuddy 对同一命令里的大量删除（阈值 50）会拦截，
  * 逐文件 rmSync 会触发「批量删除 1949 项」高风险确认；移动既保留回退点，又不触发该拦截。
@@ -15,7 +15,8 @@
  * 用法：
  *   node upgrade-in-place.mjs --publish-dir <绝对路径> --staged <新版本包目录绝对路径> [--dry-run]
  *
- * 退出码：0 成功（含 --dry-run），1 前置条件/校验失败。
+ * 退出码：0 成功（含 --dry-run），1 前置条件/校验失败或替换中途失败（后者输出含
+ * 回退指引的失败回执）。
  */
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync } from "node:fs";
@@ -142,31 +143,56 @@ mkdirSync(backupDir, { recursive: true });
 cpSync(configPath, path.join(backupDir, "cloud.config.json"));
 cpSync(path.join(publishDir, "pilot"), path.join(backupDir, "pilot"), { recursive: true, preserveTimestamps: true });
 
-// 2) 只替换程序文件：旧的先移走，新的再拷入。
+// 2) 只替换程序文件：copy-then-swap——先把新文件拷到同目录临时名（同一文件系统内
+//    rename 原子切换），旧的移入备份目录，临时名再就位。任何一步失败都输出失败
+//    回执（含 backup_dir 与已移动清单的回退指引），不留下无指引的混合状态。
+const TMP_SUFFIX = ".kiwi-upgrade-tmp";
 const movedIntoBackup = [];
 const notReplaced = [];
-for (const rel of REPLACED) {
-  const target = path.join(publishDir, rel);
-  const source = path.join(stagedDir, rel);
-  if (!existsSync(source)) {
-    // contracts/scripts 在新版本里可能不存在：保留现网副本，不制造空洞。
-    notReplaced.push(rel);
-    continue;
+const failureReceipt = (error) => ({
+  ...receipt,
+  status: "failed",
+  error: error instanceof Error ? error.message : String(error),
+  backup_mode: "move",
+  moved_into_backup: movedIntoBackup,
+  not_replaced: notReplaced,
+  rollback: {
+    backup_dir: backupDir,
+    how: `把备份目录里的程序文件条目移动回发布目录（rename），并删除发布目录里残留的 *${TMP_SUFFIX} 临时文件；保留文件无需回退；云数据目录不在备份范围内`,
+    entries: movedIntoBackup,
+  },
+});
+try {
+  for (const rel of REPLACED) {
+    const target = path.join(publishDir, rel);
+    const source = path.join(stagedDir, rel);
+    if (!existsSync(source)) {
+      // contracts/scripts 在新版本里可能不存在：保留现网副本，不制造空洞。
+      notReplaced.push(rel);
+      continue;
+    }
+    const tmp = `${target}${TMP_SUFFIX}`;
+    cpSync(source, tmp, { recursive: true, preserveTimestamps: true });
+    if (existsSync(target)) {
+      const saved = path.join(backupDir, rel);
+      mkdirSync(path.dirname(saved), { recursive: true });
+      renameSync(target, saved);
+      movedIntoBackup.push(rel);
+    }
+    renameSync(tmp, target);
   }
-  if (existsSync(target)) {
-    const saved = path.join(backupDir, rel);
-    mkdirSync(path.dirname(saved), { recursive: true });
-    renameSync(target, saved);
-    movedIntoBackup.push(rel);
+  const liveLock = path.join(publishDir, "package-lock.json");
+  const tmpLock = `${liveLock}${TMP_SUFFIX}`;
+  cpSync(lockSource, tmpLock);
+  if (existsSync(liveLock)) {
+    renameSync(liveLock, path.join(backupDir, "package-lock.json"));
+    movedIntoBackup.push("package-lock.json");
   }
-  cpSync(source, target, { recursive: true, preserveTimestamps: true });
+  renameSync(tmpLock, liveLock);
+} catch (error) {
+  process.stdout.write(`${JSON.stringify(failureReceipt(error), null, 2)}\n`);
+  process.exit(1);
 }
-const liveLock = path.join(publishDir, "package-lock.json");
-if (existsSync(liveLock)) {
-  renameSync(liveLock, path.join(backupDir, "package-lock.json"));
-  movedIntoBackup.push("package-lock.json");
-}
-cpSync(lockSource, liveLock);
 
 // 3) 复核保留文件未被改动。
 const after = {

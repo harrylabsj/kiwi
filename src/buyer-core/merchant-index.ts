@@ -156,7 +156,9 @@ export class KiwiCatalogMerchantIndex {
       return exact;
     }
     const retried = await this.searchCatalog(alternate, opts);
-    retried.diagnostics.notes.push("原词未命中，已按同一商品词的直撇号拼写补查。");
+    retried.diagnostics.notes.push(
+      "原词未命中，已按同一商品词的直撇号拼写补查。 / No match for the original spelling; retried with the ASCII-apostrophe spelling.",
+    );
     this.searchNotes = [...retried.diagnostics.notes];
     return retried;
   }

@@ -4755,8 +4755,10 @@ export function createMerchantManagementApiHandler(
             ...(record["price"] === undefined || record["price"] === null || record["price"] === "" ? ["价格"] : []),
           ];
           if (required.length) missing.push(`第 ${index + 1} 行缺少必填信息：${required.join("、")}`);
+          // 库存未知不得写成 0：0 会被报价门禁视为无库存并恒拒绝（unknown 语义走 needs_confirmation）。
+          // null / 空白串统一归一为「未填写」（删除字段），与 parseProductTable 的 number 校验对齐。
           const stock = record["stock"];
-          return stock == null || (typeof stock === "string" && !stock.trim()) ? { ...record, stock: 0 } : record;
+          return stock == null || (typeof stock === "string" && !stock.trim()) ? { ...record, stock: undefined } : record;
         });
         if (missing.length) throw new ProductTableError("PRODUCT_TABLE_INVALID", missing.join("；"));
         inputTable = { ...rawTable, products };
@@ -4767,7 +4769,7 @@ export function createMerchantManagementApiHandler(
         if (!price.lossless || !Number.isSafeInteger(price.amount_minor)) {
           throw new ProductTableError("PRODUCT_TABLE_INVALID", `第 ${index + 1} 行价格须为可精确表示的两位小数，不能自动舍入`);
         }
-        if (!Number.isSafeInteger(record.stock)) {
+        if (record.stock !== undefined && (!Number.isSafeInteger(record.stock) || record.stock < 0)) {
           throw new ProductTableError("PRODUCT_TABLE_INVALID", `第 ${index + 1} 行库存须为安全范围内的非负整数`);
         }
       }
@@ -4910,7 +4912,6 @@ export function createMerchantManagementApiHandler(
         : { kind: "xlsx", bytes: new Uint8Array(buffer) },
       {
         merchantId: options.merchantId,
-        defaultMissingStock: true,
         platformRules: await resolvePlatformRules(options),
         now: () => now(),
       },

@@ -61,6 +61,20 @@ function legacyOwnerAgent(profile: AgentProfile, env: Env): ReadyAgent | undefin
 /** 启动时读取本地配置，不探测网络，不关闭原有回信或数据授权门。 */
 export function resolveWeixinOwnerAgent(profile: AgentProfile, env: Env, config?: OwnerModelConfig, dataDir?: string,
   streamFn?: StreamFn): WeixinOwnerAgent {
+  const agent = resolveAgentState(profile, env, config, dataDir, streamFn);
+  if (agent.state === "unavailable") {
+    // 运维可观测性：模型对话被显式开启（KIWI_WEIXIN_OWNER_AGENT）但配置不可用
+    // 时 fail-closed——UI 有提示，但 stdout/stderr 无信号时运维只看到「回信停了」。
+    process.stderr.write(
+      `⚠️ [kiwi] 店主对话模型不可用（reason=${agent.reason ?? "unknown"}）：` +
+        "模型驱动的店主回信处于关闭状态，请检查模型配置或凭据。\n",
+    );
+  }
+  return agent;
+}
+
+function resolveAgentState(profile: AgentProfile, env: Env, config: OwnerModelConfig | undefined, dataDir: string | undefined,
+  streamFn?: StreamFn): WeixinOwnerAgent {
   if (profile.role !== "merchant") return { state: "unavailable", reason: "invalid_config" };
   if (config === undefined) return legacyOwnerAgent(profile, env) ?? { state: "unavailable", reason: "not_configured" };
   if ("api_key_env" in config) {

@@ -97,7 +97,7 @@ describe("product CLI command tree (D0)", () => {
     expect(stdout).toContain("merchant publish");
   });
 
-  it("inspects an existing merchant outbox and only requeues one blocked receipt in its scope", async () => {
+  it("inspects an existing merchant outbox across all scopes and requeues blocked receipts", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "kiwi-outbox-cli-"));
     const dbPath = path.join(dir, "a2a", "commerce-receipt-outbox.sqlite");
     const cmd = ["merchant", "receipt-outbox", "--data-dir", dir];
@@ -119,13 +119,14 @@ describe("product CLI command tree (D0)", () => {
       }
       const status = await run([...cmd, "status"]);
       expect(status.code).toBe(EXIT.OK);
-      expect(JSON.parse(status.stdout)).toEqual({ ok: true, pending: 0, blocked: 1, blocked_event_ids: ["event-a"] });
-      expect((await run([...cmd, "retry", "event-b"])).code).toBe(EXIT.CONFIG);
+      // 巡检覆盖全部 scope：runtime 使用非空 scope 时 CLI 不再误报 pending: 0。
+      expect(JSON.parse(status.stdout)).toEqual({ ok: true, pending: 0, blocked: 2, blocked_event_ids: ["event-a", "event-b"] });
+      expect((await run([...cmd, "retry", "event-b"])).code).toBe(EXIT.OK);
       expect((await run([...cmd, "retry", "event-a"])).code).toBe(EXIT.OK);
       expect((await run([...cmd, "retry", "event-a"])).code).toBe(EXIT.CONFIG);
-      expect(JSON.parse((await run([...cmd, "status"])).stdout)).toEqual({ ok: true, pending: 1, blocked: 0, blocked_event_ids: [] });
+      expect(JSON.parse((await run([...cmd, "status"])).stdout)).toEqual({ ok: true, pending: 2, blocked: 0, blocked_event_ids: [] });
       const other = new ReceiptOutbox({ dbPath, now, reporterScope: "other" });
-      try { expect(other.blockedEventIds()).toEqual(["event-b"]); } finally { other.close(); }
+      try { expect(other.blockedEventIds()).toEqual([]); } finally { other.close(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

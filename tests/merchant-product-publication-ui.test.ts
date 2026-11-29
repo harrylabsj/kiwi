@@ -298,7 +298,7 @@ async function startProductEdit(mounted: Awaited<ReturnType<typeof mount>>) {
 }
 
 describe("商品直接编辑与发布", () => {
-  it("未填写和明确为 0 的库存均显示 0；规格完整展示并转义", async () => {
+  it("未填写库存显示「未知」，明确为 0 显示 0；规格完整展示并转义", async () => {
     const { context } = await mount();
     const html = runInContext(`renderProducts([
       {sku:'A',title:'<商品>',stock:null,public_details:{}},
@@ -307,7 +307,8 @@ describe("商品直接编辑与发布", () => {
       {sku:'D',title:'未填写库存'}
     ],{canPublish:true,known:true,published:{}})`, context) as string;
     expect(html).toContain('<th>库存</th>');
-    expect(html.match(/<td>0<\/td>/g)).toHaveLength(3);
+    expect(html.match(/<td>未知<\/td>/g)).toHaveLength(2);
+    expect(html.match(/<td>0<\/td>/g)).toHaveLength(1);
     expect(html).toContain('<td>5 件</td>');
     expect(html).toContain('商品简介'); expect(html).toContain('供货说明'); expect(html).toContain('更新时间');
     expect(html).toContain('&lt;简介&gt;'); expect(html).toContain('修改</button>');
@@ -322,11 +323,11 @@ describe("商品直接编辑与发布", () => {
     expect(html).toContain('id="product-detail-overview"');
     expect(html).toContain('id="product-edit-stock" min="0" step="1"');
     expect(runInContext('delete productEdit.table.products[0].stock; renderProductEditor()', m.context))
-      .toContain('id="product-edit-stock" min="0" step="1" value="0"');
+      .toContain('id="product-edit-stock" min="0" step="1" value=""');
     await runInContext('cancelProductEdit()', m.context);
     expect(m.posts).toEqual([]); expect(runInContext('productEdit',m.context)).toBeNull();
   });
-  it("名称和价格为空阻止保存，库存留空按 0 保存；保存不自动发布", async () => {
+  it("名称和价格为空阻止保存，库存留空保留未知语义；保存不自动发布", async () => {
     const m = await mount(); await startProductEdit(m);
     for (const key of ['title','price']) {
       const value = m.elements['product-edit-'+key]!.value;
@@ -348,7 +349,8 @@ describe("商品直接编辑与发布", () => {
     expect(m.posts).toHaveLength(2);
     const body=m.posts[0]!.body;
     expect(body['base_digest']).toBe('sha256:edit-base');
-    expect(body['table']).toMatchObject({products:[{sku:'SKU-1',stock:0,price:0,public_details:{overview:'原简介',capacity:'450 mL'}}]});
+    expect(body['table']).toMatchObject({products:[{sku:'SKU-1',price:0,public_details:{overview:'原简介',capacity:'450 mL'}}]});
+    expect((body['table'] as {products:Array<Record<string,unknown>>}).products[0]).not.toHaveProperty('stock');
     expect(m.posts.every(p=>!p.path.includes('publication'))).toBe(true);
     expect(m.elements['view']!.innerHTML).toContain('修改待发布');
   });
@@ -397,6 +399,8 @@ describe("商品直接编辑与发布", () => {
     expect(preview).toContain("确认发布这批商品");
     expect(preview).not.toContain("https://shop.example");
     expect(preview).not.toContain("private-note");
+    // SKU-2 的恶意 handoff_destination_ref 不得出网（marketplaceLink 仅 https + 白名单）。
+    expect(preview).not.toContain("javascript:");
     await runInContext('commitPublication()', m.context);
     expect(m.posts).toHaveLength(2);
     expect(m.posts[1]!.body).toEqual({confirm_publication:true,expected_digest:DRAFT.digest});

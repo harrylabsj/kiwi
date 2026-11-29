@@ -653,15 +653,18 @@ export class WeixinOwnerConversation {
 
   /** 「今天」起点按对话时区的本地零点；用墙钟回推偏移，不假定宿主时区。 */
   private startOfDay(nowMs: number): number {
+    // hourCycle:"h23"：hour12:false 在部分 ICU 版本下是 h24（0 点整点后一小时
+    // 内 hour=24），会让「今天」含昨天；h23 保证 0-23。
     const parts = new Intl.DateTimeFormat("en-US", { timeZone: this.options.timeZone ?? "Asia/Shanghai",
       year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-      hour12: false }).formatToParts(nowMs);
+      hourCycle: "h23" }).formatToParts(nowMs);
     const take = (type: string) => Number(parts.find((p) => p.type === type)?.value);
     const offset = Date.UTC(take("year"), take("month") - 1, take("day"), take("hour"), take("minute"), take("second")) - nowMs;
     return Date.UTC(take("year"), take("month") - 1, take("day")) - offset;
   }
 
-  private async inventoryPreview(sku: string): Promise<string> {    if (this.options.inventory === undefined) return "此实例未接入精确库存来源，不能判断库存。";
+  private async inventoryPreview(sku: string): Promise<string> {
+    if (this.options.inventory === undefined) return "此实例未接入精确库存来源，不能判断库存。";
     try {
       const result = await this.options.inventory(sku);
       const listing = result.listingPaused === null ? "销售状态未核实" : result.listingPaused ? "已暂停销售" : "未暂停销售";

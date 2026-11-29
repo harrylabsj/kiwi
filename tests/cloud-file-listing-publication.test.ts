@@ -477,7 +477,14 @@ describe("file listing publication core", () => {
   it("自动发布跳过未变更及暂停、撤回商品，只选新增或已修改的 SKU", async () => {
     const fixture = createFixture();
     const service = newService(fixture);
-    expect(await service.previewChanges([])).toEqual({ draft: null, missing_categories: [] });
+    expect(await service.previewChanges([])).toEqual({
+      draft: null,
+      missing_categories: [],
+      skipped_inactive: [
+        { sku: "SKU-B", publication_state: "PAUSED" },
+        { sku: "SKU-C", publication_state: "WITHDRAWN" },
+      ],
+    });
 
     const table = productTable(OWNER);
     const updated = { ...table.products[0]!, title: "Updated Alpha" };

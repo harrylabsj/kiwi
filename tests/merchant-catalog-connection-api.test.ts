@@ -85,7 +85,7 @@ beforeAll(async () => {
     readiness: async () => ({ ready: false, checks: {} }),
     fileListingPublication: {
       preview: async () => publicationDraft,
-      previewChanges: async () => ({ draft: publicationDraft, missing_categories: [] }),
+      previewChanges: async () => ({ draft: publicationDraft, missing_categories: [], skipped_inactive: [] }),
       getDraft: async () => ({ found: true, draft: publicationDraft, receipts: [] }),
       listPublished: async () => ({ results: [{ sku: "SKU1", listing_id: "listing_test", publication_state: "ACTIVE" }] }),
       commit: async () => {
@@ -183,7 +183,7 @@ describe("runtime Catalog connection API", () => {
     expect((await post(owner, "/products/publication-drafts", { selections: [{ sku: "SKU1", category: "验收测试" }] })).status).toBe(200);
     const changes = await post(owner, "/products/publication-drafts", { changes_only: true, selections: [] });
     expect(changes.status).toBe(200);
-    expect(await changes.json()).toEqual({ draft: publicationDraft, missing_categories: [] });
+    expect(await changes.json()).toEqual({ draft: publicationDraft, missing_categories: [], skipped_inactive: [] });
     expect((await post(owner, "/products/publication-drafts", { selections: [{ sku: "SKU1", category: "验收测试", merchant_id: "evil" }] })).status).toBe(422);
     expect((await post(owner, commitPath, confirmation, false)).status).toBe(403);
     expect((await post(operator, commitPath, confirmation)).status).toBe(403);

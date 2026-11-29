@@ -2510,7 +2510,9 @@ async function cmdMerchantReceiptOutbox(args: ParsedArgs): Promise<number> {
     const { ReceiptOutbox } = await import("./commerce/receipt/receipts.js");
     const db = new DatabaseSync(file, { readOnly: action === "status" });
     try {
-      const outbox = new ReceiptOutbox({ db, initializeSchema: false, now: () => new Date().toISOString() });
+      // reporterScope: null——巡检覆盖全部 scope；运行时的 scope 与 CLI 不同也不会
+      // 在非空 outbox 上误报 pending: 0。
+      const outbox = new ReceiptOutbox({ db, reporterScope: null, initializeSchema: false, now: () => new Date().toISOString() });
       if (action === "status") {
         printJson({ ok: true, pending: outbox.pendingCount(), blocked: outbox.blockedCount(), blocked_event_ids: outbox.blockedEventIds() });
         return EXIT.OK;
@@ -2519,8 +2521,15 @@ async function cmdMerchantReceiptOutbox(args: ParsedArgs): Promise<number> {
       printJson({ ok: requeued, requeued });
       return requeued ? EXIT.OK : EXIT.CONFIG;
     } finally { db.close(); }
-  } catch {
-    process.stderr.write("无法读取或更新现有回执队列，请核对商家数据目录、文件权限和实例版本。\n");
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(
+      /SQLITE_BUSY|database is locked/iu.test(message)
+        ? "回执队列数据库正被运行中的实例占用；请先停止实例或稍后重试。\n"
+        : message === "outbox must be an existing regular file"
+          ? "回执队列文件不存在或不是普通文件，请核对商家数据目录。\n"
+          : `无法读取或更新现有回执队列（${message}），请核对商家数据目录、文件权限和实例版本。\n`,
+    );
     return EXIT.CONFIG;
   }
 }

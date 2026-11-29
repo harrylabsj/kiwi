@@ -756,7 +756,8 @@ var productFields = [
   ["test", "测试商品", "boolean"]
 ];
 function productValue(value) { return value == null || value === "" ? "未填写" : esc(value); }
-function productStock(value) { return value == null || value === "" ? 0 : value; }
+// 库存未知与无库存不同：未知（null）渲染为「未知」，不得按 0 展示或保存。
+function productStock(value) { return value == null || value === "" ? null : value; }
 function productDetailCells(details) {
   var labels = ${JSON.stringify({ overview: "商品简介", ...PUBLIC_DETAIL_LABELS })};
   return Object.keys(labels).map(function (key) {
@@ -787,7 +788,7 @@ function fileProductRow(it, index, canPublish, published, known) {
   var stock = productStock(it.stock);
   row += '<td>' + productValue(platform) + '</td><td>' + productValue(it.platform_product_id) + '</td><td>' +
     (it.platform_product_url ? marketplaceLink(it) : '未填写') + '</td><td>' +
-    (stock === 0 ? '0' : esc(stock) + ' ' + productValue(it.price_unit)) + '</td><td>' +
+    (stock == null ? '未知' : stock === 0 ? '0' : esc(stock) + ' ' + productValue(it.price_unit)) + '</td><td>' +
     productValue(it.supply_note) + '</td><td>' + productValue(it.updated_at) + '</td><td>' + (it.test ? '是' : '否') + '</td><td>' +
     productDetailCells(it.public_details) + '</td><td>' +
     ((ROLE === 'owner' || ROLE === 'operator') ? '<button type="button" class="act" onclick="editProduct(' + index + ')">修改</button>' : '只读') + '</td></tr>';
@@ -816,7 +817,7 @@ function renderProductEditor() {
     return '<label>' + esc(labels[key]) + '<input type="text" maxlength="360" id="product-detail-' + key + '" value="' + esc((record.public_details || {})[key] || '') + '"' + (frozen ? ' disabled' : '') + '></label>';
   }).join('');
   return '<tr data-sku="' + esc(record.sku) + '"><td colspan="' + (productPublication.canPublish ? 17 : 16) + '"><div class="card"><h3>修改商品 · ' + esc(record.sku) + '</h3>' +
-    '<p class="muted">SKU 是商品唯一编号，不可修改。商品页链接由交易平台与商品ID生成。商品名和价格必填，库存留空按 0 保存。</p>' +
+    '<p class="muted">SKU 是商品唯一编号，不可修改。商品页链接由交易平台与商品ID生成。商品名和价格必填；库存留空表示库存未知（不会视为无库存，报价将提示需确认后成交）。</p>' +
     '<div class="product-edit-grid">' + fields + '</div><div class="row">' +
     '<button type="button" class="act primary" id="product-edit-save" onclick="saveProduct()"' + (productEdit.stale ? ' disabled' : '') + '>' + (frozen ? '重试原保存' : '保存') + '</button> ' +
     '<button type="button" class="act" onclick="cancelProductEdit()"' + (frozen ? ' disabled' : '') + '>取消</button></div>' +
@@ -851,8 +852,8 @@ async function saveProduct() {
         if (type === 'boolean') { record[key] = input.checked; return; }
         if (key === 'stock' && input.validity && input.validity.badInput) throw new Error(field[1] + '格式不正确');
         if (raw === '') {
-          if (key === 'stock') record.stock = 0;
-          else if (field[3]) throw new Error(field[1] + '不能为空');
+          // 库存留空表示未知（删除该字段），不按 0 保存——0 会让报价门禁恒拒绝。
+          if (field[3]) throw new Error(field[1] + '不能为空');
           else delete record[key];
           return;
         }
@@ -904,7 +905,7 @@ function renderProducts(items, publication) {
     var money = it.money || {};
     return "<tr><td>" + sku + "</td><td>" + esc(it.title) + "</td><td>" +
       esc(money.currency || "-") + " " + esc(money.amount_minor == null ? "-" : money.amount_minor) +
-      "（最小币单位）</td><td>" + esc(productStock(it.stock)) + "</td><td>" +
+      "（最小币单位）</td><td>" + (it.stock == null ? "未知" : esc(it.stock)) + "</td><td>" +
       esc(it.authority_version == null ? "-" : it.authority_version) + "</td></tr>";
   }).join("");
   var summary = canPublish
@@ -1820,6 +1821,15 @@ function renderPublicationPreview(plan) {
   var missing = plan.missing_categories || [];
   var skipped = missing.length ? '<details><summary>跳过 ' + missing.length + ' 件缺少类目的商品</summary><p>' +
     missing.map(esc).join('、') + '。补齐类目后可另行发布。</p></details>' : '';
+  // 已撤回/被平台暂停的 SKU 批量更新不会重新激活——显式列出，否则这些 SKU
+  // 从此不可见且无任何提示。
+  var inactive = plan.skipped_inactive || [];
+  if (inactive.length) {
+    var stateLabel = { WITHDRAWN: '已撤回', PAUSED: '平台暂停' };
+    skipped += '<details><summary>跳过 ' + inactive.length + ' 件已撤回或平台暂停的商品（不会重新上架）</summary><p>' +
+      inactive.map(function (item) { return esc(item.sku) + '（' + esc(stateLabel[item.publication_state] || item.publication_state) + '）'; }).join('、') +
+      '。如需重新上架，请先在 Kiwi 网关侧恢复该商品。</p></details>';
+  }
   if (!plan.draft) return '<p>没有可发布的商品变更。</p>' + skipped;
   var rows = plan.draft.items.map(function (item) {
     var listing = item.listing;
@@ -2183,9 +2193,24 @@ function mountWeixin(sequence) {
     button.type = "button";
     button.className = "act";
     button.textContent = "同意并开启 Kiwi 模型对话";
-    button.setAttribute("aria-describedby", notice.id);
+    controls.appendChild(button);
+    // 误触防护：开启向外部模型服务发送微信聊天内容需要两次点击（arm→confirm），
+    // 5 秒内未二次点击自动复位。服务端校验未变。
+    var consentArmed = false;
+    var consentArmTimer = null;
     button.onclick = function () {
       if (!active() || busy) return;
+      if (!consentArmed) {
+        consentArmed = true;
+        button.textContent = "再次点击确认：开启后微信聊天内容将发送给外部模型服务";
+        consentArmTimer = setTimeout(function () {
+          consentArmed = false;
+          button.textContent = "同意并开启 Kiwi 模型对话";
+        }, 5000);
+        return;
+      }
+      clearTimeout(consentArmTimer);
+      consentArmed = false;
       busy = true;
       clearTimeout(statusTimer);
       button.disabled = true;
@@ -2195,7 +2220,6 @@ function mountWeixin(sequence) {
         reset();
       });
     };
-    controls.appendChild(button);
   }
   function renderMobileCapabilities(connection) {
     var target = $("weixin-mobile-capabilities");

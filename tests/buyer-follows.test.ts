@@ -72,6 +72,7 @@ const UPDATE_GROUP = {
     },
   ],
   last_seen_at: "2026-09-17T03:00:00+00:00",
+  ack_token: "ack-token-fixture",
 };
 
 interface CapturedCall {
@@ -244,6 +245,7 @@ describe("kiwi_get_follow_updates（主动拉取公开动态）", () => {
     const group = body.updates[0]!;
     expect(group.merchant_id).toBe("mkt-m0-002");
     expect(group.last_seen_at).toBe("2026-09-17T03:00:00+00:00");
+    expect(group.ack_token).toBe("ack-token-fixture");
     const events = group.events as Array<Record<string, unknown>>;
     expect(events.map((e) => e.event_type)).toEqual(["product_added", "faq_updated"]);
     expect((events[0]?.payload as Record<string, unknown>).title).toBe("保温杯 316 不锈钢");
@@ -255,7 +257,7 @@ describe("kiwi_get_follow_updates（主动拉取公开动态）", () => {
     const service = makeService(fetchImpl);
     await callTool(service, "kiwi_get_follow_updates", {});
     await callTool(service, "kiwi_get_follow_updates", { watermarks: {
-      [UPDATE_GROUP.merchant_id]: UPDATE_GROUP.last_seen_at,
+      [UPDATE_GROUP.merchant_id]: UPDATE_GROUP.ack_token,
     } });
     expect(calls.map((call) => call.method)).toEqual(["GET", "POST", "GET"]);
     expect(calls[1]?.url).toMatch(/updates\/ack$/);

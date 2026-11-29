@@ -735,8 +735,22 @@ export class InboundPipeline {
     const wire = validateWireEnvelope(payload.wire_payload);
     if (wire.action !== "rfq" || wire.actor !== "buyer" || wire.message_id !== ref.message_id ||
         wire.negotiation_id !== ref.negotiation_id || wire.digest !== ref.wire_digest) return null;
-    // 若内存仍有当前状态（如已取消），不将旧结果冒充当前结果。
-    return this.tasks.get(task.id, owner) ?? task;
+    // 不将旧结果冒充当前结果：查该协商的后续事件（拒绝/取消/还价等），
+    // 若账本里已有更新的任务状态则覆盖状态但保留回执内容（provenance 不丢）；
+    // 没有后续状态事件时返回原历史快照（内存优先）。
+    const rich = this.tasks.get(task.id, owner) ?? task;
+    let latestState: string | undefined;
+    for (const entry of this.ledger.verifiedEvents(ref.negotiation_id)) {
+      if (entry.remote_task_id !== task.id) continue;
+      const resolved = this.ledger.resolvePayload(entry);
+      const result = resolved.outcome.kind === "ok" ? resolved.outcome.result : undefined;
+      const state = result === undefined ? undefined : result["task_state"];
+      if (typeof state === "string" && isKnownTaskState(state)) latestState = state;
+    }
+    if (latestState !== undefined && latestState !== rich.status.state) {
+      return { ...rich, status: { ...rich.status, state: latestState as A2ATask["status"]["state"] } };
+    }
+    return rich;
   }
 
   /** ListTasks（issue 10 / TCK CORE-LIST）：返回**本人**任务列表。 */

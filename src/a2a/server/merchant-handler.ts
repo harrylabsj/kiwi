@@ -1858,7 +1858,9 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             const work = await classifyProductQuestions(qa, questions);
             const args = { qa, work, language, now };
             const bound = quoteSources.get(negotiationId)?.snapshot.sku ?? buyerQaSkus.get(negotiationId);
-            let sku = bound ?? structuredSku;
+            // 当前问题明确指向的 SKU 优先于协商记忆：协商中问「产品B」应得到
+            // 产品B 的事实，而不是 bound 的产品A。
+            let sku = structuredSku ?? bound;
             if (sku === undefined && hasPublicProductTopic(work)) {
               try {
                 const source = options.productSource;
