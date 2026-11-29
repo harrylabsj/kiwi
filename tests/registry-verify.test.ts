@@ -3,6 +3,7 @@ import {
   MANIFEST_SCHEMA,
   RELEASE_CHANNELS,
   checkChannelResults,
+  downloadBuffer,
   isFreshPublish,
   loadManifest,
   npmRegistryMetadata,
@@ -223,6 +224,51 @@ describe("withPropagationRetry（发布传播延迟重试）", () => {
       ),
     ).rejects.toThrow(/E404 attempt 3/);
     expect(calls).toBe(3); // 首次 + 2 次延迟重试
+  });
+});
+
+describe("downloadBuffer（制品传播延迟）", () => {
+  it("制品 URL 传播期 404 会进入长退避重试，随后成功", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls < 3) return { ok: false, status: 404 } as unknown as Response;
+      return {
+        ok: true,
+        arrayBuffer: async () => new TextEncoder().encode("tarball-bytes").buffer,
+      } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const buffer = await downloadBuffer(
+        "https://registry.npmjs.org/@harrylabsj/kiwi/-/kiwi-1.0.0.tgz",
+        { retries: 1, delays: [1, 1, 1] },
+      );
+      expect(buffer.toString()).toBe("tarball-bytes");
+      expect(calls).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("非 404 的制品错误不进入传播重试（fail-closed）", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      return { ok: false, status: 403 } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(
+        downloadBuffer("https://registry.npmjs.org/@harrylabsj/kiwi/-/kiwi-1.0.0.tgz", {
+          retries: 1,
+          delays: [1, 1, 1],
+        }),
+      ).rejects.toThrow(/HTTP 403/);
+      expect(calls).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
