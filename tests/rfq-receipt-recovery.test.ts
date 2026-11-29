@@ -43,6 +43,7 @@ async function fixture(options: { stock?: number; dropBefore?: boolean; stripPro
   const merchantDir = path.join(dir, "merchant");
   let http: Server | undefined;
   let port = 0;
+  let ledger: LedgerStore;
   const stopMerchant = async () => {
     if (!http) return;
     const active = http;
@@ -53,7 +54,7 @@ async function fixture(options: { stock?: number; dropBefore?: boolean; stripPro
     });
   };
   const bootMerchant = async () => {
-    const ledger = new LedgerStore({ dir: merchantDir });
+    ledger = new LedgerStore({ dir: merchantDir });
     const handler = createMerchantHandler({ ledger, sender: "merchant:local", counterparty: "buyer:*",
       now: () => new Date().toISOString(),
       productSource: { getProduct: async () => ({ sku: "sku-001", price: 189, currency: "CNY", unit: "piece", stock: options.stock ?? 120 }) },
@@ -121,6 +122,24 @@ async function fixture(options: { stock?: number; dropBefore?: boolean; stripPro
   };
   return {
     open, capture, methods,
+    /** 向商家账本追加一条"更晚的"任务状态事件（模拟后续状态落账）。 */
+    /** 从账本 intake 事件取商家侧任务 id（不经过 wire，避免 keep-alive 旧连接）。 */
+    intakeTaskId: (negotiationId: string) =>
+      ledger.verifiedEvents(negotiationId)
+        .map((e) => e.remote_task_id)
+        .find((id): id is string => typeof id === "string" && id.length > 0),
+    appendTaskState: (negotiationId: string, taskId: string, state: string) => {
+      ledger.append({
+        event_kind: "message_received",
+        negotiation_id: negotiationId,
+        message_id: `msg-state-${Math.random().toString(36).slice(2)}`,
+        remote_task_id: taskId,
+        identity: { sender_identity: buyer, counterparty_identity: buyer, actor: "buyer" },
+        capability: { capability: "com.harrylabsj.kiwi.shopping.negotiation", protocol_version: "1.0" },
+        outcome: { kind: "ok", result: { task_state: state } },
+        occurred_at: new Date().toISOString(),
+      });
+    },
     client: (key: OpenInquirySessionSigner = signer) => new A2AClient({ url, signer: key, allowPrivateRanges: true, skipDnsCheck: true, timeoutMs: 1_000 }),
     async restartMerchant() { await stopMerchant(); await bootMerchant(); },
     async stop() {
@@ -211,6 +230,48 @@ it("the merchant only returns the result to the original signer with the exact R
     await expect(f.client().getRfqReceipt({ ...ref, negotiation_id: "neg-other" })).rejects.toMatchObject(notFound);
     await expect(f.client().getRfqReceipt(ref)).resolves.toHaveProperty("status.message");
     expect(f.capture).toHaveLength(1);
+  } finally {
+    await f.stop();
+  }
+});
+
+it("keeps the live in-memory task state even when a later ledger event claims a different one", async () => {
+  const f = await fixture();
+  try {
+    const call = await f.open();
+    await call("kiwi_request_quotes", request);
+    const { message_id, negotiation_id, digest: wire_digest } = f.capture[0]!;
+    const ref = { message_id, negotiation_id, wire_digest };
+    const live = await f.client().getRfqReceipt(ref);
+    // 账本里出现与内存不同的"后续"状态：内存命中必须以内存为准（验收修订
+    // 2026-11-29：回执覆盖仅限内存 miss，否则把取消/完成等新状态倒退回快照）。
+    f.appendTaskState(negotiation_id, live.id, "completed");
+    const after = await f.client().getRfqReceipt(ref);
+    expect(after.id).toBe(live.id);
+    expect(after.status.state).toBe(live.status.state);
+    expect(f.capture).toHaveLength(1);
+  } finally {
+    await f.stop();
+  }
+});
+
+it("still upgrades the receipt from later ledger states when the task is no longer in memory", async () => {
+  const f = await fixture();
+  try {
+    const call = await f.open();
+    await call("kiwi_request_quotes", request);
+    const { message_id, negotiation_id, digest: wire_digest } = f.capture[0]!;
+    const ref = { message_id, negotiation_id, wire_digest };
+    // 任务 id 从账本 intake 事件取：重启前不发 A2A 读请求，避免复用被重启
+    // 服务端关闭的 keep-alive 连接（与本文件 quoteFetcher 的 connection:close
+    // 是同一坑）。
+    const taskId = f.intakeTaskId(negotiation_id);
+    expect(taskId).toBeTruthy();
+    f.appendTaskState(negotiation_id, taskId!, "completed");
+    await f.restartMerchant(); // 内存注册表清空 → 回执允许从账本恢复最新状态
+    const recovered = await f.client().getRfqReceipt(ref);
+    expect(recovered.id).toBe(taskId);
+    expect(recovered.status.state).toBe("completed");
   } finally {
     await f.stop();
   }
