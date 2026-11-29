@@ -20,6 +20,8 @@ function field(error,name){
 // and exited 1 itself, so exitCode=1 and signal=null looked like an ordinary
 // dependency failure. A near-budget elapsed time now classifies it as a
 // timeout kill, and every install failure reports the supported resume path.
+// 近预算阈值只适用于「无更具体信号」的失败：errno 已识别的依赖解析错误
+// （如 ERESOLVE）即使耗时接近预算也保持 INSTALL_SYSTEM_ERROR，不误标为超时杀。
 export function classifyInstallFailure(error, timing = {}) {
   const rawCode=field(error,'code'),rawErrno=field(error,'errno');
   const errno=typeof rawErrno==='string'&&ERRNOS.has(rawErrno)?rawErrno:
@@ -32,7 +34,7 @@ export function classifyInstallFailure(error, timing = {}) {
   const rawTimeoutMs=timing?.timeoutMs,rawElapsedMs=timing?.elapsedMs;
   const timeoutMs=Number.isInteger(rawTimeoutMs)&&rawTimeoutMs>0?rawTimeoutMs:null;
   const elapsedMs=Number.isInteger(rawElapsedMs)&&rawElapsedMs>=0?rawElapsedMs:null;
-  const killedByTimeout=timeout||(timeoutMs!==null&&elapsedMs!==null&&elapsedMs>=timeoutMs*0.9);
+  const killedByTimeout=timeout||(errno===null&&signal===null&&timeoutMs!==null&&elapsedMs!==null&&elapsedMs>=timeoutMs*0.9);
   const detailCode=killedByTimeout?'INSTALL_TIMEOUT_KILLED':signal?'INSTALL_SIGNAL':errno?'INSTALL_SYSTEM_ERROR':exitCode!==null?'INSTALL_EXIT_NONZERO':'INSTALL_OTHER';
   return {
     format:2,

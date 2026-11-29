@@ -224,6 +224,14 @@ export function parseProductTable(
     if (detailsRevision !== undefined && (details === undefined || typeof detailsRevision !== "string" || !/^sha256:[a-f0-9]{64}$/.test(detailsRevision))) {
       throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].public_details_revision 不是合法的问答资料修订`);
     }
+    // title / supply_note 与 category（≤120 单行）/public_details（≤360）同口径，
+    // 避免发布时才被 canonicalizeCatalogListing 以泛化错误拦下。
+    if (typeof record["title"] !== "string" || record["title"].length > 120 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(record["title"])) {
+      throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].title 须为不超过120字的单行名称`);
+    }
+    if (record["supply_note"] !== undefined && (typeof record["supply_note"] !== "string" || record["supply_note"].length > 360)) {
+      throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].supply_note 须为不超过360字的供货说明`);
+    }
     return {
       sku: requireString(record["sku"], `products[${index}].sku`),
       title: requireString(record["title"], `products[${index}].title`),

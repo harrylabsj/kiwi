@@ -242,7 +242,9 @@ export class ShoppingCliCommerceDataSource implements CommerceDataSource {
     if (merchantId === undefined || sku.trim() === "" || sku.length > 128 || sku === "." || sku === "..") return undefined;
     const raw = await this.getJson(`/products/${encodeURIComponent(sku)}`, true);
     const product = (raw as { product?: Record<string, unknown> } | null)?.product;
-    if (!product || product.sku !== sku || product.merchant_id !== merchantId || product.listing_paused === true || product.paused === true) return undefined;
+    // published-only 断言：除 paused 外同样拒绝 active===false（撤回信号）；shopping-cli
+    // 匿名端点按同口径 404，本检查是端点失守时的第二道门。
+    if (!product || product.sku !== sku || product.merchant_id !== merchantId || product.listing_paused === true || product.paused === true || product.active === false) return undefined;
     const fields = {
       ...(typeof product.title === "string" ? { title: product.title } : {}),
       ...(typeof product.description === "string" ? { overview: product.description } : {}),

@@ -1184,11 +1184,14 @@ class ConnectionServiceImpl implements MerchantConnectionService {
         // 过期授权显式标记：不再轮询，下一次 begin() 为同 origin+key 新建。
         const stale = this.findStaleSession(store);
         if (stale !== undefined) {
-          // 标 expired 的同时清掉残留 operation_claim：授权窗口过后 bind/publish
-          // 写操作必被 Catalog 拒绝，副作用已不可能悬而未决，claim 属僵尸；
-          // 不清会让 begin() 的未决副作用检查永久挡住建连（死锁）。
+          // 标 expired 的同时只清「unknown」claim（已证明不可能完成的悬而未决）；
+          // state:"active" 的 claim 保留——Catalog 在时钟偏移窗口内仍可能接受
+          // bind，保留记录是诚实的在途副作用证据。begin() 对已 expired 会话的
+          // 残留 claim 本就豁免（见 selectSession 前置检查），不会死锁。
           const expired = { ...stale, status: "expired" as const };
-          delete expired.operation_claim;
+          if (stale.operation_claim?.state === "unknown") {
+            delete expired.operation_claim;
+          }
           this.persist((fresh) =>
             fresh.sessions.map((item) =>
               item.enrollment_id === stale.enrollment_id ? expired : item,

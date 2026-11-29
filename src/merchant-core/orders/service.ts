@@ -199,6 +199,9 @@ export class MerchantOrderService {
         const refund = refundTotalMinor(this.orders.listRefunds(input.merchantId, input.recordId));
         const gross = order.total_minor ?? this.orders.listLines(input.recordId)
           .reduce((total, line) => total + line.amount_minor, 0);
+        if (refund > gross) {
+          throw new OrderFactError("validation", "退款总额超过订单原始金额，请先核对退款记录");
+        }
         if ((basis.net_revenue_minor !== undefined && basis.net_revenue_minor !== gross - refund) ||
             (basis.gross_revenue_minor !== undefined && basis.gross_revenue_minor !== gross) ||
             (basis.refund_minor !== undefined && basis.refund_minor !== refund)) {

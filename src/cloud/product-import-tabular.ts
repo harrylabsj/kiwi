@@ -1149,8 +1149,6 @@ export interface TabularImportResult {
 }
 
 export interface TabularImportOptions {
-  /** Workbench imports write 0 for missing inventory; other callers may retain unknown stock. */
-  defaultMissingStock?: boolean;
   /** 运行实例租户 id（写入 runtime_owner_id；Catalog 确认后的 merchant_id 由
    *  import-drafts 的服务端 prepareTable 注入，转换层不猜、不采信上传方）。 */
   merchantId: string;
@@ -1448,7 +1446,8 @@ export function convertTabularImport(
     }
 
     const stockRaw = cellOf(row, "stock");
-    let stock: number | undefined = options.defaultMissingStock ? 0 : undefined;
+    // 缺列/留空保持未知语义（不填 0）：0 会被报价门禁恒拒绝，unknown 走 needs_confirmation。
+    let stock: number | undefined;
     if (stockRaw !== "") {
       const parsed = parseCellNumber(stockRaw);
       if (!Number.isInteger(parsed) || parsed < 0) {

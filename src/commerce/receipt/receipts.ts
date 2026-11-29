@@ -111,7 +111,8 @@ export interface ReceiptOutboxOptions {
   /** 独立 sqlite 文件绝对路径（商家 a2a dir / 买方数据目录各一份）。 */
   dbPath?: string;
   db?: DatabaseSync;
-  reporterScope?: string;
+  /** 巡检工具可传 null：统计/重试覆盖全部 scope，不假定运行时与巡检同为 ""。 */
+  reporterScope?: string | null;
   /** Inspect an existing, already initialized outbox without changing its schema. */
   initializeSchema?: boolean;
   now: () => string;
@@ -120,12 +121,12 @@ export interface ReceiptOutboxOptions {
 export class ReceiptOutbox {
   private readonly db: DatabaseSync;
   private readonly now: () => string;
-  private readonly reporterScope: string;
+  private readonly reporterScope: string | null;
 
   constructor(options: ReceiptOutboxOptions) {
     this.db = options.db ?? new DatabaseSync(options.dbPath ?? ":memory:");
     this.now = options.now;
-    this.reporterScope = options.reporterScope ?? "";
+    this.reporterScope = options.reporterScope === null ? null : options.reporterScope ?? "";
     if (options.initializeSchema === false) return;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS commerce_receipt_outbox (
@@ -241,6 +242,11 @@ export class ReceiptOutbox {
   blockedCount(): number { return this.countPending(1); }
 
   blockedEventIds(): string[] {
+    if (this.reporterScope === null) {
+      return this.db.prepare(`SELECT event_id FROM commerce_receipt_outbox
+        WHERE status = 'PENDING' AND delivery_blocked = 1
+        ORDER BY created_at, event_id LIMIT 100`).all().map(row => String(row.event_id));
+    }
     return this.db.prepare(`SELECT event_id FROM commerce_receipt_outbox
       WHERE reporter_scope = ? AND status = 'PENDING' AND delivery_blocked = 1
       ORDER BY created_at, event_id LIMIT 100`).all(this.reporterScope).map(row => String(row.event_id));
@@ -249,6 +255,12 @@ export class ReceiptOutbox {
   /** Requeue a single blocked row without changing its local identity or payload. */
   retryBlocked(eventId: string): boolean {
     const stamp = this.now();
+    if (this.reporterScope === null) {
+      return this.db.prepare(`UPDATE commerce_receipt_outbox SET delivery_blocked = 0,
+        attempts = 0, next_retry_at = ?, updated_at = ?
+        WHERE event_id = ? AND status = 'PENDING' AND delivery_blocked = 1`)
+        .run(stamp, stamp, eventId).changes !== 0;
+    }
     return this.db.prepare(`UPDATE commerce_receipt_outbox SET delivery_blocked = 0,
       attempts = 0, next_retry_at = ?, updated_at = ?
       WHERE reporter_scope = ? AND event_id = ? AND status = 'PENDING' AND delivery_blocked = 1`)
@@ -256,6 +268,11 @@ export class ReceiptOutbox {
   }
 
   private countPending(blocked: 0 | 1): number {
+    if (this.reporterScope === null) {
+      const row = this.db.prepare(`SELECT COUNT(*) AS n FROM commerce_receipt_outbox
+        WHERE status = 'PENDING' AND delivery_blocked = ?`).get(blocked) as { n: number };
+      return Number(row.n);
+    }
     const row = this.db.prepare(`SELECT COUNT(*) AS n FROM commerce_receipt_outbox
       WHERE reporter_scope = ? AND status = 'PENDING' AND delivery_blocked = ?`).get(this.reporterScope, blocked) as { n: number };
     return Number(row.n);

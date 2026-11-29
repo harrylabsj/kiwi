@@ -74,12 +74,13 @@ export interface MerchantPublicEvent {
   readonly created_at: string;
 }
 
-/** 一个商家的增量更新分组（updates 元素；last_seen_at 为本次推进后的水位）。 */
+/** 一个商家的增量更新分组（updates 元素；ack_token 是上次拉取签发的一次性确认凭据）。 */
 export interface BuyerFollowUpdateGroup {
   readonly merchant_id: string;
   readonly merchant_name?: string;
   readonly events: MerchantPublicEvent[];
   readonly last_seen_at?: string;
+  readonly ack_token?: string;
 }
 
 // ── 手写响应校验（fail-closed，同 merchant-publications.ts 风格）────────────
@@ -152,6 +153,7 @@ export function validateFollowUpdateGroup(value: unknown): BuyerFollowUpdateGrou
   requireNonEmptyString(record, "merchant_id", "FollowUpdateGroup");
   optionalString(record, "merchant_name", "FollowUpdateGroup");
   optionalString(record, "last_seen_at", "FollowUpdateGroup");
+  optionalString(record, "ack_token", "FollowUpdateGroup");
   if (!Array.isArray(record.events)) {
     throw new CatalogSourceError(
       "contract_violation",
@@ -313,8 +315,9 @@ export class BuyerFollowsSource {
   }
 
   /**
-   * watermarks 只传各商家已完成处理且结果已持久化的 last_seen_at。
-   * ack 在下一页 GET 之前生效；只收到或暂存在内存中的分组应省略，以便崩溃后重读。
+   * watermarks 只传各商家已完成处理且结果已持久化的 ack_token（上次拉取签发
+   * 的一次性凭据）。ack 在下一页 GET 之前生效；只收到或暂存在内存中的分组
+   * 应省略，以便崩溃后重读。
    */
   async getUpdates(watermarks?: Record<string, string>): Promise<BuyerFollowUpdateGroup[]> {
     if (watermarks && Object.keys(watermarks).length > 0) {

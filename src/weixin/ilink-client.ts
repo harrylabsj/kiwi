@@ -294,7 +294,7 @@ export class IlinkClient {
     };
   }
 
-  /** POST ilink/bot/sendmessage → 回显 context_token（协议要求）。client_id 每条消息新 uuid：服务端按 client_id 幂等判重，进程级复用会让第 2..N 条被判重丢弃；本层每条逻辑消息只调用一次（上层不落自动重发），按调用生成不会重复计费或重复送达。 */
+  /** POST ilink/bot/sendmessage → 回显 context_token（协议要求）。client_id 每条消息新 uuid：服务端按 client_id 幂等判重，进程级复用会让第 2..N 条被判重丢弃；本层每条逻辑消息只调用一次（上层不落自动重发），按调用生成不会重复计费。注意：watch 的上层 retryQueue 会对失败（含可能已达服务端的 timeout/network）自动重发同文且每次新 client_id——服务端去重对重试无效，防重复送达靠有界重试上限，不幂等。 */
   async sendMessage(input: SendMessageInput, credentials: BotCredentials, signal?: AbortSignal): Promise<void> {
     const message: Record<string, unknown> = {
       from_user_id: "",

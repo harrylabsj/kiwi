@@ -35,10 +35,14 @@ const ISSUE_LABEL = "version-drift";
 const ISSUE_MARKER = "<!-- version-drift-auto -->";
 
 // Gate 模式（release workflow 前置门禁用）：发现「漂移且该通道未在本轮发布
-// 选中」时退出码 1，不写 issue；漂移恰好在选中通道上时视为「本轮即发它」。
+// 选中」时退出码 1，不写 issue；漂移恰好在选中通道上时视为「本轮即发它」——
+// 但「lock pin ≠ main」例外：构建按 pin 组装，本轮发布不会消除该漂移，对选中
+// 通道同样 blocking（需更新 pin 或显式 acknowledge）。
 const argv = process.argv.slice(2);
 const gate = argv.includes("--gate");
-const channelsArg = argv.find((a) => a.startsWith("--channels="))?.split("=")[1] ?? "all";
+// 空串（--channels=）与缺省同义为 all，对齐 verify-release-channels 的解析语义。
+const channelsArgRaw = argv.find((a) => a.startsWith("--channels="))?.split("=")[1];
+const channelsArg = channelsArgRaw === undefined || channelsArgRaw.trim() === "" ? "all" : channelsArgRaw;
 const acknowledgeSkips = argv.includes("--acknowledge-skips");
 const CHANNEL_PRODUCTS = {
   npm: "kiwi",
@@ -47,10 +51,30 @@ const CHANNEL_PRODUCTS = {
   "shopping-cli": "shopping-cli",
   "dsh-plugin": "kiwi-dsh-plugin",
 };
+// 明确不走 registry 发布的产品（不做 registry 漂移检查）。新增 registry 产品必须
+// 在下面的 REGISTRY_NAMES 登记；既不在 REGISTRY_NAMES 也不在本清单的产品会被
+// 视为「映射缺失」并阻断门禁（防止新产品被静默跳过）。
+const NON_REGISTRY_PRODUCTS = new Set([
+  "hermes-plugin-kiwi",
+  "kiwi-catalog-admin",
+  "workbuddy-merchant-app",
+  "workbuddy-merchant-connector",
+  "workbuddy-procurement-expert",
+  "workbuddy-kiwi-sourcing-connector",
+]);
+const REGISTRY_NAMES = {
+  "kiwi": "@harrylabsj/kiwi",
+  "kiwi-merchant-cloud": "@harrylabsj/kiwi-merchant-cloud",
+  "kiwi-catalog": "kiwi-catalog",
+  "shopping-cli": "shopping-cli",
+  "kiwi-dsh-plugin": "@harrylabsj/kiwi-dsh-plugin",
+};
+const channelList = channelsArg === "all" ? [] : channelsArg.split(",").map((c) => c.trim()).filter((c) => c !== "");
+const unknownChannels = channelList.filter((c) => !(c in CHANNEL_PRODUCTS));
 const selectedProducts = new Set(
   channelsArg === "all"
     ? Object.values(CHANNEL_PRODUCTS)
-    : channelsArg.split(",").map((c) => CHANNEL_PRODUCTS[c.trim()]).filter(Boolean),
+    : channelList.map((c) => CHANNEL_PRODUCTS[c]).filter(Boolean),
 );
 
 const lock = JSON.parse(readFileSync("portfolio.lock.json", "utf8"));
@@ -118,16 +142,18 @@ const rows = [];
 const problems = [];
 const checkErrors = [];
 
+if (gate && unknownChannels.length > 0) {
+  checkErrors.push(`- **channels 输入**：未知渠道 ${unknownChannels.join(", ")}（已知：${Object.keys(CHANNEL_PRODUCTS).join(", ")}）`);
+}
+
 for (const p of products) {
-  if (["workbuddy-merchant-app"].includes(p.id)) continue;
-  const registryName = {
-    "kiwi": "@harrylabsj/kiwi",
-    "kiwi-merchant-cloud": "@harrylabsj/kiwi-merchant-cloud",
-    "kiwi-catalog": "kiwi-catalog",
-    "shopping-cli": "shopping-cli",
-    "kiwi-dsh-plugin": "@harrylabsj/kiwi-dsh-plugin",
-  }[p.id];
-  if (registryName === undefined) continue;
+  if (NON_REGISTRY_PRODUCTS.has(p.id)) continue;
+  const registryName = REGISTRY_NAMES[p.id];
+  if (registryName === undefined) {
+    rows.push({ product: p.id, check: "漂移检查执行", ok: false, detail: "产品未在 REGISTRY_NAMES / NON_REGISTRY_PRODUCTS 登记" });
+    checkErrors.push(`- **${p.id}**：产品映射缺失，漂移检查未覆盖（请在 scripts/check-version-drift.mjs 登记）`);
+    continue;
+  }
   try {
     const declared = p.version;
     const latest = await registryLatest(p.channel, registryName);
@@ -147,6 +173,8 @@ for (const p of products) {
       const pinVersion = versionFromSource(fileAtRef(repo, pin, pinVersionPath(p.id, p.version_source?.path)));
       checks.push({
         name: "lock pin 与 main 一致",
+        // 构建按 pin 组装：本轮发布不会消除 main≠pin 漂移，对选中通道同样 blocking。
+        blocksWhenSelected: true,
         ok: mainHead === pin,
         detail: mainHead === pin ? pin.slice(0, 8) : `main ${mainHead.slice(0, 8)} ≠ pin ${pin.slice(0, 8)}（有改动未进入发布组合）`,
       });
@@ -168,7 +196,8 @@ for (const p of products) {
         const selected = selectedProducts.has(p.id);
         if (gate) {
           // 本轮未选中的通道出现漂移 → 阻塞；已选中的漂移 = 本轮正在发它。
-          if (!selected) problems.push(`- **${p.id}**（${c.name}）：${c.detail}`);
+          // 例外：main≠pin 不会随本轮发布消除，选中通道同样阻塞。
+          if (!selected || c.blocksWhenSelected === true) problems.push(`- **${p.id}**（${c.name}）：${c.detail}`);
         } else {
           problems.push(`- **${p.id}**（${c.name}）：${c.detail}`);
         }
@@ -192,9 +221,9 @@ if (gate) {
     drift
       ? acknowledgeSkips
         ? "⚠️ 未选中通道存在漂移，但已通过 acknowledge_unpinned_skips 显式豁免（本轮有意跳过）。"
-        : "**门禁拦截**：未选中通道存在未发布改动。请二选一：a) 更新对应组件 pin 并把通道加入本轮 channels；b) 确认本轮有意跳过，勾选 acknowledge_unpinned_skips 重新运行。"
+        : "**门禁拦截**：存在未发布改动（未选中通道漂移，或选中通道的 main≠pin 漂移）。请二选一：a) 更新对应组件 pin 并把通道加入本轮 channels；b) 确认本轮有意跳过，勾选 acknowledge_unpinned_skips 重新运行。"
       : "无已知阻塞漂移（已选中的漂移即本轮发布对象）。"
-  }${checkErrors.length ? "\n\n**门禁拦截**：至少一项检查未能完成，无法确认发布组合。请检查网络或配置后重新运行；跳过漂移豁免不适用于执行失败。" : ""}`;
+  }${checkErrors.length ? "\n\n**门禁拦截**：至少一项检查未能完成，无法确认发布组合。请检查网络或配置后重新运行；跳过漂移豁免不适用于执行失败。\n" + checkErrors.join("\n") : ""}`;
   process.stdout.write(summary + "\n");
   if (process.env.GITHUB_STEP_SUMMARY) {
     const { appendFileSync } = await import("node:fs");

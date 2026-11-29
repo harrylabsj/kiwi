@@ -56,7 +56,7 @@ function fixture() {
 }
 
 describe("商品页面直接编辑 API（无监听端口）", () => {
-  it("读取原商品与平台配置 → 未填库存按 0 保存 → 同键重放，保留其他商品及规格", async () => {
+  it("读取原商品与平台配置 → 未填库存保留未知语义（不写 0）→ 同键重放，保留其他商品及规格", async () => {
     const f = fixture(), auth = await f.login();
     const state = await f.request("GET", "/merchant/api/v1/products/edit-state?sku=A", auth.cookie);
     expect(state.status).toBe(200);
@@ -73,10 +73,11 @@ describe("商品页面直接编辑 API（无监听端口）", () => {
     const replay = await f.request("POST", endpoint, auth.cookie, auth.csrf, body);
     expect(replay.body["operation_id"]).toBe(saved.body["operation_id"]);
     const records = loadProductTableSnapshot(f.file, f.merchantId).records;
-    expect(records[0]).toMatchObject({ sku: "A", title: "更新名称", category: "工具", stock: 0, supply_note: "原供货说明", public_details: { overview: "25合一" } });
+    expect(records[0]).toMatchObject({ sku: "A", title: "更新名称", category: "工具", supply_note: "原供货说明", public_details: { overview: "25合一" } });
+    expect(records[0]).not.toHaveProperty("stock");
     expect(records[1]).toMatchObject({ sku: "B", stock: 5 });
   });
-  it.each([null, "", "  "])("JSON 库存 %j 按 0 覆盖本次更新的 SKU，不修改未参与导入的 SKU", async (stock) => {
+  it.each([null, "", "  "])("JSON 库存 %j 按未知处理（不写 0），不修改未参与导入的 SKU", async (stock) => {
     const f = fixture(), auth = await f.login();
     const state = await f.request("GET", "/merchant/api/v1/products/edit-state?sku=B", auth.cookie);
     const table = state.body["table"] as { products: Array<Record<string, unknown>> };
@@ -90,7 +91,8 @@ describe("商品页面直接编辑 API（无监听端口）", () => {
     expect(saved.body["status"]).toBe("succeeded");
     const records = loadProductTableSnapshot(f.file, f.merchantId).records;
     expect(records[0]).not.toHaveProperty("stock");
-    expect(records[1]).toMatchObject({ sku: "B", stock: 0 });
+    expect(records[1]).not.toHaveProperty("stock");
+    expect(records[1]).toMatchObject({ sku: "B" });
   });
   it("拒绝缺少商品名或价格的 JSON，并按行提醒；不改变原数据", async () => {
     const f = fixture(), auth = await f.login();
@@ -112,16 +114,20 @@ describe("商品页面直接编辑 API（无监听端口）", () => {
     expect(result.status).toBe(422);
     expect(loadProductTableSnapshot(f.file, f.merchantId).records[0]?.price).toBe(19.7);
   });
-  it("CSV 缺库存列或库存为空时按 0 预览，保留给定数量并拒绝无效库存", async () => {
+  it("CSV 缺库存列或库存为空时保留未知语义，保留给定数量并拒绝无效库存", async () => {
     const f = fixture(), a = await f.login();
     const endpoint = "/merchant/api/v1/products/import-parse?format=csv";
     const header = "sku,title,currency,unit,price,valid_until";
     const row = "A,螺丝刀,CNY,件,19.7,2099-01-01";
     const missing = await f.request("POST", endpoint, a.cookie, a.csrf, undefined, header + "\n" + row);
-    expect(missing.body).toMatchObject({ ok: true, table: { products: [{ stock: 0 }] } });
-    for (const [input, expected] of [["", 0], ["0", 0], ["7", 7]]) {
+    expect(missing.body["ok"]).toBe(true);
+    const missingProducts = (missing.body["table"] as { products: Array<Record<string, unknown>> }).products;
+    expect(missingProducts[0]).not.toHaveProperty("stock");
+    for (const [input, expected] of [["", undefined], ["0", 0], ["7", 7]] as const) {
       const parsed = await f.request("POST", endpoint, a.cookie, a.csrf, undefined, header + ",stock\n" + row + "," + input);
-      expect(parsed.body).toMatchObject({ ok: true, table: { products: [{ stock: expected }] } });
+      const products = (parsed.body["table"] as { products: Array<Record<string, unknown>> }).products;
+      if (expected === undefined) expect(products[0]).not.toHaveProperty("stock");
+      else expect(products[0]).toMatchObject({ stock: expected });
     }
     for (const input of ["-1", "1.5", "缺货"]) {
       const invalid = await f.request("POST", endpoint, a.cookie, a.csrf, undefined, header + ",stock\n" + row + "," + input);

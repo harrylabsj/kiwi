@@ -85,7 +85,7 @@ describe("ShoppingCliCommerceDataSource（唯一数据入口）", () => {
     const facts = await source.getPublicProductFacts("CUP-1");
     expect(facts).toEqual({ merchant_id: "merchant-fixture", sku: "CUP-1", revision: expect.stringMatching(/^sha256:/u), fields: { title: "Test cup", overview: "Public description" } });
     expect(requestHeaders[0]?.has("authorization")).toBe(false);
-    for (const patch of [{ merchant_id: "other-merchant" }, { sku: "other-sku" }, { listing_paused: true }]) {
+    for (const patch of [{ merchant_id: "other-merchant" }, { sku: "other-sku" }, { listing_paused: true }, { paused: true }, { active: false }]) {
       next = jsonResponse({ product: { ...product, ...patch } });
       expect(await source.getPublicProductFacts("CUP-1")).toBeUndefined();
     }

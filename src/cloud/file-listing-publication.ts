@@ -285,7 +285,7 @@ export interface FileListingPublishedItem {
 
 export function createFileListingPublicationService(options: FileListingPublicationOptions): {
   preview: (selections: readonly FileListingSelection[]) => Promise<FileListingPreview>;
-  previewChanges: (categories: readonly FileListingSelection[]) => Promise<{ draft: FileListingPreview | null; missing_categories: string[] }>;
+  previewChanges: (categories: readonly FileListingSelection[]) => Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_inactive: Array<{ sku: string; publication_state: string }> }>;
   commit: (draftId: string, expectedDigest: string) => Promise<FileListingCommitResult>;
   getDraft: (draftId: string) => Promise<FileListingDraftView>;
   /** 目录中当前仍公开（非 WITHDRAWN）的商品 SKU，供管理页标注发布状态。 */
@@ -646,7 +646,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (draftCommitTails.get(file) === tail) draftCommitTails.delete(file);
     }
   }
-  async function previewChanges(categories: readonly FileListingSelection[]): Promise<{ draft: FileListingPreview | null; missing_categories: string[] }> {
+  async function previewChanges(categories: readonly FileListingSelection[]): Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_inactive: Array<{ sku: string; publication_state: string }> }> {
     const binding = await requireActiveBinding();
     const published = new Map<string, Record<string, unknown>>();
     for (const record of await readPublished(binding)) {
@@ -658,6 +658,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const nowMs = now().getTime();
     const items: FileListingPreviewItem[] = [];
     const missing_categories: string[] = [];
+    const skipped_inactive: Array<{ sku: string; publication_state: string }> = [];
     const comparable = (record: Record<string, unknown>) => signedListingDigest({
       title: record["title"] ?? "",
       category: record["category"] ?? "",
@@ -669,8 +670,12 @@ export function createFileListingPublicationService(options: FileListingPublicat
     for (const record of snapshot.records) {
       if (!options.discoveryOnly && (record.status !== "active" || Date.parse(record.valid_until) <= nowMs)) continue;
       const previous = published.get(record.sku);
-      // 保留商家撤回与平台暂停，批量更新不会重新激活这些条目。
-      if (previous !== undefined && previous["publication_state"] !== "ACTIVE") continue;
+      // 保留商家撤回与平台暂停，批量更新不会重新激活这些条目——但必须让
+      // 商家看见「跳过了什么」，否则被撤回的 SKU 从此不可见、无任何提示。
+      if (previous !== undefined && previous["publication_state"] !== "ACTIVE") {
+        skipped_inactive.push({ sku: record.sku, publication_state: String(previous["publication_state"]) });
+        continue;
+      }
       const category = (overrides.get(record.sku) ?? record.category ?? String(previous?.["category"] ?? "")).trim();
       if (!category) { missing_categories.push(record.sku); continue; }
       const item = publicationItem(record, category, binding, nowMs);
@@ -679,6 +684,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return {
       draft: items.length > 0 ? storeDraft(items, snapshot.digest, binding, nowMs) : null,
       missing_categories,
+      skipped_inactive,
     };
   }
 

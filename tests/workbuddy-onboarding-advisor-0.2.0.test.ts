@@ -195,6 +195,31 @@ describe("0.2.0 原地升级：移动式备份", () => {
     expect(readFileSync(path.join(publish, "scripts", "bootstrap.mjs"), "utf8")).toContain("0.12.40");
   });
 
+  it("替换中途失败输出含回退指引的失败回执，既有程序文件不被破坏", () => {
+    const base = sandbox("kiwi-upgrade-020-fail-");
+    const publish = path.join(base, "publish");
+    const staged = path.join(base, "staged");
+    makePublish(publish, "0.12.40");
+    makePublish(staged, "0.12.41");
+    writeFileSync(path.join(staged, "deployment-lock.json"), "{}\n");
+    // 预置一个与临时名冲突的文件：cpSync(dir → 非目录) 必然失败，模拟 ENOSPC/EACCES 中途失败。
+    writeFileSync(path.join(publish, "app.kiwi-upgrade-tmp"), "blocking temp\n");
+
+    const result = run(["--publish-dir", publish, "--staged", staged], upgradeScript);
+    expect(result.code).toBe(1);
+    const receipt = JSON.parse(result.stdout) as {
+      status: string; error: string; rollback: { backup_dir: string; how: string; entries: string[] };
+    };
+    expect(receipt.status).toBe("failed");
+    expect(receipt.error).toBeTruthy();
+    expect(receipt.rollback.how).toContain("移动回发布目录");
+    expect(existsSync(receipt.rollback.backup_dir)).toBe(true);
+    // 失败发生在第一个条目（app）就位之前：现网程序文件原样保留，没有新旧混合。
+    expect(readFileSync(path.join(publish, "app", "index.js"), "utf8")).toContain("0.12.40");
+    expect(JSON.parse(readFileSync(path.join(publish, "package.json"), "utf8")).version).toBe("0.12.40");
+    expect(readFileSync(path.join(publish, "cloud.config.json"), "utf8")).toContain("kiwi-reception");
+  });
+
   it("--dry-run 不落地、不产生备份目录", () => {
     const base = sandbox("kiwi-upgrade-020-dry-");
     const publish = path.join(base, "publish");

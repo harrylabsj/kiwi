@@ -215,7 +215,7 @@ describe("merchant-cloud protected portfolio release", () => {
     };
     const publish = doc.jobs["publish-kiwi-merchant-cloud"];
     expect(publish?.if).toBe(
-      "inputs.publish == true && (inputs.channels == 'all' || contains(inputs.channels, 'merchant-cloud'))",
+      "inputs.publish == true && (inputs.channels == 'all' || contains(concat(',', inputs.channels, ','), ',merchant-cloud,'))",
     );
     expect(publish?.environment).toBe("kiwi-release");
     expect(publish?.permissions?.["id-token"]).toBe("write");
@@ -243,7 +243,7 @@ describe("default release npm 12 toolchain contract", () => {
     };
     for (const name of publishers) {
       expect(doc.jobs[name].if).toBe(
-        `inputs.publish == true && (inputs.channels == 'all' || contains(inputs.channels, '${channelByJob[name]}'))`,
+        `inputs.publish == true && (inputs.channels == 'all' || contains(concat(',', inputs.channels, ','), ',${channelByJob[name]},'))`,
       );
       expect(doc.jobs[name].environment).toBe("kiwi-release");
       expect(doc.jobs[name].permissions["id-token"]).toBe("write");
