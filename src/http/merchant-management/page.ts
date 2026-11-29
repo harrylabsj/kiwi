@@ -2193,6 +2193,7 @@ function mountWeixin(sequence) {
     button.type = "button";
     button.className = "act";
     button.textContent = "同意并开启 Kiwi 模型对话";
+    button.setAttribute("aria-describedby", notice.id);
     controls.appendChild(button);
     // 误触防护：开启向外部模型服务发送微信聊天内容需要两次点击（arm→confirm），
     // 5 秒内未二次点击自动复位。服务端校验未变。
