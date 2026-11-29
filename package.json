@@ -28,6 +28,8 @@
     "postbuild": "node scripts/chmod-workbuddy-adapter.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings=0",
+  "worktrees:report": "bash scripts/prune-worktrees.sh",
+  "worktrees:prune": "bash scripts/prune-worktrees.sh --apply",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",

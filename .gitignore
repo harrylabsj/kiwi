@@ -11,6 +11,7 @@ coverage/
 *.tgz
 .gstack/
 .scratch/
+.worktrees/
 .playwright-mcp/
 
 # Public website sources are maintained in the private operations repository.
