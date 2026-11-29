@@ -1,0 +1,104 @@
+name: Branch hygiene
+
+# 每日巡检远端分支，把“没人管的分支”变成可跟踪的 issue，而不是靠记忆：
+#   1. 已合并进 main 但分支未删除（配置兜底，正常应为 0）
+#   2. PR 已关闭但分支残留（内容既没合并、也没留放弃记录）
+#   3. 从未开过 PR 且 3 天以上没有新提交的分支
+#   4. open PR 7 天以上没有任何更新
+# 全部清理干净后，本 issue 会自动关闭。
+
+on:
+  schedule:
+    - cron: "27 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Inspect remote branches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ""
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tmp="$RUNNER_TEMP"
+          git fetch --prune --quiet origin
+          now=$(date -u +%s)
+          : > "$tmp/merged.md"
+          : > "$tmp/closed.md"
+          : > "$tmp/orphan.md"
+          : > "$tmp/stale.md"
+          count=0
+          for b in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin); do
+            case "$b" in ""|HEAD|main) continue ;; esac
+            last=$(git log -1 --format=%ct "origin/$b")
+            age=$(( (now - last) / 86400 ))
+            if git merge-base --is-ancestor "origin/$b" origin/main; then
+              printf -- '- `%s`（已合并，最后提交 %s 天前）\n' "$b" "$age" >> "$tmp/merged.md"
+              count=$((count + 1))
+              continue
+            fi
+            merged_pr=$(gh pr list --repo "$repo" --head "$b" --state merged --json number -q '.[0].number // ""')
+            if [ -n "$merged_pr" ]; then
+              printf -- '- `%s` → #%s（PR 已合并，分支未删除）\n' "$b" "$merged_pr" >> "$tmp/merged.md"
+              count=$((count + 1))
+              continue
+            fi
+            open_pr=$(gh pr list --repo "$repo" --head "$b" --state open --json number -q '.[0].number // ""')
+            if [ -n "$open_pr" ]; then
+              updated=$(gh pr view "$open_pr" --repo "$repo" --json updatedAt -q '.updatedAt')
+              idle=$(( (now - $(date -u -d "$updated" +%s)) / 86400 ))
+              if [ "$idle" -ge 7 ]; then
+                printf -- '- `%s` → #%s（已 %s 天未更新）\n' "$b" "$open_pr" "$idle" >> "$tmp/stale.md"
+                count=$((count + 1))
+              fi
+              continue
+            fi
+            closed_pr=$(gh pr list --repo "$repo" --head "$b" --state closed --json number -q '.[0].number // ""')
+            if [ -n "$closed_pr" ]; then
+              printf -- '- `%s` → #%s（已关闭，分支仍在；最后提交 %s 天前）\n' "$b" "$closed_pr" "$age" >> "$tmp/closed.md"
+              count=$((count + 1))
+            elif [ "$age" -ge 3 ]; then
+              printf -- '- `%s`（从未开 PR，最后提交 %s 天前）\n' "$b" "$age" >> "$tmp/orphan.md"
+              count=$((count + 1))
+            fi
+          done
+          body="$tmp/branch-hygiene.md"
+          {
+            printf '# 分支卫生巡检\n\n'
+            printf '巡检时间：%s（UTC）\n\n' "$(date -u +%Y-%m-%dT%H:%MZ)"
+            printf '共 **%s** 条待处理。\n\n' "$count"
+            if [ -s "$tmp/merged.md" ]; then printf '## 已合并进 main 但分支未删除（兜底项，正常应为 0）\n'; cat "$tmp/merged.md"; printf '\n'; fi
+            if [ -s "$tmp/closed.md" ]; then printf '## PR 已关闭但分支残留\n'; cat "$tmp/closed.md"; printf '\n'; fi
+            if [ -s "$tmp/orphan.md" ]; then printf '## 从未开 PR 的陈旧分支（≥3 天无提交）\n'; cat "$tmp/orphan.md"; printf '\n'; fi
+            if [ -s "$tmp/stale.md" ]; then printf '## open PR 长期未更新（≥7 天）\n'; cat "$tmp/stale.md"; printf '\n'; fi
+            printf '处理方式：合并、关闭并在 issue 记录放弃原因、或删除分支。全部清理后本 issue 会自动关闭。\n'
+          } > "$body"
+          if [ -n "$DRY_RUN" ]; then
+            echo "--- dry run ---"
+            cat "$body"
+            exit 0
+          fi
+          existing=$(gh issue list --repo "$repo" --label branch-hygiene --state open --json number -q '.[0].number // ""')
+          if [ "$count" -gt 0 ]; then
+            if [ -n "$existing" ]; then
+              gh issue edit "$existing" --repo "$repo" --body-file "$body"
+              echo "updated issue #$existing with $count findings"
+            else
+              gh issue create --repo "$repo" --title "分支卫生：待处理的远端分支" --label branch-hygiene --body-file "$body"
+            fi
+          elif [ -n "$existing" ]; then
+            gh issue close "$existing" --repo "$repo" --comment "本次巡检未发现待处理分支，自动关闭。"
+          else
+            echo "no findings"
+          fi
