@@ -267,8 +267,13 @@ describe("merchant workbench view lifecycle", () => {
     expect(button?.textContent).toBe("同意并开启 Kiwi 模型对话");
     // 授权按钮必须通过 aria-describedby 关联授权说明，屏幕阅读器才会一并读出。
     expect(button?.getAttribute("aria-describedby")).toBe("weixin-model-consent-notice");
-    runInContext('$("weixin-model-consent-submit").onclick(); $("weixin-model-consent-submit").onclick();', context);
+    // 误触防护：第一击仅 arm（改按钮文案、不发请求），第二击才确认提交。
+    runInContext('$("weixin-model-consent-submit").onclick();', context);
+    expect(button?.textContent).toBe("再次点击确认：开启后微信聊天内容将发送给外部模型服务");
+    expect(posts).toEqual([]);
+    runInContext('$("weixin-model-consent-submit").onclick();', context);
     expect(button).toHaveProperty("disabled", true);
+    expect(button?.textContent).toBe("正在提交模型授权…");
     expect(posts).toEqual([{ csrf: "fixture-csrf", body: JSON.stringify({ model_consent: consent }) }]);
     authorized = true;
     resolvePost(Response.json({ ok: true }));
