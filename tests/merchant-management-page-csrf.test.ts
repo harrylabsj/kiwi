@@ -41,9 +41,13 @@ type Element = {
 };
 
 function fakeElement(): Element {
+  const attributes: Record<string, string> = {};
   return {
     value: "", innerHTML: "", textContent: "", className: "", style: { display: "" },
-    setAttribute: () => {}, getAttribute: () => null, removeAttribute: () => {}, querySelectorAll: () => [],
+    setAttribute: (name: string, value: string) => { attributes[name] = value; },
+    getAttribute: (name: string) => attributes[name] ?? null,
+    removeAttribute: (name: string) => { delete attributes[name]; },
+    querySelectorAll: () => [],
   };
 }
 
@@ -261,6 +265,8 @@ describe("merchant workbench view lifecycle", () => {
 
     const button = elements["weixin-model-consent-submit"];
     expect(button?.textContent).toBe("同意并开启 Kiwi 模型对话");
+    // 授权按钮必须通过 aria-describedby 关联授权说明，屏幕阅读器才会一并读出。
+    expect(button?.getAttribute("aria-describedby")).toBe("weixin-model-consent-notice");
     runInContext('$("weixin-model-consent-submit").onclick(); $("weixin-model-consent-submit").onclick();', context);
     expect(button).toHaveProperty("disabled", true);
     expect(posts).toEqual([{ csrf: "fixture-csrf", body: JSON.stringify({ model_consent: consent }) }]);
