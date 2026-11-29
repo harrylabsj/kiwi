@@ -227,9 +227,27 @@ async function fetchWithRetry(url, { retries = DEFAULT_RETRIES } = {}) {
   throw lastError ?? new Error(`fetch failed for ${url}`);
 }
 
-/** Download a URL into a Buffer with bounded retries. */
-export async function downloadBuffer(url, { retries = DEFAULT_RETRIES } = {}) {
-  const response = await fetchWithRetry(url, { retries });
+/**
+ * 制品 URL（npm tarball / PyPI 文件）在传播窗口内同样会 404。
+ * 2026-11-30 0.12.43 发布实测：版本元数据已可查，tarball 仍 404 数分钟；
+ * 旧实现只对 fetch 做 3 次短重试（约 3 秒）就 fail-closed，发布校验误红。
+ * 制品 404 一律走与元数据相同的长退避；摘要/内容不匹配仍然立即失败。
+ */
+const ARTIFACT_PROPAGATION_404 = /^HTTP 404 for https:\/\//;
+
+function isArtifactNotYetPublishedError(error) {
+  return ARTIFACT_PROPAGATION_404.test(String(error?.message ?? ""));
+}
+
+/** Download a URL into a Buffer with bounded short retries plus propagation backoff. */
+export async function downloadBuffer(
+  url,
+  { retries = DEFAULT_RETRIES, delays = PROPAGATION_DELAYS_MS } = {},
+) {
+  const response = await withPropagationRetry(
+    () => fetchWithRetry(url, { retries }),
+    { isRetryable: isArtifactNotYetPublishedError, delays, label: `artifact ${url}` },
+  );
   return Buffer.from(await response.arrayBuffer());
 }
 

@@ -1,18 +1,29 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署核验为 2026-11-29（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布为 2026-11-30、最近一次生产部署核验为 2026-11-29（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
 | 平台 | 产品 | 已确认版本 | 证据与限制 |
 |---|---|---:|---|
-| npm | `@harrylabsj/kiwi` | 0.12.42 | 2026-11-28 portfolio run [46154331597](https://github.com/harrylabsj/kiwi/actions/runs/46154331597) 发布；发布日志 shasum `2f0b309d…`，registry latest 已回读为 0.12.42。[npm 版本页](https://www.npmjs.com/package/@harrylabsj/kiwi/v/0.12.42)。 |
-| npm | `@harrylabsj/kiwi-merchant-cloud` | 0.12.42 | 2026-11-28 同一 portfolio run 发布；发布日志 shasum `0354033d…`，registry latest 已回读为 0.12.42。[npm 版本页](https://www.npmjs.com/package/@harrylabsj/kiwi-merchant-cloud/v/0.12.42)。 |
+| npm | `@harrylabsj/kiwi` | 0.12.43 | 2026-11-30 portfolio run [46318663072](https://github.com/harrylabsj/kiwi/actions/runs/46318663072) 发布（`== published @harrylabsj/kiwi@0.12.43`）；registry latest 手工回读为 0.12.43，shasum `fe53a216…`。[npm 版本页](https://www.npmjs.com/package/@harrylabsj/kiwi/v/0.12.43)。 |
+| npm | `@harrylabsj/kiwi-merchant-cloud` | 0.12.43 | 2026-11-30 同一 portfolio run 发布（`== published @harrylabsj/kiwi-merchant-cloud@0.12.43`）；registry latest 手工回读为 0.12.43，shasum `296c6820…`。[npm 版本页](https://www.npmjs.com/package/@harrylabsj/kiwi-merchant-cloud/v/0.12.43)。 |
 | npm | `@harrylabsj/kiwi-dsh-plugin` | 0.1.4 | 2026-11-11 portfolio run 发布并回读核验；npm 可查 0.1.4。[npm 版本页](https://www.npmjs.com/package/@harrylabsj/kiwi-dsh-plugin/v/0.1.4)。 |
 | PyPI | `kiwi-catalog` | 0.5.31 | 2026-11-27 同一 portfolio run 发布；公开 wheel 与 sdist 的 SHA-256 均与 PyPI 元数据及同运行签名制品相符；**生产 kiwi-hk 已部署 0.5.31（扩展 admin 0.2.32），schema user_version=60 无变更**。[PyPI 版本页](https://pypi.org/project/kiwi-catalog/0.5.31/)。 |
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-11-30 kiwi 0.12.43 / Merchant Cloud 0.12.43 发布（窗口外：深夜手动发布）
+
+- 内容：2026-11-29 评审修复（#265：发布门禁 main≠pin blocking、缺库存保留 unknown、upgrade-in-place 先复制后切换、买家 QA 拒绝 active=false、回执水位线不透明 ack）、release workflow 表达式修复（#266，`concat()` → `format()`）、WorkBuddy 升级目标账号核验（#271）、微信模型授权按钮 a11y（#275）、两击同意流程测试（#267）、worktree 清理脚本与文档（#276）。
+- 发布源：main `b53828f0a9d65dcb8141d2eab64f3dee4519e541`（准备 `084e88b4`、验收回执 `ed911b19`）；catalog 0.5.31 与 shopping-cli 3.2.12 未重发、pin 未更新。
+- 真实非约束验收：2026-11-29T22:25Z 用 0.12.43 候选构建对线上 Veyquo 跑通 search → catalog card → quote（14907 CNY × 2）→ clarification → preaccept → agreement（`agreement-01a22969-6673-774e-a3ad-6519536b3b40`）→ handoff（`https://item.jd.com/100184922885.html`）；回执记录 `kiwi_version: 0.12.43`，`verify-release-acceptance.mjs` 通过。**Veyquo 实例本轮未升级到 0.12.43**，该回执是候选客户端对现有生产商家的验收。
+- GitHub run：drift gate 拦截 [46318499824](https://github.com/harrylabsj/kiwi/actions/runs/46318499824)（catalog/shopping-cli 未选中通道漂移）；正式发布 [46318663072](https://github.com/harrylabsj/kiwi/actions/runs/46318663072)（`publish=true`，channels=`npm,merchant-cloud`，`acknowledge_unpinned_skips=true`，经 `kiwi-release` 人工审批）。
+- 发布结果：两个包均输出 `== published …@0.12.43`，provenance 写入 sigstore（`logIndex=4185344655`）。
+- `verify-registry` 本次失败（run 记 failure）：元数据与 tarball 传播均晚于重试窗口，且 tarball 的 `HTTP 404` 未被识别为传播延迟，触发 fail-closed 误红；随后用于补绿的重跑在审批前取消。**缺陷已在同一 PR 修复**（`downloadBuffer` 对制品 404 走长退避，非 404 仍立即失败），并补两条回归用例。
+- registry 回读（2026-11-30 07:1x 北京时间，手工）：npm `@harrylabsj/kiwi` latest=0.12.43（shasum `fe53a216…`，2019 文件）、`@harrylabsj/kiwi-merchant-cloud` latest=0.12.43（shasum `296c6820…`，2013 文件）。
+- 未做：生产 kiwi-hk 未部署 0.12.43；catalog 与 shopping-cli 的已合并未发布改动按 `acknowledge_unpinned_skips` 跳过（issue #268 跟踪，留待下个发布窗口）；Veyquo 实例未升级。
 
 ## 2026-11-29 kiwi 0.12.42 生产部署（kiwi-hk，0.12.41 → 0.12.42）
 

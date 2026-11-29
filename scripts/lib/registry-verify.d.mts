@@ -46,7 +46,10 @@ export interface PyPiDownloadExpectation {
 }
 export function verifyPyPiFile(buffer: Buffer, expected: PyPiDownloadExpectation): void;
 
-export function downloadBuffer(url: string, options?: { retries?: number }): Promise<Buffer>;
+export function downloadBuffer(
+  url: string,
+  options?: { retries?: number; delays?: number[] },
+): Promise<Buffer>;
 
 export interface NpmRegistryMetadata {
   tarball: string;
