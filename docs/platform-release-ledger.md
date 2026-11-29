@@ -1,6 +1,6 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布为 2026-11-30、最近一次生产部署核验为 2026-11-29（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-11-30（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
@@ -13,6 +13,17 @@
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-11-30 kiwi 0.12.43 生产部署（kiwi-hk，0.12.42 → 0.12.43）
+
+- 部署前快照：`/home/kiwi-merchant-v2/backups/pre-0.12.43-final-20261130-073928.tgz`（data + config，3.6MB）。
+- registry tarball：`@harrylabsj/kiwi@0.12.43`，SHA-1 `fe53a216be46b0af6555eb197e47e26c65fed138` 与 registry 元数据一致。
+- 运行时：`releases/kiwi-0.12.43-20261130-073928`（`npm install --omit=dev`），新 drop-in `10-kiwi-runtime-0.12.43.conf` 生效，`10-kiwi-runtime-0.12.42.conf` 改名 `.disabled-20261130-073928` 保留回滚。
+- 工作台：`releases/kiwi-0.12.43-workbench-20261130-073928`，drop-in 同样切换并保留旧配置。
+- 网关：`/opt/kiwi-gateway/app` 升到 0.12.43，旧版保留 `app.prev-20261130-073928`。**首次切换失败并回滚**：误把 app 目录建成「只有 node_modules 的包装目录」，缺 `dist/cli.js`，服务重启后立即退出；约 70 秒内回滚到 0.12.42，随后按「解包 tarball 到 app 根目录 + `npm install --omit=dev`」重建并切换成功。
+- 验证：五个服务（kiwi-gateway / kiwi-merchant-v2 / kiwi-workbench / kiwi-catalog / kiwi-shopping-api）均 active；`https://veyquo.com/a2a` 405（预期）、`https://veyquo.com/merchant/` 200、catalog agent-card 200、`https://merchant.kiwi.harrylabsj.com/health` 200、gateway `/health` 与 OAuth metadata 200；网关 07:42:41 之后 0 错误，运行时与工作台近 5 分钟 0 错误。
+- 部署后端到端复验（生产环境）：search → catalog card → quote（14907 CNY × 2）→ 一轮 clarification → preaccept → agreement（`agreement-01a229b1-94e7-7192-8664-eda85c7a36ce`）→ handoff（`https://item.jd.com/100184922885.html`）；未下单、未付款、未锁库存；复验回执未写回 `build-inputs/`（避免改动已冻结源码契约）。
+- 未变/未做：catalog 0.5.31 与 admin 0.2.32 未动；shopping-cli 3.2.12 pin 未动；WorkBuddy 资产未更新。
 
 ## 2026-11-30 kiwi 0.12.43 / Merchant Cloud 0.12.43 发布（窗口外：深夜手动发布）
 
