@@ -513,7 +513,7 @@ jobs:
           node scripts/verify-release-manifest.mjs "$GITHUB_WORKSPACE/release"
 
       - name: Install cosign (keyless signing)
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign exact release bundle (keyless)
         run: |
