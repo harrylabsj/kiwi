@@ -1,6 +1,6 @@
 {
   "schema": "kiwi.release-acceptance/1",
-  "recorded_at": "2026-11-29T22:25:03.098Z",
+  "recorded_at": "2026-12-01T07:26:30.941Z",
   "catalog_url": "https://catalog.kiwi.harrylabsj.com",
   "merchant_id": "mkt_veyquo_A0UPvj7XuYk",
   "sku": "VQ-001",
@@ -23,7 +23,7 @@
     "merchant_preaccept_nonbinding_flag": null
   },
   "kiwi_version": "0.12.43",
-  "shopping_cli_commit": "b841fbf33215056762f5e224fb634dbc375e7f17",
+  "shopping_cli_commit": "499e47bd6d4aa590fa4fb5047503b96f901136d7",
   "signed_buyer": true,
   "chain": {
     "search": {
@@ -46,7 +46,7 @@
     "quote": {
       "ok": true,
       "detail": "报价 14907 CNY × 2 个（小计 29814；商家未声明总价）",
-      "offer_id": "off_01a22969-64fb-7000-9453-b36fe5d44a82",
+      "offer_id": "off_01a2307f-7a7d-7000-bab5-46e072140640",
       "sku": "VQ-001",
       "quantity_value": "2",
       "quantity_unit": "个",
@@ -86,8 +86,8 @@
     },
     "agreement": {
       "ok": true,
-      "detail": "非约束性协议 agreement-01a22969-6673-774e-a3ad-6519536b3b40（不下单/不锁库/不付款）",
-      "agreement_id": "agreement-01a22969-6673-774e-a3ad-6519536b3b40",
+      "detail": "非约束性协议 agreement-01a2307f-7c15-748e-a1bf-8015810d255f（不下单/不锁库/不付款）",
+      "agreement_id": "agreement-01a2307f-7c15-748e-a1bf-8015810d255f",
       "binding_effect": "nonbinding"
     },
     "handoff": {
