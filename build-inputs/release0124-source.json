@@ -698,7 +698,7 @@
     },
     {
       "path": "docs/platform-release-ledger.md",
-      "sha256": "sha256:fb297606ad61db48055cf320efe872105edb48cdb1dbc3714e1a17745a8b3d7e"
+      "sha256": "sha256:d6ae1f74ad2716ebee0487a7e6ccd1f2928ad4af379d44284718816d9bcd4469"
     },
     {
       "path": "docs/portfolio-release-management.md",
@@ -722,7 +722,7 @@
     },
     {
       "path": "docs/releasing/candidate-batching.md",
-      "sha256": "sha256:15baf5b40e4871c6ddb7ea2a679b946df7c995dcefa74457459be7a4bcb149c0"
+      "sha256": "sha256:d76c860007cb5758bcab4cd46b960a2a18739ebaa5514e0b83c88c27f4f48a05"
     },
     {
       "path": "docs/releasing/npm0124-default-workflow.md",
@@ -3798,11 +3798,11 @@
     },
     {
       "path": "portfolio-products.json",
-      "sha256": "sha256:a2b73f4afa03dd7e651f073e430e6e1c3fa226d924bb34cf2bca59c24490c14e"
+      "sha256": "sha256:f9fea16cae5a6e2f458ddea45c5a965e5b6405d659d0635cb0c1db1690c05f29"
     },
     {
       "path": "portfolio.lock.json",
-      "sha256": "sha256:fa603eac501eb39a0471d5a6b73800c7cb35f950b42ee97f1d015f3fd1c80378"
+      "sha256": "sha256:d99d845f453cc37156fa6de6ae041cf3d953811611b02298784659a500126a6d"
     },
     {
       "path": "scripts/a236-packed-merchant-assembly.mjs",
@@ -3978,11 +3978,11 @@
     },
     {
       "path": "scripts/lib/registry-verify.d.mts",
-      "sha256": "sha256:03a8a447d2f5eea92f0974082be23306f420059096b006655711e39028c44d24"
+      "sha256": "sha256:456fb795f534da96200a39292777144c3b2acebf4afa7a91a24e899fd7ed4f1d"
     },
     {
       "path": "scripts/lib/registry-verify.mjs",
-      "sha256": "sha256:0ea141adea58d17161d22fe750bb6a7fe5bf61ba9c966dd5e3ff6dd20622b8e2"
+      "sha256": "sha256:71aa17bddfc4c5542ff7d3d884180c47172578b378e305086afc9ee5e155aa69"
     },
     {
       "path": "scripts/lib/shipping-audit.d.mts",
@@ -9124,7 +9124,7 @@
     },
     {
       "path": "tests/registry-verify.test.ts",
-      "sha256": "sha256:e0672b752df18f3f1f40a9b4e7eaff09eaa76ae5a623870f6984c8f22eb59810"
+      "sha256": "sha256:02524c9e618a6de88837c62544becb1c3f2aa28833a5cfb9888f893c75f64545"
     },
     {
       "path": "tests/release-acceptance-gate.test.ts",
