@@ -1,6 +1,6 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署均为 2026-11-30（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-12-01（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
@@ -13,6 +13,18 @@
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-12-01 kiwi-catalog 0.5.32 / shopping-cli 3.2.13 发布与生产部署
+
+- 发布：portfolio run [46623513157](https://github.com/harrylabsj/kiwi/actions/runs/46623513157)（`publish=true`，channels=`kiwi-catalog,shopping-cli`，ref `e9843dae`，经 `kiwi-release` 人工审批）；PyPI 回读 `kiwi-catalog 0.5.32`、`shopping-cli 3.2.13` 均可查。发布前三次失败与修复见 #289（回执绑定 pin）、#292（audit 豁免不可达）、#293（catalog pin 对齐）。
+- 发布内容：catalog 0.5.32（中文品牌+商品组合检索、SMTP 失败可恢复、opaque follow ack 061、心跳专用列 062、buyer search entry attribution 063）；shopping-cli 3.2.13（匿名 /products 隐藏已撤回商品）。
+- 部署（kiwi-hk）：
+  - catalog：新增 `/opt/kiwi-catalog-0.5.32-admin-0.2.32`（PyPI `kiwi-catalog==0.5.32` + 从 admin tag `v0.2.32` 构建的 wheel），drop-in `9999999999999999999999999999-package-0.5.32-admin-0.2.32.conf`；部署前 DB 快照 `/opt/kiwi-catalog-backups/catalog-pre-0.5.32-20261201T124406Z.sqlite`。schema user_version 60 → **63**（迁移 061/062/063 已应用，`runtime_bindings.last_signed_heartbeat_at` 存在）；`/health` 200、agents search 200、公开 agent-card 200。
+  - shopping-cli：新增 venv `/opt/kiwi-shopping-cli-3.2.13`（`shopping-cli[api]==3.2.13`），drop-in `12-shopping-cli-3.2.13.conf`；DB 备份 `/home/kiwi-merchant/data/veyquo-pre-3.2.13-20261201T124613Z.sqlite`。**首次重启失败**：漏装 `[api]` extra 导致 uvicorn 缺失，约 25 秒崩溃循环（20:46:19 首崩 → 20:46:44 恢复）；补装 extra 后恢复，`/products/VQ-001` 200、`/health` 200、启动后 0 错误。
+  - 其余服务（gateway / merchant-v2 / workbench）保持 0.12.43 未变；五个服务均 active。
+- 部署后复验（生产）：search → catalog card → quote（14907 CNY × 2）→ 一轮 clarification → preaccept → agreement（`agreement-01a231a6-eec9-75e1-85ef-6eae4043c794`）→ handoff（`https://item.jd.com/100184922885.html`）；未下单、未付款、未锁库存。
+- 依赖修复：cross-spawn 7.0.6 → **7.1.2**（root/stage override + stage 锁两条精确依赖边改写，使无 overrides 的云包锁自洽），移除 `GHSA-ghv9-86vm-4v8m` 豁免（[#296](https://github.com/harrylabsj/kiwi/pull/296)）；stage 与无 override 云 consumer 均 `npm ci` 通过且 `npm audit` 为 0。已发布 0.12.43 仍携带 7.0.6，从下一次构建起生效。
+- 漂移：issue #268 由定时巡检自动关闭。
 
 ## 2026-11-30 kiwi 0.12.43 生产部署（kiwi-hk，0.12.42 → 0.12.43）
 
