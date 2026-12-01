@@ -34,8 +34,7 @@
     "@earendil-works/pi-telemetry": "1.6.0",
     "@earendil-works/pi-tui": "1.6.0",
     "@earendil-works/chord": "1.6.0",
-    "@earendil-works/pi-schema": "1.6.0",
-    "cross-spawn": "7.1.2"
+    "@earendil-works/pi-schema": "1.6.0"
   },
   "dependencies": {
     "@earendil-works/chord": "1.6.0",

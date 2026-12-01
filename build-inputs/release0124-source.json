@@ -98,8 +98,8 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:8841beef7de3b98f2cbf5d9c49a8ca9b33d8574fa2b98bcea88894f46f4173d1",
-    "lock_sha256": "sha256:f9eb0b6f0cf9826b4e902d4b9debb0d2458cca092379719db72dd9e9669b7352"
+    "package_sha256": "sha256:19427be076f4b939ab92c2e8464cded9c4fea9547adec1254df0ac68bcceed83",
+    "lock_sha256": "sha256:13954c1c5b91cdfd4ad373a338780a3b758ca2bff658acedfdd7b519064afa76"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,15 +258,15 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:f9eb0b6f0cf9826b4e902d4b9debb0d2458cca092379719db72dd9e9669b7352"
+      "sha256": "sha256:13954c1c5b91cdfd4ad373a338780a3b758ca2bff658acedfdd7b519064afa76"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:8841beef7de3b98f2cbf5d9c49a8ca9b33d8574fa2b98bcea88894f46f4173d1"
+      "sha256": "sha256:19427be076f4b939ab92c2e8464cded9c4fea9547adec1254df0ac68bcceed83"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
-      "sha256": "sha256:9df902378c7a19d9b9c46fec582899e41f58f75a510685978ebcedd1bdf3ed44"
+      "sha256": "sha256:dd1ee94f3c6dc06d0562534fd6f8a69da2d803936be7529a1e24482f48784e14"
     },
     {
       "path": "code-review-30d-2026-11-19.md",
@@ -3778,11 +3778,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:2ecd3f93de6cf162bef53db903c812e5cc2512e1f3f4f1df5bee9269ae2e75b4"
+      "sha256": "sha256:4ed529d1bdbea512ab972b7a94d08cfd0d1401c1a5f8744679b1461e6599c1cf"
     },
     {
       "path": "package.json",
-      "sha256": "sha256:9e2ef992bd03d363a86e71bd3be62c2a9e05b1a86ebd52b67311c09195f06eb3"
+      "sha256": "sha256:ec69bd5fba714fdb6d32b9eda3013ee0f353ea9ee7dafb2ac4ed5a444acabce6"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
@@ -3846,7 +3846,7 @@
     },
     {
       "path": "scripts/build-npm-shipping.mjs",
-      "sha256": "sha256:e30f0cac74f9310157ce1d48832f2fa789771b350342f13e8d97c98cc227fbd8"
+      "sha256": "sha256:b553f1d72f00285679d991b7c1f579af241baefb0a39588c32829ef4da6ce953"
     },
     {
       "path": "scripts/build-portfolio-release-index.mjs",
@@ -4166,7 +4166,7 @@
     },
     {
       "path": "scripts/verify-npm-shipping-installed.mjs",
-      "sha256": "sha256:bb9a6c85447ab7f4471d344921f3e8e166dc87698ca89468ef0b2fd124f3a73d"
+      "sha256": "sha256:d9bc5082cfc14ae0a760f9253e76ddcf15446ef91a418fc50cd26cbcf9289de2"
     },
     {
       "path": "scripts/verify-npm-shipping-runtime.mjs",
