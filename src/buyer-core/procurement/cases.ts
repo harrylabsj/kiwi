@@ -126,7 +126,7 @@ function rfqDraft(basis: Basis): string {
     "数量：" + (basis.quantity ?? "待补") + " " + (basis.unit ?? "待补"),
     "到货地区：" + (basis.destination ?? "待补") + "；希望到货日：" + (basis.delivery_before ?? "待补"),
     ...specs.map(text => "报价条件：" + text),
-    "请列明含税单价、整单运费、其他必付费用、开票类型、可供数量、预计到货日和报价有效期。"].join("\\n");
+    "请列明含税单价、整单运费、其他必付费用、开票类型、可供数量、预计到货日和报价有效期。"].join("\n");
 }
 
 export class ProcurementCases {
