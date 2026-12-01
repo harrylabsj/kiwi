@@ -206,7 +206,7 @@ async function ask(
   session: string,
   refresh = false,
   useBin = bin,
-  testClock: NodeJS.ProcessEnv = {},
+  testClock: typeof process.env = {},
 ): Promise<SkillAnswer> {
   const { stdout } = await exec(process.execPath, [entry, ...(refresh ? ["--refresh"] : [])], {
     env: {
