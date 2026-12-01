@@ -179,9 +179,11 @@ export class KiwiCatalogSource {
       } catch (err) {
         const name = (err as { name?: string } | null)?.name;
         const detail = err instanceof Error ? err.message : String(err);
+        // The shared budget aborts with a plain Error, which fetch can reject as-is.
+        const timedOut = controller.signal.aborted || name === "AbortError";
         throw new CatalogSourceError(
-          name === "AbortError" ? "request_timeout" : "request_failed",
-          name === "AbortError"
+          timedOut ? "request_timeout" : "request_failed",
+          timedOut
             ? `kiwi-catalog request timed out after ${timeoutMs}ms: ${url}`
             : `kiwi-catalog request failed: ${url} (${detail})`,
         );

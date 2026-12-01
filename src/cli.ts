@@ -248,6 +248,7 @@ Product layer (product-strategy rev1.1 §10/§19):
   kiwi merchant --help                    Kiwi Merchant command tree
   kiwi setup-hermes                       One-click: wire kiwi-buyer-mcp into Hermes
                                           (hermes mcp add + skills install)
+  kiwi mcp serve-aily                     Start the read-only Kiwi search MCP for Feishu Aily
   kiwi network --help                     Kiwi Network command tree
   kiwi demo [a|b]                         One-command local multi-merchant demo
                                           (Issue 13; 1 buyer + catalog + 3 merchants
@@ -3135,6 +3136,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // --agent/--session/--policy），不经过全局 parseArgs（会拒绝未知参数）。
   if (argv[0] === "mcp" && argv[1] === "serve") {
     return await runMcpServe(argv.slice(2));
+  }
+  if (argv[0] === "mcp" && argv[1] === "serve-aily") {
+    const { runAilySearchServe } = await import("./mcp/aily-search.js");
+    return await runAilySearchServe(argv.slice(2));
   }
   // `kiwi buyer-api serve`：同样走独立 flag 集（--port/--host/--marketplace-url 等）。
   if (argv[0] === "buyer-api" && argv[1] === "serve") {
