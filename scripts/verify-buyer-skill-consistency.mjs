@@ -66,8 +66,13 @@ const DUAL_SOURCE_FILES = [
   { path: "../hermes-plugin-kiwi/skills/kiwi-buyer/SKILL.zh-CN.md", lang: "zh", optional: true },
 ];
 
-/** 已支持双来源、但只承担边界规则的副本（不做来源分区展示）。 */
+/** 已登记的专用技能：只承担边界规则，或按宿主设计只使用 Kiwi Network。 */
 const BOUNDARY_FILES = [
+  {
+    path: "skills/kiwi-aily-sourcing/SKILL.md",
+    require: ["kiwi_search", "Kiwi Network", "network_search", "completed", "no_match", "merchant_listed_price", "to_be_quoted", "不使用网页搜索"],
+    forbid: ["kiwi_request_quotes", "kiwi_handoff", "page_reference", "merchant_quoted"],
+  },
   {
     path: "integrations/hosts/workbuddy/kiwi-company-procurement-expert/skills/kiwi-company-compare-and-clarify/SKILL.md",
     require: ["kiwi_compare_quotes", "expected_offer_digest", "kiwi_negotiate"],
@@ -173,6 +178,9 @@ for (const entry of BOUNDARY_FILES) {
   const text = read(entry.path);
   for (const token of entry.require) {
     if (!text.includes(token)) fail(`${entry.path} 缺少边界规则标记：${token}`);
+  }
+  for (const token of entry.forbid ?? []) {
+    if (text.includes(token)) fail(`${entry.path} 使用了此技能不支持的标记：${token}`);
   }
 }
 
