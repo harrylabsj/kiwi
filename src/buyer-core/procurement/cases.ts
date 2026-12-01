@@ -4,6 +4,7 @@ import { uuidv7 } from "@earendil-works/pi-ai";
 import { contentDigest } from "../../negotiation/jcs.js";
 import { McpError } from "../errors.js";
 import { asRecord, basisDigest, projectRequirements, validTimestamp, type Basis } from "./requirements.js";
+import { compareChanges, type PriceChanges } from "./comparison-delivery.js";
 import { compareQuotes } from "./quote-comparison.js";
 import { missingBasis, observe, sourceVersion, type Coverage, type Evidence, type ObservedProduct, type Source } from "./source-observation.js";
 import type { ProcurementStore } from "./store.js";
@@ -41,7 +42,7 @@ export interface Comparison {
   id: string; revision: number; case_id: string; case_revision: number; basis_digest: string;
   evaluated_at: string; rules_version: 1; sources_digest: string;
   data: ReturnType<typeof compareQuotes>;
-  markdown: string; csv: string;
+  markdown: string; csv: string; changes?: PriceChanges;
 }
 
 type SourceDraft = {
@@ -119,6 +120,15 @@ function render(caseData: Case, comparison: Pick<Comparison, "id" | "revision" |
   return { markdown, csv };
 }
 
+function rfqDraft(basis: Basis): string {
+  const specs = projectRequirements(basis).requirements.map(term => term.id + " " + String(term.requested));
+  return ["询价单草稿 · 待确认收件商家", "品名：" + basis.description, "型号：" + (basis.model ?? "待补"),
+    "数量：" + (basis.quantity ?? "待补") + " " + (basis.unit ?? "待补"),
+    "到货地区：" + (basis.destination ?? "待补") + "；希望到货日：" + (basis.delivery_before ?? "待补"),
+    ...specs.map(text => "报价条件：" + text),
+    "请列明含税单价、整单运费、其他必付费用、开票类型、可供数量、预计到货日和报价有效期。"].join("\\n");
+}
+
 export class ProcurementCases {
   constructor(private readonly store: ProcurementStore, private readonly owner: string, private readonly deps: ProcurementDependencies) {}
 
@@ -145,10 +155,24 @@ export class ProcurementCases {
       }).map(row => row.source_id) } };
   }
 
+  forExport(snapshot: Comparison) {
+    const { basis, sources } = this.getCase(snapshot.case_id, snapshot.case_revision);
+    // Older snapshots stored the quoted amount but not the freight breakdown. Use only
+    // evidence at the recorded revision, never a later offer or a mutable web page.
+    const rows = snapshot.data.rows.map(row => {
+      if (row.terms || row.price_kind === "KNP_OFFER") return row;
+      const source = sources.find(entry => entry.id === row.source_id && entry.version === row.offer_digest);
+      if (!source) return row;
+      const [saved] = compareQuotes(basis, [observe(source, undefined, snapshot.evaluated_at)]).rows;
+      return saved ? { ...row, terms: saved.terms } : row;
+    });
+    return { basis, snapshot: { ...snapshot, data: { ...snapshot.data, rows } } };
+  }
+
   read(input: Read) {
     if (input.operation === "get") {
       const caseData = this.getCase(input.case_id, input.revision);
-      return { case: caseData, actions: this.actions(caseData.id), missing_requirements: missingBasis(caseData.basis),
+      return { case: caseData, rfq_draft: rfqDraft(caseData.basis), actions: this.actions(caseData.id), missing_requirements: missingBasis(caseData.basis),
         history: this.store.history(this.owner, "case", caseData.id), decisions: caseData.decisions.map(decision => {
           const comparison = this.getComparison(decision.comparison_id, decision.comparison_revision);
           return { ...decision, needs_review: decision.case_revision !== caseData.revision ||
@@ -487,7 +511,7 @@ export class ProcurementCases {
         case_id: current.id, case_revision: current.revision, basis_digest: current.basis_digest, evaluated_at: evaluatedAt,
         rules_version: 1 as const, sources_digest: contentDigest(observations.map(value => [value.source.id, value.digest])),
         data: compareQuotes(current.basis, observations) };
-      const full = { ...snapshot, ...render(current, snapshot) };
+      const full = { ...snapshot, ...render(current, snapshot), ...(prior ? { changes: compareChanges(prior, snapshot) } : {}) };
       this.store.write(this.owner, "comparison", full);
       return { snapshot: full };
     });

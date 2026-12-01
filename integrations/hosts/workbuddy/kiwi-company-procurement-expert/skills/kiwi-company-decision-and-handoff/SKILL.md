@@ -5,7 +5,7 @@ description: Deliver the procurement decision brief, record a sourced external d
 
 # 采购建议与交接
 
-用当前比选生成采购建议、CSV 与 Markdown。写明需求基准、两路覆盖、候选与证据、金额及有效期、推荐或不推荐原因、待澄清项和下一步。缺足够信息时报告缺项及负责人。预计差额与成交节省分开。历史快照可读，发现过期仅提示复核。多行逐项汇报，整单运费或折扣未确定时保持总额未知。
+先调用 `kiwi_get_comparison`，指定 comparison_id、revision 和 export_files:true，把返回的 xlsx_path、brief_path 作为 Excel 比价表和一页 Word 报审稿交付。宿主支持时复制到当前任务的交付目录并提供链接。返回失败时仍可展示快照自带的 Markdown 和 CSV。写明需求基准、两路覆盖、候选与证据、金额及有效期、推荐或不推荐原因、待澄清项和下一步。缺足够信息时报告缺项及负责人。预计差额与成交节省分开。历史快照可读，发现过期仅提示复核。多行逐项汇报，整单运费或折扣未确定时保持总额未知。
 
 用户回传领导意见、邮件或审批单时，用 `kiwi_prepare_procurement` 的 record_external_decision，带原件位置、比选版本、选定来源与事项版本。标明外部决定及其出处。通过 `kiwi_get_procurement` 检查复核提示。事项在用户明确结束后 set_state，关闭需交付引用及结果类型；取消停止新外发，继续归档已发请求的真实回执。
 

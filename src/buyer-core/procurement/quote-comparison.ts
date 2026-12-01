@@ -4,6 +4,16 @@ import { missingBasis, type Observation } from "./source-observation.js";
 
 const productKinds = new Set(["specification", "condition", "packaging"]);
 
+function quoteLine(raw: unknown) {
+  const line = asRecord(raw);
+  return {
+    amount_minor: typeof line.amount_minor === "number" && Number.isSafeInteger(line.amount_minor) ? line.amount_minor : null,
+    scope: line.scope === "per_unit" ? "per_unit" : "order",
+    tax: line.tax === "gross" ? "gross" : line.tax === "net" ? "net" : "unknown",
+    included: typeof line.included === "boolean" ? line.included : null,
+  };
+}
+
 function evaluate(basis: Basis, observation: Observation) {
   const { source, evidence, product, response } = observation;
   const nativeResponse = response?.schema_version === 1 && response.request_projection_digest === observation.projection_digest && observation.projection_digest
@@ -61,8 +71,22 @@ function evaluate(basis: Basis, observation: Observation) {
   const questions = [...new Set(missing.filter(field => field !== "hard_budget"))].map(field => ({
     source_id: source.id, offer_digest: observation.digest, field,
   }));
+  const raw = asRecord(observation.costs);
+  const charges = Array.isArray(raw.charges) ? raw.charges.map(asRecord) : [];
+  const invoiceRequirement = basis.requirements.find(requirement => requirement.kind === "invoice");
+  const invoice = (invoiceRequirement && requirements.find(requirement => requirement.id === invoiceRequirement.id)?.value)
+    ?? product?.values?.invoice;
+  const terms = {
+    landed_minor: costs.cash_total_minor, fees_complete: raw.complete === true,
+    goods: raw.goods ? quoteLine(raw.goods) : null,
+    freight: charges.filter(line => line.kind === "freight").map(quoteLine),
+    quantity: typeof raw.quantity === "number" ? raw.quantity : null,
+    unit: typeof raw.unit === "string" ? raw.unit : null,
+    model: product?.model, arrival: validTimestamp(arrival) ? arrival : undefined,
+    invoice: typeof invoice === "string" ? invoice : undefined, destination: typeof destination === "string" ? destination : undefined,
+  };
   return { source_id: source.id, supplier: source.name, supplier_ref: product?.supplier_ref, channel: source.channel,
-    variant: source.variant, price_kind: observation.price_kind, offer_digest: observation.digest,
+    variant: source.variant, terms, price_kind: observation.price_kind, offer_digest: observation.digest,
     evidence, field_evidence: { price: evidenceRef("costs"), match: evidenceRef("product"), delivery: evidenceRef("delivery") },
     matching, requirements, ...costs, cash_total_minor: cash, conditional_amount_minor: hypothetical,
     known_amount_minor: pageOrImport ? null : costs.known_amount_minor, missing, group, questions, budget: budgetStatus,
@@ -89,10 +113,30 @@ export function compareQuotes(basis: Basis, observations: Observation[]) {
   const distinct = new Set(eligible.map(row => row.supplier_ref).filter(Boolean)).size;
   const requirements = missingBasis(basis);
   const coverageInsufficient = basis.minimum_suppliers !== undefined && distinct < basis.minimum_suppliers;
-  return { rows, requirements, independent_suppliers_confirmed: distinct,
+  const recommendation = !requirements.length && !coverageInsufficient ? eligible[0]?.source_id ?? null : null;
+  // User-provided quotes may support arithmetic without becoming verified supplier offers.
+  const priced = rows.filter(row => row.price_kind === "IMPORTED_REFERENCE" && row.group === "REFERENCE" &&
+    (row.matching === "SAME_ITEM" || row.matching === "MEETS_SPEC") && row.terms.landed_minor !== null &&
+    !row.missing.includes("freshness") && !row.requirements.some(r => r.hardness === "hard" && r.confirmed === "NOT_MET") &&
+    !(basis.destination && row.terms.destination && basis.destination !== row.terms.destination) &&
+    !(basis.delivery_before && row.terms.arrival && Date.parse(row.terms.arrival) > Date.parse(basis.delivery_before)) &&
+    !(basis.budget?.hardness === "hard" && BigInt(row.terms.landed_minor) >
+      BigInt(basis.budget.amount_minor) * BigInt(basis.budget.scope === "unit" ? basis.quantity ?? 0 : 1)));
+  const ranking = (recommendation ? eligible : priced).map(row => ({
+    source_id: row.source_id, supplier: row.supplier, amount_minor: row.terms.landed_minor!,
+  })).sort((a, b) => a.amount_minor - b.amount_minor || a.source_id.localeCompare(b.source_id));
+  const first = ranking[0];
+  const second = ranking[1];
+  const price_summary = first && (recommendation || second) ? {
+    basis: recommendation ? "confirmed" as const : "submitted_estimate" as const,
+    lowest: ranking.filter(item => item.amount_minor === first.amount_minor),
+    difference_minor: second ? second.amount_minor - first.amount_minor : null,
+    comparable_count: ranking.length,
+  } : null;
+  return { rows, requirements, price_summary, independent_suppliers_confirmed: distinct,
     supplier_identity_unknown: rows.some(row => !row.supplier_ref),
     coverage_insufficient: coverageInsufficient,
-    recommendation: !requirements.length && !coverageInsufficient ? eligible[0]?.source_id ?? null : null,
+    recommendation,
     eligible: eligible.map(row => row.source_id),
     questions: rows.flatMap(row => row.questions) };
 }
