@@ -36,6 +36,19 @@ node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurem
 
 线上联调使用明确授权的测试供应商，验证搜索 → 询价 → 状态 → 比较 → 非约束性协议 → 交接；不会自动向真实商家发测试请求。Kiwi 不处理订单创建、支付和库存预留。
 
+## 买家搜索入口归因
+
+新版包搜索 Kiwi Catalog 时保留 `buyer_source=workbuddy`，另发送 `X-Buyer-Entry`：
+
+| 入口 | `buyer_entry` |
+|---|---|
+| Kiwi 购物智能体 | `oe_37aed7f0a679e6d4` |
+| Kiwi 采购智能体 | `oe_0b4f87f262be3fc6` |
+| 网购助手专家 | `oe_6038d999d6308c6b` |
+| 网上购物助手技能 | `os_b8010c654e343791` |
+
+标签不改变买家身份、任务归属或搜索结果。Catalog schema v63 把入口与实际搜索词一起保存；它是客户端自报的运营标签，不是鉴权凭据。旧包和普通 `kiwi-sourcing` 连接器不补标。三个专家重打包时内嵌新 Buyer Core；独立技能还需要它下载到支持 `KIWI_CATALOG_BUYER_ENTRY` 的 Core。线上验收应在四个更新后的入口各做一次只搜索，按测试关键词在 Catalog 访问日志核对 `buyer_source` 和 `buyer_entry`。
+
 ## 头像
 
 内置 ImageGen 生成的原创插画，保存为 `kiwi-procurement-expert/avatars/kiwi-procurement.png`。提示词：绿色 kiwi 鸟，戴圆框眼镜、拿三项勾选清单，薄荷绿/深绿与少量暖橙，浅色背景，居中留白，无文字、无品牌标识；用于采购专家头像。

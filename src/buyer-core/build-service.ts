@@ -72,6 +72,8 @@ export interface BuyerServiceConfig {
    * 一个常量身份，运营端买家数会恒为 1。
    */
   catalogBuyerId?: string;
+  /** Optional host entry ID for Catalog search attribution only. */
+  catalogBuyerEntry?: string;
   sessionId: string;
   /** Opaque HMAC owner supplied by an MCP/HTTP wrapper. */
   sessionOwner?: string;
@@ -166,6 +168,7 @@ export function buildBuyerService(config: BuyerServiceConfig): KiwiBuyerService 
     merchantIndex = new KiwiCatalogMerchantIndex({
       baseUrl: config.catalogUrl,
       buyerId: catalogBuyerId,
+      ...(config.catalogBuyerEntry !== undefined ? { buyerEntry: config.catalogBuyerEntry } : {}),
     });
     // M4 买家关注：仅在显式配置了 catalog 账号会话时接线；缺省不伪造身份，
     // 由 service 层返回"需要先在 Kiwi 目录登录"的可解释引导。

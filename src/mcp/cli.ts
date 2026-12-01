@@ -23,6 +23,7 @@
  *   --agent <id>       buyer_agent_id（默认 env KIWI_BUYER_AGENT）
  *   --buyer-id <id>    仅用于 catalog 去重统计的 X-Buyer-Id（默认 env
  *                      KIWI_CATALOG_BUYER_ID；缺省 = --agent，不影响本地任务 owner）
+ *   KIWI_CATALOG_BUYER_ENTRY  Host 提供的入口 ID，只用于目录搜索归因
  *   --session <id>     session_id（默认 env KIWI_SESSION）
  *   --policy <file>    冻结 DelegationPolicy JSON（默认 env KIWI_DELEGATION_POLICY；
  *                      未提供则用内置安全默认：读 AUTO、accept/handoff ASK、payment NEVER）
@@ -168,6 +169,7 @@ export async function runMcpServe(args: string[], { targetedNegotiation = false 
     process.stderr.write("--buyer-id/KIWI_CATALOG_BUYER_ID must be 1-128 chars of [A-Za-z0-9._:-]\n");
     return 2;
   }
+  const catalogBuyerEntry = process.env.KIWI_CATALOG_BUYER_ENTRY;
   // Stable default: when a token is used, restart/reconnect must recover the
   // same identity. Never include the process id in the default label.
   const sessionId = opts.sessionId ?? process.env.KIWI_SESSION ?? "default";
@@ -207,6 +209,7 @@ export async function runMcpServe(args: string[], { targetedNegotiation = false 
     principal,
     buyerAgentId,
     ...(catalogBuyerId !== undefined ? { catalogBuyerId } : {}),
+    ...(catalogBuyerEntry !== undefined ? { catalogBuyerEntry } : {}),
     sessionId,
     sessionOwner,
     policy,

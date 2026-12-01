@@ -32,7 +32,7 @@
 import { CatalogSourceError } from "./errors.js";
 import { PRODUCT_VERSION } from "../../product-cli.js";
 import { isRedirectResponse, readJsonBody, SafeHttpError } from "../../net/safe-http.js";
-import { validateBaseUrl } from "./source.js";
+import { buyerEntrySearchHeaders, validateBaseUrl } from "./source.js";
 import type { CatalogSourceDeps } from "./source.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -186,6 +186,7 @@ export class MerchantPublicationsSource {
               ? { authorization: `Bearer ${this.deps.authToken}` }
               : {}),
             ...(this.deps.buyerId !== undefined ? { "x-buyer-id": this.deps.buyerId } : {}),
+            ...buyerEntrySearchHeaders(this.deps.buyerEntry, requestPath),
           },
         });
       } catch (err) {

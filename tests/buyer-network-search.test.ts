@@ -144,6 +144,40 @@ function stubCatalog(routes: {
   }) as unknown as typeof fetch;
 }
 
+describe("Catalog search entry attribution", () => {
+  it.each([
+    ["oe_37aed7f0a679e6d4", "workbuddy"],
+    ["oe_0b4f87f262be3fc6", "workbuddy"],
+    ["oe_6038d999d6308c6b", "workbuddy"],
+    ["os_b8010c654e343791", "workbuddy"],
+    ["kiwi-shopping", "hermes"],
+    ["not a recognized entry", null],
+    [undefined, null],
+  ] as const)("sends %s on all three searches without changing X-Buyer-Id", async (buyerEntry, source) => {
+    const calls: Array<{ url: URL; headers: Headers }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push({ url: new URL(String(input)), headers: new Headers(init?.headers) });
+      return Response.json(EMPTY);
+    };
+    const index = new KiwiCatalogMerchantIndex({
+      baseUrl: "http://127.0.0.1:8000",
+      buyerId: "anonymous-instance",
+      ...(buyerEntry !== undefined ? { buyerEntry } : {}),
+      fetchImpl,
+    });
+    await index.search("test kettle");
+    expect(calls.map(({ url }) => url.pathname).sort()).toEqual([
+      "/v1/agents/search", "/v1/listings/search", "/v1/merchant-publications/search",
+    ]);
+    for (const { url, headers } of calls) {
+      expect(url.searchParams.get("q")).toBe("test kettle");
+      expect(headers.get("x-buyer-id")).toBe("anonymous-instance");
+      expect(headers.get("x-buyer-source")).toBe(source);
+      expect(headers.get("x-buyer-entry")).toBe(source ? buyerEntry : null);
+    }
+  });
+});
+
 const EMPTY = { results: [], next_cursor: null };
 
 function makeIndex(fetchImpl: typeof fetch, timeoutMs?: number): KiwiCatalogMerchantIndex {

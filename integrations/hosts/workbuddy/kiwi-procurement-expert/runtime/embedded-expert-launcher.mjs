@@ -32,6 +32,11 @@ async function main() {
   }
   if (!company && serverName === 'kiwi-company-procurement-buyer') throw new Error('TOOL_BASELINE_INVALID');
   const profile = config?.profile ?? 'legacy13';
+  // Fixed WorkBuddy asset IDs, independent of versioned MCP names and buyer identity.
+  const buyerEntry = company ? 'oe_0b4f87f262be3fc6'
+    : serverName === 'kiwi-shopping-buyer' ? 'oe_6038d999d6308c6b'
+    : /^kiwi-procurement-buyer(?:-\d+-\d+-\d+)?$/.test(serverName) ? 'oe_37aed7f0a679e6d4'
+    : undefined;
   // These two bundle profiles own different persistent namespaces. The MCP
   // registration name can change for host cache invalidation, not storage.
   const dataDirectory = company ? expertDataDirectory(undefined, config.namespace) : procurementDataDirectory();
@@ -94,6 +99,7 @@ async function main() {
       sessionDirectory: prepared,
       backendHome: instance.root,
       dataDirectory,
+      buyerEntry,
       baseline,
       profile,
       clientCapabilities,

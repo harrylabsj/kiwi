@@ -10,7 +10,8 @@ export async function invoke({tool, args, launcher, node=process.execPath, timeo
  const allowed=new Set(['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate']);
  if(!allowed.has(tool)||!args||typeof args!=='object'||Array.isArray(args))throw new Error('INVALID_TOOL_REQUEST');
  return await new Promise((resolve,reject)=>{
-  const child=spawn(node,[launcher],{stdio:['pipe','pipe','pipe'],env:{...process.env,...(dataDirectory?{CODEBUDDY_PLUGIN_DATA:dataDirectory,KIWI_EXPERT_DEFER_PREPARE:'1'}:{})}});
+  // Fixed WorkBuddy asset ID; never read attribution from tool arguments.
+  const child=spawn(node,[launcher,'os_b8010c654e343791'],{stdio:['pipe','pipe','pipe'],env:{...process.env,...(dataDirectory?{CODEBUDDY_PLUGIN_DATA:dataDirectory,KIWI_EXPERT_DEFER_PREPARE:'1'}:{})}});
   const reader=createInterface({input:child.stdout,crlfDelay:Infinity});let buffer='',settled=false,id=10,timer;
   function finish(error,value){if(settled)return;settled=true;clearTimeout(timer);reader.close();child.kill('SIGTERM');error?reject(error):resolve(value)}
   // 子进程已退出时写入会触发 EPIPE；交给 child 'exit' 收敛为
