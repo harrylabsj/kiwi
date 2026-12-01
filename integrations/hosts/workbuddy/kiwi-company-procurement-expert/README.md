@@ -1,6 +1,8 @@
-# Kiwi采购智能体
+# Kiwi·企业采购 · 企业采购询价比价专家
 
 WorkBuddy 独立专家，面向公司采购。采购事项、比较快照和外部决定保存在本机独立命名空间。桌面端需要 macOS 或 Linux，以及 Node.js 22.19 或更新版本。每个操作系统账户对应一个买家。
+
+样例入口离线计算两份含税纸品报价。真实事项支持录入报价、保留版本、导出 Excel 比价表及一页 Word 报审稿。导出时使用已保存的比选版本和对应采购基准。
 
 ## 构建与验收
 
@@ -8,7 +10,7 @@ WorkBuddy 独立专家，面向公司采购。采购事项、比较快照和外�
 
 ```sh
 node integrations/hosts/workbuddy/package-company-procurement-expert.mjs --check
-node integrations/hosts/workbuddy/package-company-procurement-expert.mjs --out /absolute/path/kiwi-company-procurement-expert-1.0.2.zip
+node integrations/hosts/workbuddy/package-company-procurement-expert.mjs --out /absolute/path/kiwi-company-procurement-expert-1.1.0.zip
 ```
 
 提交 WorkBuddy 的文件是生成的 ZIP。包内运行时由共享管线从当前 checkout 构建并锁定文件摘要。打包器会验证中英文工具契约和主体隔离，并从解压后的正式提交包验证冷启动保存需求、复用请求编号及离线报价比选。采购外发的临时授权需要客户端支持 MCP 表单确认。缺少该能力时仍可执行事项、参考来源记录和比选。旧购物专家继续使用原有 13 工具契约。旧入口遇到多候选澄清或还价时返回 TARGET_REQUIRED，同一家商家的单候选任务继续使用原调用方式。

@@ -1,6 +1,6 @@
 # Kiwi WorkBuddy 专家
 
-职称：**Kiwi 采购询价**；花名：**海纳·采购专家**。专家版本独立从 1.0.0 开始，不改变 Kiwi 运行时版本。
+个人购物专家的职称为 **Kiwi购物智能体**，花名为 **海纳·购物助手**。公司采购使用独立专家 **Kiwi·企业采购**，职称为 **企业采购询价比价专家**。
 
 `kiwi-procurement-expert/` 是完整专家包，包含 `.codebuddy-plugin/plugin.json`、Agent、三个预加载技能和 512×512 PNG 头像。专家只使用既有 Kiwi 买方 MCP 九个工具，复用现有审批与状态机。
 
@@ -14,7 +14,7 @@
 
 ```sh
 node integrations/hosts/workbuddy/package.mjs --check
-node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurement-expert-1.0.1.zip
+node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurement-expert-1.1.12.zip
 ```
 
 脚本校验两层职称/花名一致、技能路径/预加载一致、PNG 尺寸和大小、引用的工具仍在 MCP 源码中、示例满足 CommerceIntent 契约；只打包明确列出的专家文件，不带数据库、凭据、运行时或 macOS 元数据，不覆盖已有压缩包。
@@ -23,8 +23,8 @@ node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurem
 
 在开放平台「专家 → 创建」上传 ZIP，核对：
 
-- 专家职称：Kiwi 采购询价（对应 profession，不是 displayName）。
-- 专家花名：海纳·采购专家（对应 displayName）。
+- 专家职称：Kiwi购物智能体（对应 profession，不是 displayName）。
+- 专家花名：海纳·购物助手（对应 displayName）。
 - 市场展示分类建议：行业顾问；服务类目按平台实际可选项选择采购辅助/效率工具相关项。
 - 三个示例问题、头像和介绍应由包正常解析。市场分类有时仍需在表单手动选择。
 

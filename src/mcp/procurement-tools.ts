@@ -1,3 +1,6 @@
+import { dirname, join } from "node:path";
+import { paperQuoteSample } from "../buyer-core/procurement/quote-sample.js";
+import { exportComparison } from "../buyer-core/procurement/comparison-delivery.js";
 import { createRequire } from "node:module";
 import type { Ajv2020 } from "ajv/dist/2020.js";
 import type { KiwiBuyerService } from "../buyer-core/service.js";
@@ -92,11 +95,12 @@ const schemas = {
     branch("list_recent", { kind: choices("case", "group"), limit: integer(1, 50), offset: integer(0, 100000) }, ["kind"]),
   ),
   compare: union(
+    branch("sample", { sample_freight_minor: integer(0, 100_000_000), export_files: { type: "boolean" } }, []),
     branch("create", { case_ref: caseRef, ...requestId, source_ids: sourceIds }, ["case_ref", "request_id"]),
     branch("refresh", { case_ref: caseRef, ...requestId, source_ids: sourceIds, comparison_id: id, expected_revision: revision },
       ["case_ref", "request_id", "comparison_id", "expected_revision"]),
   ),
-  getComparison: { ...schema2020, ...object({ comparison_id: id, revision }, ["comparison_id"]) },
+  getComparison: { ...schema2020, ...object({ comparison_id: id, revision, export_files: { type: "boolean" } }, ["comparison_id"]) },
   rfq: { ...schema2020, ...object({
     intent: object({ intent_id: id, intent_type: choices("inquiry", "procurement", "purchase"),
       items: array(object({ query: id, sku: id, quantity: object({ value: integer(1), unit: id }, ["value", "unit"]) }, ["query", "sku", "quantity"]), 1, 1)
@@ -164,15 +168,29 @@ export interface ProcurementToolOptions {
 
 export function installProcurementTools(legacy: KiwiToolDefinition[], service: KiwiBuyerService, options: ProcurementToolOptions) {
   const cases = service.companyProcurement(options.captureRoot);
+  const exportRoot = () => options.captureRoot ? join(dirname(options.captureRoot), "exports") : fail("EXPORT_STORAGE_UNAVAILABLE");
   const tools = [
     configure("kiwi_prepare_procurement", tr("Create or revise a procurement case, attach evidence, or record an external decision.", "建立或修订采购事项、登记来源证据或记录外部决定。"),
       schemas.prepare, args => cases.prepare(args as unknown as Prepare)),
     configure("kiwi_get_procurement", tr("Read procurement cases, request groups and the scoped recent index.", "读取采购事项、原始清单和当前用户的近期索引。"),
       schemas.read, args => cases.read(args as unknown as Read)),
-    configure("kiwi_compare_quotes", tr("Create an evidence-based quote comparison and export Markdown and CSV.", "生成或刷新有证据的正式比选，返回 Markdown 和 CSV。"),
-      schemas.compare, args => cases.compare(args as unknown as Compare)),
-    configure("kiwi_get_comparison", tr("Read an immutable comparison and its current freshness.", "读取不可变比选快照及当前时效。"),
-      schemas.getComparison, args => cases.getComparison(String(args.comparison_id), args.revision as number | undefined)),
+    configure("kiwi_compare_quotes", tr("Compare quotes, refresh a saved revision or run the offline paper sample.", "生成或刷新比价快照，或运行离线纸品样例。"),
+      schemas.compare, args => {
+        if (args.operation !== "sample") return cases.compare(args as unknown as Compare);
+        const sample = paperQuoteSample(args.sample_freight_minor as number | undefined);
+        const files = args.export_files ? exportComparison(exportRoot(), sample.snapshot, sample.basis, { sample: true, changes: sample.changes }) : undefined;
+        return { ...sample, files };
+      }),
+    configure("kiwi_get_comparison", tr("Read a saved comparison and optionally export its Excel comparison and one-page Word brief.", "读取历史比价和时效，可导出 Excel 比价表和一页 Word 报审稿。"),
+      schemas.getComparison, args => {
+        const result = cases.getComparison(String(args.comparison_id), args.revision as number | undefined);
+        if (!args.export_files) return result;
+        const { snapshot, freshness } = result;
+        const archived = cases.forExport(snapshot);
+        const history = freshness.case_revision_changed || freshness.stale_sources.length > 0 ||
+          cases.getComparison(snapshot.id).snapshot.revision !== snapshot.revision;
+        return { ...result, files: exportComparison(exportRoot(), archived.snapshot, archived.basis, { history, changes: snapshot.changes }) };
+      }),
   ];
   const rfq = configure("kiwi_request_quotes", tr("Send a single-merchant RFQ bound to the current case and product.", "按采购事项和商家商品绑定向一家 Kiwi 商家询价。"),
     schemas.rfq, args => service.requestProcurementQuotes({

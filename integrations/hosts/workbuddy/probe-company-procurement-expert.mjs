@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -99,6 +100,67 @@ export async function probeCompanyProcurementExpert(extracted, home) {
     assert.equal(snapshot.data.rows[0].cash_total_minor, null);
     assert.equal(snapshot.data.recommendation, null);
     assert(snapshot.markdown.includes(reference));
+
+    const sample = payload(await call('kiwi_compare_quotes', { operation: 'sample', export_files: true }, 8));
+    assert.equal(sample.snapshot.data.price_summary.lowest[0].supplier, '乙供应商');
+    assert.equal(sample.snapshot.data.price_summary.difference_minor, 2000);
+    assert.equal(sample.snapshot.data.recommendation, null);
+    assert.equal(sample.files.label, '演示样例');
+    const revisedSample = payload(await call('kiwi_compare_quotes', { operation: 'sample', sample_freight_minor: 5000 }, 9));
+    assert.deepEqual(revisedSample.changes.previous_lowest, ['乙供应商']);
+    assert.deepEqual(revisedSample.changes.current_lowest, ['甲供应商']);
+    assert.equal(revisedSample.snapshot.data.price_summary.difference_minor, 1000);
+    const scopedCases = payload(await call('kiwi_get_procurement', { operation: 'list_recent', kind: 'case' }, 10));
+    assert.equal(scopedCases.items.length, 1, 'Demo must not create a real purchase case');
+    const view = payload(await call('kiwi_get_procurement', { operation: 'get', case_id: created.case.id }, 11));
+    assert.match(view.rfq_draft, /含税单价/);
+    assert(view.rfq_draft.includes('USB-C'));
+    const real = payload(await call('kiwi_prepare_procurement', { ...create, request_id: 'real-create', basis: {
+      ...create.basis, selection_mode: 'exact_item', model: 'USB-65',
+    } }, 12));
+    let item = real.case;
+    let nextId = 13;
+    const quote = (id, goods, shipping) => ({
+      id, channel: 'ecommerce', variant: 'USB-65', name: id === 'a' ? '甲' : '乙',
+      price_kind: 'IMPORTED_REFERENCE', evidence: { reference: '用户报价单-' + id, location: '第1行', captured_at: new Date().toISOString() },
+      product: { model: 'USB-65' },
+      costs: { currency: 'CNY', mode: 'components', complete: shipping !== null, quantity: 20, unit: '台',
+        goods: { id: 'price', kind: 'goods', scope: 'per_unit', amount_minor: goods, tax: 'gross' },
+        charges: shipping === null ? [] : [{ id: 'freight', kind: 'freight', scope: 'order', amount_minor: shipping, tax: 'gross', included: shipping === 0 }] },
+    });
+    async function attach(sources) {
+      const result = payload(await call('kiwi_prepare_procurement', { operation: 'attach_sources', case_id: item.id,
+        expected_revision: item.revision, request_id: 'attach-' + nextId, sources }, nextId++));
+      assert.deepEqual(result.failures, []);
+      item = result.case;
+    }
+    async function compare(prior) {
+      return payload(await call('kiwi_compare_quotes', { operation: prior ? 'refresh' : 'create',
+        case_ref: { case_id: item.id, revision: item.revision }, request_id: 'compare-' + nextId,
+        ...(prior ? { comparison_id: prior.id, expected_revision: prior.revision } : {}) }, nextId++)).snapshot;
+    }
+    await attach([quote('a', 11500, 8000), quote('b', 11800, 0)]);
+    const first = await compare();
+    assert.equal(first.data.price_summary.lowest[0].source_id, 'b');
+    const exported = { comparison_id: first.id, revision: first.revision, export_files: true };
+    const files = payload(await call('kiwi_get_comparison', exported, nextId++)).files;
+    assert.deepEqual(payload(await call('kiwi_get_comparison', exported, nextId++)).files, files);
+    for (const file of [files.xlsx_path, files.brief_path]) assert.equal(readFileSync(file).subarray(0, 4).toString('hex'), '504b0304');
+    assert.match(files.conclusion, /试算/);
+    await attach([quote('a', 11500, 5000)]);
+    const second = await compare(first);
+    assert.equal(second.data.price_summary.lowest[0].source_id, 'a');
+    assert.equal(second.data.price_summary.difference_minor, 1000);
+    assert.equal(second.changes.changes[0].before_minor, 238000);
+    assert.equal(second.changes.changes[0].after_minor, 235000);
+    assert.equal(payload(await call('kiwi_get_comparison', exported, nextId++)).files.label, '历史快照，请复核');
+    await attach([quote('a', 11500, 6000)]);
+    const tied = await compare(second);
+    assert.equal(tied.data.price_summary.lowest.length, 2);
+    await attach([quote('a', 11500, null)]);
+    const partial = await compare(tied);
+    assert.equal(partial.data.price_summary, null);
+    assert.equal(partial.data.rows.find(row => row.source_id === 'a').terms.landed_minor, null);
 
     child.stdin.end();
     assert.equal(await exit, 0, stderr);

@@ -35,7 +35,7 @@ validateExpertFrontmatter(meta, read);
 assert.equal(meta.categoryId, '12-IndustryConsultant');
 assert(files.includes(meta.avatar));
 validateExpertAvatar(readFileSync(join(bundle, meta.avatar)));
-assert.equal(meta.version, '1.0.2');
+assert.equal(meta.version, '1.1.0');
 assert.equal(meta.dependencies.mcpServers, './.mcp.json');
 assert(!meta.dependencies.connectors?.length);
 assert.deepEqual(Object.keys(mcp.mcpServers), [serverName]);

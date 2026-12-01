@@ -1,6 +1,6 @@
 {
   "name": "kiwi-company-procurement-expert",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Manage company procurement cases and compare Kiwi Network offers with accessible e-commerce evidence.",
   "author": {
     "name": "harrylabsj"
@@ -22,46 +22,46 @@
     "en": "Kiwi · Company Procurement"
   },
   "profession": {
-    "zh": "Kiwi采购智能体",
-    "en": "Kiwi Company Procurement Agent"
+    "zh": "企业采购询价比价专家",
+    "en": "Corporate RFQ and Quote Comparison Expert"
   },
   "displayDescription": {
-    "zh": "整理采购需求，核对Kiwi商家与电商报价的规格、税运、交期和开票条件，生成可追溯的比选与报审材料。",
-    "en": "Create procurement cases, compare Kiwi and e-commerce quotes, verify tax, delivery and invoicing, and prepare a decision brief."
+    "zh": "帮企业采购员向供应商询价，核对报价中的规格、税费、运费与交期，生成含税到货比价表和报审建议。",
+    "en": "Draft supplier RFQs, compare tax-inclusive delivered costs and terms, and export an Excel comparison and a one-page approval brief."
   },
   "avatar": "avatars/kiwi-company-procurement.png",
   "categoryId": "12-IndustryConsultant",
   "defaultInitPrompt": {
-    "zh": "帮我整理一项公司采购需求",
-    "en": "Prepare a company purchasing request"
+    "zh": "用两份样例报价演示含税到货价",
+    "en": "Compare delivered costs with two sample quotes"
   },
   "plugin": "kiwi-company-procurement-expert",
   "tags": [
     {
-      "zh": "企业采购",
-      "en": "Company Procurement"
+      "zh": "采购询价",
+      "en": "Procurement RFQs"
     },
     {
-      "zh": "询价比选",
-      "en": "Quote Comparison"
+      "zh": "供应商比价",
+      "en": "Supplier Comparison"
     },
     {
-      "zh": "采购建议",
-      "en": "Decision Brief"
+      "zh": "采购报审",
+      "en": "Purchase Approval"
     }
   ],
   "quickPrompts": [
     {
-      "zh": "帮我整理一项公司采购需求",
-      "en": "Prepare a company purchasing request"
+      "zh": "用两份样例报价演示含税到货价",
+      "en": "Compare delivered costs with two sample quotes"
     },
     {
-      "zh": "对比 Kiwi 商家和电商平台的报价",
-      "en": "Compare Kiwi and e-commerce quotes"
+      "zh": "公司采购20台显示器，帮我找供应商、起草询价单",
+      "en": "Find suppliers and draft an RFQ for 20 office monitors"
     },
     {
-      "zh": "根据已有报价生成采购建议书",
-      "en": "Prepare a procurement decision brief"
+      "zh": "我有供应商报价，帮我做比价表和一页报审建议",
+      "en": "Compare my supplier quotes and prepare a one-page approval brief"
     }
   ],
   "dependencies": {

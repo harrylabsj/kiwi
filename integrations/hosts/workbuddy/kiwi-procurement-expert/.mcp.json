@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "kiwi-procurement-buyer-1-1-11": {
+    "kiwi-procurement-buyer-1-1-12": {
       "type": "stdio",
       "command": "node",
       "args": [
         "./runtime/embedded-expert-launcher.mjs",
-        "kiwi-procurement-buyer-1-1-11"
+        "kiwi-procurement-buyer-1-1-12"
       ],
       "runtime": {
         "type": "node",
@@ -14,7 +14,7 @@
       "timeout": 30000,
       "x-workbuddy": {
         "displayName": {
-          "zh": "Kiwi 采购",
+          "zh": "Kiwi 购物",
           "en": "Kiwi Sourcing"
         },
         "description": {
