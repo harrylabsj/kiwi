@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/codeql.yml",
-      "sha256": "sha256:6c52acf3e63daca58f7a18180b7a514b2a91f7346c9d8263a15983a741833310"
+      "sha256": "sha256:367f75efd8b6888d1c806e7f4272c0c6a99b50e8fc86c99f0df958ad7b6fcf8c"
     },
     {
       "path": ".github/workflows/portfolio-contracts.yml",
@@ -162,11 +162,11 @@
     },
     {
       "path": ".github/workflows/portfolio-release.yml",
-      "sha256": "sha256:6707eedc3d83e4cef679829ee7fdc1b4ca110477ea4aeedc25b87cdbde88ca90"
+      "sha256": "sha256:09ba24bdf74e7dd4bc3bcf23f0fa5a9751e9c5631632c85bf79baea321c8fe0b"
     },
     {
       "path": ".github/workflows/release-rehearsal.yml",
-      "sha256": "sha256:8e495965c0dd27653ce09312fd46dae68bcf647c8c17fce40d2c6e609ca0167f"
+      "sha256": "sha256:83191e38afb42e07d3e5747e97f610074ffd72ed47cbf72ef0870780e8f43f7d"
     },
     {
       "path": ".github/workflows/supply-chain-rehearsal.yml",
@@ -922,11 +922,11 @@
     },
     {
       "path": "integrations/hosts/openclaw/kiwi-buyer-openclaw/package-lock.json",
-      "sha256": "sha256:03dd65df85b8c68d8117cf69897f4e378e867b1b9c238a077af9df9c8c38a758"
+      "sha256": "sha256:97352090aff059f19d4524847494cea3caeac11614b888bf30a873be197d9623"
     },
     {
       "path": "integrations/hosts/openclaw/kiwi-buyer-openclaw/package.json",
-      "sha256": "sha256:81ab9e1ba96d835b9fe2a683b5880f8f1cff56ca599ef96307d165f4dbaf23b0"
+      "sha256": "sha256:ce1a0d8cf6a8c69a105fb25165a032ccbef4f96d29800c56b983d2e6077c50dd"
     },
     {
       "path": "integrations/hosts/openclaw/kiwi-buyer-openclaw/skills/kiwi-buyer/SKILL.md",
@@ -1098,7 +1098,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/README.md",
-      "sha256": "sha256:8434209c76303c5b16006b3bfc438c0bcdbf64104e79a5c6e68833785216b470"
+      "sha256": "sha256:adfef58363c78c601d3d14218049fd8cb5a419652e0e36694a662731aa68a9aa"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/avatars/kiwi-merchant-buddy.png",
@@ -2869,6 +2869,142 @@
       "sha256": "sha256:f5f7a6b58c54d0d08949331726ffdc5fae962d90d4399ac4ed408c0efab10b46"
     },
     {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/.codebuddy-plugin/plugin.json",
+      "sha256": "sha256:f537f1ea9b05bcef8ef606fd86d85ae5fde05ae25a53af4ad0ef9384dcd4078a"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/README.md",
+      "sha256": "sha256:0818977ff284ea18cd66fa17da2c595e4ca17c1acfad064bbdff4de44324b1d4"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/agents/kiwi-onboarding-advisor.md",
+      "sha256": "sha256:a1e1a02bd353ffd2a6e1d1e8edaf5b69c13989391004a8e36b878b95490e1e51"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/avatars/kiwi.png",
+      "sha256": "sha256:dce9b1e30a0b71ab139978f3b9be1f16f208950e4a1467a10f1c748624d14b11"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/SKILL.md",
+      "sha256": "sha256:9f40e71c5f16199f6f9668e3a645f218d9db1474ec404900856e8285667f69b8"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/first-publish/README.md",
+      "sha256": "sha256:5e1ba1a50b30aba28cb269a015c7d6ba268b9cd0d4a7a1575fe4f457b40fc9f2"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/first-publish/index.js",
+      "sha256": "sha256:47292192616f80ff8da3c89a69ea1561326e2b0996fbbc69016d91a897fb432f"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/first-publish/package.json",
+      "sha256": "sha256:565d6902bbb71cd9bcf59d99508462be5fb32718a50675e9071f7c3c0ab95b5b"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/references/fallback-prompt.md",
+      "sha256": "sha256:2dddc5fdae582a7fd0a2f36104f3b51bcfbcc82249f6a25eb01406948347532b"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/references/publish-params.json",
+      "sha256": "sha256:867807771a14f3add095fb5a5350925fe5b8b44e22c77b9a5515af7ee88f71c3"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/artifact.mjs",
+      "sha256": "sha256:a197bc7c9bbb934a01375c741a274aa9d6b0049482c61c36b874f99b7c403625"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/audit-gate.mjs",
+      "sha256": "sha256:ff13491a85e32afc14f2baf155ed1c04353c7c03158ecae98cce8394ef99aed2"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/cloud-candidate-check.mjs",
+      "sha256": "sha256:fa9cd6012089add8a5ce1742e405e322532addc36f53b3b9e5075df884e4f171"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/cloud-session-cli.mjs",
+      "sha256": "sha256:185831cd5904f24ac8f61d6e159a74adf45488a2dd850d1c50c6cf6d0d78a385"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/cloud-session.mjs",
+      "sha256": "sha256:d485575e6f5b6ea57603ebf799d5faa083c517bd90ba49f874e8504e69f66174"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/cloud_manifest.py",
+      "sha256": "sha256:c5c507dfadcab468455af0fb397d9a86e208a77317c23e5bea10c6dcc0f22363"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/deployment-npm.mjs",
+      "sha256": "sha256:fd9663890440aadde60e5023ef68b81d561a7d278f42ce4e1980080346ae91f7"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/discover-target.mjs",
+      "sha256": "sha256:d7cdb621cb0e88a760e8a98825ca1e990c82a78a1120288e09930bf0ffa7ceba"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/inspect_buyer_archive_cli.py",
+      "sha256": "sha256:3958a0161d2112f7048fa39762a4aeb5377d5d180f598540f60bd9e3571e9dab"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/inspect_cloud_cli.py",
+      "sha256": "sha256:decc3f6799904cbc63ef5cc655e79ffc21b93b85662c09dd54955fcb6912070d"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/inspect_tree_cli.py",
+      "sha256": "sha256:3adfd6273418e46dc2fe03a4bbf62eaaa0471d12c39abbb87850d76b26d543af"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/install-diagnostics.mjs",
+      "sha256": "sha256:516e9dfa25317b0a638569c705d6aba0e4abd6800d0b86e49af0ed94c2200bc0"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/installed_cloud.py",
+      "sha256": "sha256:638d1d268cf125ff3a3937969d6779d9bf12208f1ff84d1dd2805e989d5a4790"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/installed_root.py",
+      "sha256": "sha256:bf0158773d83e5c664aa58248dd799ccbbcb1e5b48c802fa7b1bfba10f007a69"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/installed_tree.py",
+      "sha256": "sha256:a84a780bf5f657150a19aac804b59848dfcd1ed41d9204286c2c6ce0b0142df9"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/latest-resolver.mjs",
+      "sha256": "sha256:f8b83c4c27e1675f4eeacd40a09531b159492fd483586480430eea6358cde0e0"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/preflight.mjs",
+      "sha256": "sha256:6e39362c799aa443c6f660b3dbfb3e378739706288d7b59f975336fde77e380d"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/provenance-policy.mjs",
+      "sha256": "sha256:242acac008e9e9da5d0ccba74bda520520d99a33cc397dd25d2dc4cc1a87b19d"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/published-provenance.mjs",
+      "sha256": "sha256:664b1f65d8b272cddc9a1d42670d7630f5acbec20d25b16f985771d9f3b91681"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/resource_guard.py",
+      "sha256": "sha256:db478ae28ef19b8d10e65ef9a3fcd8b9471518657ad001d7c3838ea6fd7e9985"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/session-files.mjs",
+      "sha256": "sha256:47cd7f6e513c4f4b223f58d25791b9a310bb718dd9dc93a6d39b6ee7a21c7e4a"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/sigstore-gate.mjs",
+      "sha256": "sha256:9cf9b76d8683f4a6fc22124751d8c00cdf3200c6e6e7fdce74562bbcd640a608"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/transaction.mjs",
+      "sha256": "sha256:6fdb1e9b43fc73f083fe7b8bf4d3f595283f60bec544352749372275c63985de"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/scripts/upgrade-in-place.mjs",
+      "sha256": "sha256:f5f7a6b58c54d0d08949331726ffdc5fae962d90d4399ac4ed408c0efab10b46"
+    },
+    {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/build-platform-pack.d.mts",
       "sha256": "sha256:f581b0e187c429160c12dc5c41f786e4be1a0f6121a7ef0bc85f33bbc387ce10"
     },
@@ -3158,7 +3294,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/kiwi-cloud-deploy/VERSION-LINE.md",
-      "sha256": "sha256:b45d6d0b749a6fb37546e08fbbc426e1a3e2d0312d7784a074f5776758954404"
+      "sha256": "sha256:304ecb010f142e105206410467613aa507f73b0aac2c5ec491c5834d721d22a5"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/kiwi-cloud-deploy/package/build-manifest.json",
@@ -3734,7 +3870,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/release-bundle-manifest.json",
-      "sha256": "sha256:05f31106d3d4fe5666a88a985d5f6b3bae85084b088bf1921f4787c4d6f13cfa"
+      "sha256": "sha256:5c6e48b9f2b70c6b41b330548a26564ebde9185cc14d5632ceed8371aa680578"
     },
     {
       "path": "integrations/hosts/workbuddy/stage-embedded-buyer.mjs",
@@ -3778,7 +3914,7 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:2ecd3f93de6cf162bef53db903c812e5cc2512e1f3f4f1df5bee9269ae2e75b4"
+      "sha256": "sha256:69349750ebbf0df0b45b9a844f095e77b0f4ab17191db99782344b0e80ff16b2"
     },
     {
       "path": "package.json",
@@ -9337,6 +9473,10 @@
     {
       "path": "tests/workbuddy-cloud-deploy-guide.test.ts",
       "sha256": "sha256:553b618879663755a2a5c9a33a85dad8642ea6ecb6bd5990cc4bcf91c2b162b4"
+    },
+    {
+      "path": "tests/workbuddy-cloud-deploy-preflight.test.ts",
+      "sha256": "sha256:f6d265b759bd2b0070e2d17ba12141758c85099588b73ff50adc1c71f395ee9d"
     },
     {
       "path": "tests/workbuddy-cloud-deploy-version-line.test.ts",
