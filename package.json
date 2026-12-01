@@ -28,8 +28,8 @@
     "postbuild": "node scripts/chmod-workbuddy-adapter.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . --max-warnings=0",
-  "worktrees:report": "bash scripts/prune-worktrees.sh",
-  "worktrees:prune": "bash scripts/prune-worktrees.sh --apply",
+    "worktrees:report": "bash scripts/prune-worktrees.sh",
+    "worktrees:prune": "bash scripts/prune-worktrees.sh --apply",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
@@ -107,7 +107,8 @@
     "@earendil-works/pi-telemetry": "1.6.0",
     "@earendil-works/pi-tui": "1.6.0",
     "@earendil-works/chord": "1.6.0",
-    "@earendil-works/pi-schema": "1.6.0"
+    "@earendil-works/pi-schema": "1.6.0",
+    "cross-spawn": "7.1.2"
   },
   "allowScripts": {
     "@google/genai@2.32.0": false,
