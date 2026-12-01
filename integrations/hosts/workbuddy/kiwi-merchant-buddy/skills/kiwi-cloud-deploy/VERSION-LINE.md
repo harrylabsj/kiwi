@@ -7,6 +7,7 @@
 | 平台已发布独立技能 | **0.3.2** | `skills/candidate-archives/kiwi-cloud-deploy/0.3.2/` | 已发布（approved，2026-11-05） | 平台市场「Kiwi 云端接待部署」的线上版本 |
 | 本仓活动源 | **0.2.6** | `skills/kiwi-cloud-deploy/` | 历史线，**禁止直接重打包覆盖线上** | 含 `references/release.json` 与 `package/` 审核副本，供旧流程/审阅使用 |
 | 开通顾问内嵌候选 | **0.3.6** | `experts/kiwi-onboarding-advisor-0.1.9/skills/kiwi-cloud-deploy/` | 本地候选，未独立发布 | 专家包内副本；真实安装/升级语义 |
+| 新版开通顾问与独立技能候选 | **0.3.8** | `experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/` | 待提审 | 两个提交包复用同一来源，提供隔离 npm 12.2.2 和固定候选恢复 |
 
 ## 规则
 

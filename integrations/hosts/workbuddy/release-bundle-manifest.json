@@ -352,6 +352,28 @@
     },
     {
       "kind": "expert",
+      "id": "oe_eee5ab6349f00203",
+      "name": "开通顾问",
+      "platform_version": "0.2.1",
+      "observed_state": "local candidate; not submitted",
+      "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1",
+      "source_version": "0.2.1",
+      "mapping": "Embeds cloud deployment 0.3.8 with isolated npm 12.2.2 and version-pinned session recovery.",
+      "bundle_mode": "candidate-source"
+    },
+    {
+      "kind": "skill",
+      "id": "os_1ea25f81ce98fea3",
+      "name": "Kiwi云端接待部署",
+      "platform_version": "0.3.8",
+      "observed_state": "local candidate; not submitted",
+      "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy",
+      "source_version": "0.3.8",
+      "mapping": "Same deployment source as onboarding advisor 0.2.1.",
+      "bundle_mode": "candidate-source"
+    },
+    {
+      "kind": "expert",
       "id": "oe_a2d0c6cc725719bd",
       "name": "报价助理",
       "platform_version": "0.1.3",
