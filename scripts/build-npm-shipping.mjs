@@ -175,8 +175,13 @@ export function buildShipping({
   try {
     audit = npm(out, ["audit", "--omit=dev", "--json"], remaining());
   } catch (error) {
-    if (typeof error?.stdout !== "string" || error.stdout.trim() === "") throw error;
-    audit = error.stdout;
+    // npm() 抛出的是包装错误（stderr 在 message 里），原始 stdout 只挂在 cause 上，
+    // 所以豁免判定要从 cause.stdout 取回 audit 报告；否则有公告时永远走不到
+    // classifyAudit，已复核豁免形同虚设（2026-12-01 发布实测）。
+    const stdout =
+      typeof error?.stdout === "string" ? error.stdout : String(error?.cause?.stdout ?? "");
+    if (stdout.trim() === "") throw error;
+    audit = stdout;
   }
   writeFileSync(path.join(out, "shipping-audit.json"), audit);
   const auditDecision = classifyAudit(

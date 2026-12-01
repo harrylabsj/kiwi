@@ -145,8 +145,12 @@ for (const [name, relative, subdir, app] of [
   try {
     audit = npm(consumer, ["audit", "--omit=dev", "--json"], remaining());
   } catch (error) {
-    if (typeof error?.stdout !== "string" || error.stdout.trim() === "") throw error;
-    audit = error.stdout;
+    // 同 build-npm-shipping.mjs：npm() 抛出的包装错误把 stderr 放在 message，
+    // 原始 stdout 只挂在 cause 上；不从这里取回报告，已复核豁免永远不生效。
+    const stdout =
+      typeof error?.stdout === "string" ? error.stdout : String(error?.cause?.stdout ?? "");
+    if (stdout.trim() === "") throw error;
+    audit = stdout;
   }
   writeFileSync(path.join(consumer, "audit.json"), audit);
   const auditDecision = classifyAudit(

@@ -1,5 +1,13 @@
 {
   "schema": "kiwi.shipping-audit-allow/1",
   "note": "发布门禁的已复核豁免。只豁免明确列出的 advisory；同一包的新公告仍然拦截；过期即失效。",
-  "entries": []
+  "entries": [
+    {
+      "id": "GHSA-ghv9-86vm-4v8m",
+      "package": "cross-spawn",
+      "reason": "上游 pi 精确固定 cross-spawn 7.0.6，替换版本会破坏云端包的依赖边锁定（云包禁止携带 caller overrides，见 scripts/build-cloud-package.mjs），pi 1.7.0 仍未修复。该公告是 Windows 批处理文件的命令注入；生产 kiwi-hk 与云端实例均运行 Linux，spawn 参数由产品自身代码控制，不来自商家或买家输入。到期前必须改用无该公告的依赖（跟进 pi 上游或替换 spawn 实现）。",
+      "approved_by": "harrylabsj",
+      "expires_at": "2026-12-31"
+    }
+  ]
 }
