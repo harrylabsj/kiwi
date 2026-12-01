@@ -10,8 +10,9 @@ const here=dirname(fileURLToPath(import.meta.url));
 const repo=resolve(here,'../../..');
 const manifest=JSON.parse(readFileSync(join(here,'release-bundle-manifest.json'),'utf8'));
 const args=process.argv.slice(2);
-if(args.length!==2||args[0]!=='--out-dir'||!isAbsolute(args[1])){
-  process.stderr.write('Usage: node integrations/hosts/workbuddy/build-asset-zips.mjs --out-dir /absolute/path/new-directory\n');process.exit(2);
+if(![2,4].includes(args.length)||args[0]!=='--out-dir'||!isAbsolute(args[1])||
+   (args.length===4&&(args[2]!=='--asset'||!manifest.assets.some(asset=>asset.id===args[3])))){
+  process.stderr.write('Usage: node integrations/hosts/workbuddy/build-asset-zips.mjs --out-dir /absolute/path/new-directory [--asset ID]\n');process.exit(2);
 }
 const outDir=resolve(args[1]);
 assert(!existsSync(outDir),'Output directory already exists; choose a new path');
@@ -50,7 +51,8 @@ function shaFile(p){const data=readFileSync(p);return {bytes:data.length,sha256:
 function expertSnapshot(asset,staging,output){
   const root=assetRoot(asset);const manifestRel='.codebuddy-plugin/plugin.json';
   const plugin=JSON.parse(readFileSync(join(root,manifestRel),'utf8'));
-  assert.equal(plugin.version,asset.platform_version,`Expert ${asset.id}: local version does not match historical platform version`);
+  const expectedVersion=asset.bundle_mode==='candidate-source'?asset.source_version:asset.platform_version;
+  assert.equal(plugin.version,expectedVersion,`Expert ${asset.id}: local version does not match listed version`);
   assert.equal(plugin.expertType,asset.kind==='expert-team'?'team':'agent');
   assert(Array.isArray(plugin.agents)&&plugin.agents.length>0,'Expert must reference agent definitions');
   const files=new Set([manifestRel,'README.md']);
@@ -133,6 +135,7 @@ function writeSidecar(asset,outFile,check){
 
 const statuses=[];
   for(const asset of manifest.assets){
+  if(args.length===4&&asset.id!==args[3])continue;
   const version=asset.source_version?.startsWith('read ')?asset.platform_version:(asset.source_version??asset.platform_version??'unknown');
   const base=asset.id??asset.source.split('/').at(-1);
   const zip=join(outDir,`${base}-v${version}.zip`);
@@ -151,7 +154,7 @@ const statuses=[];
         else if(asset.kind==='skill')check=parseSkill(asset,stage,zip);
         else throw new Error(`No platform package adapter for ${asset.kind}`);
       }finally{rmSync(stage,{recursive:true,force:true});}
-      statuses.push({id:asset.id,kind:asset.kind,name:asset.name,status:asset.bundle_mode==='candidate-source'?'CANDIDATE_PACKAGE_BUILT':'LOCAL_PACKAGE_BUILT',platform_state:asset.observed_state,version:asset.platform_version,format:check.format});
+      statuses.push({id:asset.id,kind:asset.kind,name:asset.name,status:asset.bundle_mode==='candidate-source'?'CANDIDATE_PACKAGE_BUILT':'LOCAL_PACKAGE_BUILT',platform_state:asset.observed_state,version:check.local_version,format:check.format});
     }
     writeSidecar(asset,zip,check);
     if(asset.bundle_mode==='native-package')statuses.push({id:asset.id,kind:asset.kind,name:asset.name,status:'LOCAL_PACKAGE_BUILT',platform_state:asset.observed_state,version:asset.source_version,format:check.format});

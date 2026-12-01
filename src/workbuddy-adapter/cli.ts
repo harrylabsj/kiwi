@@ -12,7 +12,7 @@
  * 固定实例，不接受工具参数指定 URL。
  */
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -36,13 +36,14 @@ import {
   type AdapterAuthorizationRequest,
 } from "./oauth.js";
 import { withAdapterStateLock } from "./write-lock.js";
-import { FixedInstanceMcpClient } from "./mcp-client.js";
+import { FixedInstanceMcpClient, InstanceAuthorizationError } from "./mcp-client.js";
+import { readSessionWeek, ReportAccessDenied } from "./session-week.js";
 import { TokenBoundClientCache } from "./client-cache.js";
 import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.1.1";
 
 interface StoredBinding {
   version: 1;
@@ -324,6 +325,71 @@ class BoundInstance {
       this.cache.clear();
       return failure();
     }
+  }
+}
+
+async function insightsWeek(dataDir: string, refresh: boolean): Promise<number> {
+  const paths = pathsFor(dataDir);
+  const reportTool = "kiwi_merchant_get_operations_report";
+  try {
+    const stored = loadBinding(paths);
+    if (!stored || !existsSync(paths.token)) throw new ReportAccessDenied();
+    const fixed = createFixedInstanceBinding({ instanceUrl: stored.instanceUrl, issuer: stored.issuer });
+    const bound = new BoundInstance(paths, stored);
+    const currentToken = async () => {
+      try { return await bound.ensureToken(); }
+      catch { throw new ReportAccessDenied(); }
+    };
+    const generation = (token: StoredAdapterToken) => JSON.stringify([
+      fixed.mcpUrl, fixed.issuer, stored.clientId, stored.createdAt, token.access_token,
+      [...token.scope].sort(), token.share_code ?? "",
+    ]);
+    const token = await currentToken();
+    const authorizedAs = generation(token);
+    const credentialKey = createHmac("sha256", loadOrCreateSecret(paths.key))
+      .update("kiwi-workbuddy/weekly-report/v1").update(authorizedAs).digest();
+    // The same fixed OAuth credential supplies both the authorization check
+    // and the report. No credential, share code or alternate URL is accepted
+    // from the skill, its shell arguments or the WorkBuddy conversation.
+    const client = new FixedInstanceMcpClient({ binding: fixed, accessToken: token.access_token, shareCode: token.share_code ?? "" });
+    await client.initialize();
+    const result = await readSessionWeek({
+      dataDir, credentialKey, source: fixed.instanceOrigin, refresh,
+      sessionId: process.env.CODEBUDDY_SESSION_ID,
+      async verifyLocalAccess() {
+        const current = await currentToken();
+        const latest = loadBinding(paths);
+        if (!latest || latest.createdAt !== stored.createdAt || latest.clientId !== stored.clientId ||
+            latest.instanceUrl !== stored.instanceUrl || latest.issuer !== stored.issuer ||
+            generation(current) !== authorizedAs) throw new ReportAccessDenied();
+      },
+      async verifyRemoteAccess() {
+        try { return (await client.listTools()).some(tool => tool.name === reportTool); }
+        catch (error) {
+          if (error instanceof InstanceAuthorizationError) throw error;
+          // A server without a usable scoped listing gets an ordinary authorized
+          // tools/call. A transport/list error cannot authorize cached output.
+          return false;
+        }
+      },
+      async fetchReport() {
+        const answer = await client.callTool(reportTool, { period: "week" });
+        if (answer.isError) {
+          const remoteError = answer.structuredContent?.error as { code?: string } | undefined;
+          if (remoteError?.code === "UNAUTHORIZED") throw new ReportAccessDenied();
+          throw new Error("Report unavailable");
+        }
+        const payload: unknown = answer.structuredContent ?? JSON.parse(answer.text);
+        if (!payload || typeof payload !== "object" || !("report" in payload)) throw new Error("Malformed report");
+        return payload.report;
+      },
+    });
+    process.stdout.write(JSON.stringify(result) + "\n");
+    return 0;
+  } catch (error) {
+    const denied = error instanceof ReportAccessDenied || error instanceof InstanceAuthorizationError;
+    process.stdout.write(JSON.stringify({ status: denied ? "authorization_required" : "unavailable" }) + "\n");
+    return 2;
   }
 }
 
@@ -840,6 +906,14 @@ async function logout(dataDir: string): Promise<number> {
 export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
   const { command, dataDir } = parseArgs(argv);
   try {
+    if (command === "insights-week") {
+      const options = argv.slice(1);
+      if (options.length === 0 || (options.length === 1 && options[0] === "--refresh")) {
+        return await insightsWeek(dataDir, options.length === 1);
+      }
+      process.stderr.write("用法：kiwi-workbuddy-adapter insights-week [--refresh]\n");
+      return 2;
+    }
     if (command === "serve") return await serve(dataDir);
     if (command === "setup") return await setup(dataDir);
     if (command === "status") return await status(dataDir);
@@ -848,7 +922,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     process.stderr.write("适配器操作失败（已收敛；请检查本机绑定/密钥/网络）\n");
     return 2;
   }
-  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR]\n");
+  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 insights-week [--refresh]\n");
   return 2;
 }
 

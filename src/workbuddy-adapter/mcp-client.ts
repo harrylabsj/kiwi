@@ -12,6 +12,8 @@ import {
 
 const MAX_BYTES = 256 * 1024;
 
+export class InstanceAuthorizationError extends Error {}
+
 export interface AdapterToolDefinition {
   name: string;
   description?: string;
@@ -173,7 +175,7 @@ export class FixedInstanceMcpClient {
       }
       const buffer = await readLimited(response);
       if (response.status === 401 || response.status === 403) {
-        throw new Error("MCP 认证失败或授权已撤销");
+        throw new InstanceAuthorizationError("MCP 认证失败或授权已撤销");
       }
       if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
       const payload = parseMcpPayload(
