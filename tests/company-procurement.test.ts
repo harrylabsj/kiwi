@@ -1,4 +1,4 @@
-import { chmodSync, linkSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,10 @@ import { envelopeToMessage } from "../src/buyer-core/a2a-knp.js";
 import { DEFAULT_DELEGATION_POLICY } from "../src/mcp/cli.js";
 import { buildKiwiTools } from "../src/mcp/tools.js";
 
+
+import { exportComparison } from "../src/buyer-core/procurement/comparison-delivery.js";
+import { paperQuoteSample } from "../src/buyer-core/procurement/quote-sample.js";
+import { parseXlsx } from "../src/cloud/product-import-tabular.js";
 
 const temp: string[] = [];
 function freshDirectory() {
@@ -304,4 +308,16 @@ describe("company procurement through native A2A and external source capture", (
       store.close();
     }
   });
+});
+
+it("keeps checkout estimates out of the formal-quote column in exported Excel", () => {
+  const { snapshot, basis } = paperQuoteSample();
+  const reference = snapshot.data.rows[0]!;
+  reference.price_kind = "CHECKOUT_SNAPSHOT";
+  reference.cash_total_minor = reference.terms.landed_minor;
+  const files = exportComparison(freshDirectory(), snapshot, basis, {});
+  const [headers, first] = parseXlsx(readFileSync(files.xlsx_path));
+  expect(first![headers!.indexOf("正式含税到货价（元）")]).toBe("待确认");
+  expect(first![headers!.indexOf("材料试算到货价（元）")]).toBe("2380");
+  expect(first![headers!.indexOf("比选状态")]).toBe("参考材料");
 });

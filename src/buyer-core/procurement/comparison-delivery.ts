@@ -71,7 +71,7 @@ function compact(value: string, limit: number) {
 }
 
 function workbook(grid: (string | number)[][]) {
-  const widths = [23, 22, 26, 12, 12, 25, 28, 18, 18, 27, 21, 23, 36, 33, 28, 36, 36];
+  const widths = [23, 22, 26, 12, 12, 25, 28, 18, 18, 27, 21, 23, 36, 33, 28, 36, 36, 18];
   const cols = widths.map((width, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + width + '" customWidth="1"/>').join("");
   const body = grid.map((row, i) => '<row r="' + (i + 1) + '">' + row.map((value, j) => {
     const pos = columnName(j) + (i + 1);
@@ -100,17 +100,18 @@ export function exportComparison(root: string, snapshot: Snapshot, basis: Basis,
   const label = sample ? "演示样例" : history ? "历史快照，请复核" : "内部报审草稿";
   const conclusion = summaryText(snapshot);
   const headers = ["供应商", "来源类别", "规格型号", "数量", "单位", "商品报价及税口径", "整单或单位运费", "正式含税到货价（元）",
-    "材料试算到货价（元）", "交期", "开票条件", "报价版本", "原件出处", "原件位置", "采集时间", "有效期或复核时间", "待确认条件"];
+    "材料试算到货价（元）", "交期", "开票条件", "报价版本", "原件出处", "原件位置", "采集时间", "有效期或复核时间", "待确认条件", "比选状态"];
   const grid: (string | number)[][] = [headers];
   for (const row of snapshot.data.rows) {
     const terms = row.terms;
-    const estimate = row.price_kind === "IMPORTED_REFERENCE" || row.price_kind === "PAGE_REFERENCE";
+    const reference = row.group === "REFERENCE";
+    const amount = terms?.landed_minor ?? row.cash_total_minor;
     grid.push([row.supplier, sources[row.price_kind], terms?.model ?? row.variant, terms?.quantity ?? basis.quantity ?? pending,
       terms?.unit ?? basis.unit ?? pending, terms?.goods ? lineText(terms.goods) : "未单列", terms?.freight.length ? terms.freight.map(line => lineText(line, true)).join("、") : terms?.fees_complete ? "未单列" : pending,
-      row.cash_total_minor === null ? pending : row.cash_total_minor / 100,
-      estimate && terms?.landed_minor != null ? terms.landed_minor / 100 : pending, terms?.arrival ?? pending, terms?.invoice ?? pending,
+      !reference && row.cash_total_minor !== null ? row.cash_total_minor / 100 : pending,
+      reference && amount != null ? amount / 100 : pending, terms?.arrival ?? pending, terms?.invoice ?? pending,
       row.offer_digest, row.evidence.reference, row.evidence.location ?? "", row.evidence.captured_at, row.evidence.valid_until ?? row.evidence.freshness_due_at ?? pending,
-      row.missing.map(fieldLabel).join("、")]);
+      row.missing.map(fieldLabel).join("、"), { CONFIRMED: "已核验可比", INCOMPLETE: "正式报价有缺项", REFERENCE: "参考材料" }[row.group] ?? row.group]);
   }
   grid.push([], ["材料类型", label], ["采购基准", basis.description], ["事项与比选", snapshot.case_id, snapshot.id, snapshot.revision],
     ["生成基准时间", snapshot.evaluated_at], ["结论", conclusion], ["需求待补", snapshot.data.requirements.map(fieldLabel).join("、")]);
