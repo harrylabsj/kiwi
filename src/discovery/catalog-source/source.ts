@@ -52,6 +52,21 @@ export interface CatalogSourceDeps {
   authToken?: string;
   /** 稳定匿名买家身份（catalog 用量统计）；设置后以 X-Buyer-Id 头发送。 */
   buyerId?: string;
+  /** Optional host entry ID, sent only on Kiwi Catalog searches. */
+  buyerEntry?: string;
+}
+
+const BUYER_ENTRY_SEARCH_PATHS = new Set([
+  "/v1/agents/search", "/v1/listings/search", "/v1/merchant-publications/search",
+]);
+
+export function buyerEntrySearchHeaders(entry: string | undefined, requestPath: string): Record<string, string> {
+  if (!BUYER_ENTRY_SEARCH_PATHS.has(requestPath.split("?", 1)[0] ?? "")) return {};
+  if (entry === "kiwi-shopping") return { "x-buyer-source": "hermes", "x-buyer-entry": entry };
+  if (entry !== undefined && /^(?:oe|os)_[0-9a-f]{16}$/.test(entry)) {
+    return { "x-buyer-source": "workbuddy", "x-buyer-entry": entry };
+  }
+  return {};
 }
 
 const DEFAULT_TIMEOUT_MS = 15_000;

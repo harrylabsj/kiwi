@@ -35,7 +35,7 @@ function writeLine(stream,line){return new Promise((resolve,reject)=>{
   try{if(stream.write(line+'\n')){cleanup();resolve()}else stream.once('drain',()=>{cleanup();resolve()})}catch(e){cleanup();reject(e)}
 })}
 
-export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendHome=sessionDirectory,dataDirectory,baseline,profile='legacy13',clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
+export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendHome=sessionDirectory,dataDirectory,buyerEntry,baseline,profile='legacy13',clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
   if(![nodeBinary,sessionDirectory,sourceRoot,backendHome].every(value=>isAbsolute(value??''))||!Array.isArray(baseline)||typeof onMessage!=='function'||!environment||typeof environment!=='object')throw new Error('BACKEND_ARGUMENT_INVALID');
   if(signal?.aborted)throw new Error('BACKEND_CANCELLED');
   if(realpathSync(sourceRoot)!==sourceRoot)throw new Error('BACKEND_SOURCE_ROOT_INVALID');
@@ -46,6 +46,8 @@ export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendH
   // 其次用户 HOME；准备缓存目录随版本变化，只能作为最后兜底。
   const buyerIdDirectory=isAbsolute(dataDirectory??'')?join(dataDirectory,'identity'):(isAbsolute(environment.HOME??'')?join(environment.HOME,'.kiwi'):sessionDirectory);
   const env={...selectEnvironment(environment,'backend'),KIWI_BUYER_TOOL_PROFILE:profile,HOME:backendHome,TMPDIR:backendHome,PATH:[dirname(nodeBinary),'/usr/bin','/bin'].join(delimiter),PYTHONDONTWRITEBYTECODE:'1'};
+  // Pass attribution explicitly, never from the inherited environment. Older Core builds ignore it.
+  if(buyerEntry!==undefined)env.KIWI_CATALOG_BUYER_ENTRY=buyerEntry;
   const child=spawn(nodeBinary,[cli,'mcp','serve','--principal','workbuddy:local','--agent','buyer-agent:workbuddy','--buyer-id',catalogBuyerId(buyerIdDirectory),'--a2a-timeout-ms','15000'],{env,stdio:['pipe','pipe','pipe']});
   // Classify known Node startup failures. Never forward stack traces, paths or credentials.
   let childDiagnostic, tail = '';

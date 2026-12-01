@@ -60,6 +60,8 @@ export interface KiwiCatalogMerchantIndexOptions {
   authToken?: string;
   /** 稳定匿名买家身份（catalog 用量统计）；透传为 X-Buyer-Id 头。 */
   buyerId?: string;
+  /** Host entry ID, independent of the buyer identity. */
+  buyerEntry?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   /** 可注入时钟（`network_search.searched_at`）；缺省系统时间。 */
@@ -89,6 +91,7 @@ export class KiwiCatalogMerchantIndex {
       baseUrl: options.baseUrl,
       ...(options.authToken !== undefined ? { authToken: options.authToken } : {}),
       ...(options.buyerId !== undefined ? { buyerId: options.buyerId } : {}),
+      ...(options.buyerEntry !== undefined ? { buyerEntry: options.buyerEntry } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
     };

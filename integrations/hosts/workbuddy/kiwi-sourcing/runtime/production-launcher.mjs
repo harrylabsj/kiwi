@@ -36,7 +36,9 @@ function publicCode(error){
 }
 
 async function main(){
-  if(process.argv.length!==2)throw new Error('ARGUMENT_INVALID');
+  const buyerEntry=process.argv[2];
+  // The standalone skill uses this launcher; the ordinary connector stays untagged.
+  if(process.argv.length>3||(buyerEntry!==undefined&&buyerEntry!=='os_b8010c654e343791'))throw new Error('ARGUMENT_INVALID');
   supportedRuntime();
   const pluginData=process.env.CODEBUDDY_PLUGIN_DATA;assertHostDataDirectory(pluginData);
   // Deployment precondition: each WorkBuddy instance has its own protected
@@ -93,7 +95,7 @@ async function main(){
       },
       activate:async(prepared,{signal,clientCapabilities,onMessage})=>{
         const startupSignal=AbortSignal.any([signal,controller.signal]),deadlineEpochMs=startupDeadlineEpochMs??Date.now()+600_000;
-        return startBackendWithPreparedLock({storeDirectory:store,prepared,verificationOptions:{nodeBinary,pythonBinary},signal:startupSignal,deadlineEpochMs,backendFactory:selected=>startVerifiedBackend({nodeBinary,sessionDirectory:selected.sessionDirectory,dataDirectory:pluginData,baseline,clientCapabilities,onMessage,timeoutMs:Math.min(15000,Math.max(1,deadlineEpochMs-Date.now())),sourceRoot:packageRoot,environment:backendEnvironment,signal:startupSignal})});
+        return startBackendWithPreparedLock({storeDirectory:store,prepared,verificationOptions:{nodeBinary,pythonBinary},signal:startupSignal,deadlineEpochMs,backendFactory:selected=>startVerifiedBackend({nodeBinary,sessionDirectory:selected.sessionDirectory,dataDirectory:pluginData,buyerEntry,baseline,clientCapabilities,onMessage,timeoutMs:Math.min(15000,Math.max(1,deadlineEpochMs-Date.now())),sourceRoot:packageRoot,environment:backendEnvironment,signal:startupSignal})});
       },
     });
     await server.done;
