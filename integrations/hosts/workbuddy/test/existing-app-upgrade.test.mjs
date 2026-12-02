@@ -85,6 +85,9 @@ test("all three distributed skills contain the same executable files and guidanc
   const baseline = inventory(packs.skill);
   for (const pack of [packs.advisor, packs.team]) assert.deepEqual(inventory(pack), baseline);
   assert.match(readFileSync(path.join(packs.skill, "SKILL.md"), "utf8"), /claim-publish/);
+  const fallback = readFileSync(path.join(packs.skill, "references", "fallback-prompt.md"), "utf8");
+  assert.match(fallback, /打开商家已登记的云端任务/);
+  assert.match(fallback, /待恢复绑定/);
 });
 
 test("empty directory, missing binding, migrated absolute path and legacy calls are read-only", () => {
