@@ -443,10 +443,10 @@
       "id": "oe_85c8bf08203ad422",
       "name": "运营分析师",
       "platform_version": "0.1.2",
-      "observed_state": "0.1.2 published in the 2026-12-01 developer console; 0.1.3 local candidate",
-      "source": "kiwi-merchant-buddy/experts/kiwi-insights-analyst-0.1.3",
-      "source_version": "0.1.3",
-      "mapping": "same expert ID; independent local upgrade with an embedded weekly-report skill and paired local adapter",
+      "observed_state": "0.1.3 rejected by service-category review; 0.1.4 resubmitted and under review on 2026-12-02",
+      "source": "kiwi-merchant-buddy/experts/kiwi-insights-analyst-0.1.4",
+      "source_version": "0.1.4",
+      "mapping": "same expert ID and weekly-report runtime; select 商业服务 > 企业管理 as the service category in the developer console",
       "bundle_mode": "candidate-source"
     },
     {
