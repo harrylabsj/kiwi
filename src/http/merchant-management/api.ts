@@ -132,6 +132,8 @@ import {
 import type { ExactMerchantProduct } from "../../agent/merchant/types.js";
 import type { MerchantOperationsSurface } from "../../merchant-core/ops/surface.js";
 import {
+  ALIPAY_QR_MAX_BYTES,
+  ALIPAY_QR_MAX_SIDE,
   AlipayCollectionConflict,
   isBoundedAlipayQrPng,
   type AlipayCollectionConfig,
@@ -551,7 +553,7 @@ function alipayCollectionInput(fields: Record<string, unknown>): Omit<AlipayColl
     throw new ManagementError("invalid_input", "支付宝账号须为手机号或邮箱");
   }
   if (qrPngBase64 !== undefined && !isBoundedAlipayQrPng(qrPngBase64)) {
-    throw new ManagementError("invalid_input", "仅支持不超过 256 KiB、宽高不超过 1024 像素的静态 PNG");
+    throw new ManagementError("invalid_input", `仅支持不超过 ${ALIPAY_QR_MAX_BYTES / 1024} KiB、宽高各不超过 ${ALIPAY_QR_MAX_SIDE} 像素的静态 PNG`);
   }
   if (account === undefined && qrPngBase64 === undefined) {
     throw new ManagementError("invalid_input", "请填写支付宝账号或上传官方静态收款码");
