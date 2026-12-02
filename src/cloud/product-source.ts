@@ -149,8 +149,8 @@ function parsePublicDetails(value: unknown, field: string): NonNullable<CloudPro
   return result;
 }
 
-/** 严格解析商品表：任何结构问题都抛错（不"尽力解析"半个表）。 */
-export function parseProductTable(
+/** 读取存量表时保留原名。字段结构、单行文本和交易平台规则仍逐行核对。 */
+function parseStoredProductTable(
   value: unknown,
   source: string,
   platformRules?: readonly TradePlatformRule[],
@@ -224,17 +224,16 @@ export function parseProductTable(
     if (detailsRevision !== undefined && (details === undefined || typeof detailsRevision !== "string" || !/^sha256:[a-f0-9]{64}$/.test(detailsRevision))) {
       throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].public_details_revision 不是合法的问答资料修订`);
     }
-    // title / supply_note 与 category（≤120 单行）/public_details（≤360）同口径，
-    // 避免发布时才被 canonicalizeCatalogListing 以泛化错误拦下。
-    if (typeof record["title"] !== "string" || record["title"].length > 120 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(record["title"])) {
-      throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].title 须为不超过120字的单行名称`);
+    const title = requireString(record["title"], `products[${index}].title`);
+    if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(title)) {
+      throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].title 须为单行名称`);
     }
     if (record["supply_note"] !== undefined && (typeof record["supply_note"] !== "string" || record["supply_note"].length > 360)) {
       throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].supply_note 须为不超过360字的供货说明`);
     }
     return {
       sku: requireString(record["sku"], `products[${index}].sku`),
-      title: requireString(record["title"], `products[${index}].title`),
+      title,
       ...(typeof record["category"] === "string" ? { category: record["category"].trim() } : {}),
       currency: requireString(record["currency"], `products[${index}].currency`),
       unit: requireString(record["unit"], `products[${index}].unit`),
@@ -270,6 +269,31 @@ export function parseProductTable(
     generated_at: requireIso(table["generated_at"], "generated_at"),
     products,
   };
+}
+
+/** 延迟读取当前商家的权威快照；同一批次只为存量标题建立一次索引。 */
+export function existingProductTitles(read: () => readonly CloudProductRecord[]): (sku: string) => string | undefined {
+  let bySku: Map<string, string> | undefined;
+  return (sku) => {
+    bySku ??= new Map(read().map((record) => [record.sku, record.title]));
+    return bySku.get(sku);
+  };
+}
+
+/** 新增或改名应用当前长度限制。旧名只能由同租户存量表中同一个 SKU 继承。 */
+export function parseProductTable(
+  value: unknown,
+  source: string,
+  platformRules?: readonly TradePlatformRule[],
+  existingTitle?: (sku: string) => string | undefined,
+): CloudProductTable {
+  const table = parseStoredProductTable(value, source, platformRules);
+  for (const [index, product] of table.products.entries()) {
+    if (product.title.length > 120 && existingTitle?.(product.sku) !== product.title) {
+      throw new ProductTableError("PRODUCT_TABLE_INVALID", `products[${index}].title 新增或改名须为不超过120字的单行名称`);
+    }
+  }
+  return table;
 }
 
 export interface FileProductSourceOptions {
@@ -320,7 +344,7 @@ export function createFileProductSource(
     if (cached !== undefined && cached.raw === raw) return cached.table;
     let table: CloudProductTable;
     try {
-      table = parseProductTable(JSON.parse(raw) as unknown, options.file, currentRules());
+      table = parseStoredProductTable(JSON.parse(raw) as unknown, options.file, currentRules());
     } catch (err) {
       if (err instanceof ProductTableError) throw err;
       throw new ProductTableError(
@@ -438,7 +462,7 @@ export function loadProductTableSnapshot(
     return { table: undefined, digest: "", records: [] };
   }
   const raw = readFileSync(file, "utf8");
-  const table = parseProductTable(JSON.parse(raw) as unknown, file, platformRules);
+  const table = parseStoredProductTable(JSON.parse(raw) as unknown, file, platformRules);
   if ((table.runtime_owner_id ?? table.merchant_id) !== merchantId) {
     throw new ProductTableError(
       "PRODUCT_TABLE_TENANT_MISMATCH",
@@ -459,7 +483,8 @@ export function commitProductTable(
   table: CloudProductTable,
   platformRules?: readonly TradePlatformRule[],
 ): { digest: string } {
-  const checked = parseProductTable(table, file, platformRules);
+  const checked = parseProductTable(table, file, platformRules,
+    existingProductTitles(() => loadProductTableSnapshot(file, merchantId, platformRules).records));
   if ((checked.runtime_owner_id ?? checked.merchant_id) !== merchantId) {
     throw new ProductTableError(
       "PRODUCT_TABLE_TENANT_MISMATCH",
