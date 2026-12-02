@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+/** Prepare or reconcile one existing WorkBuddy application in its verified workspace. */
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import path from "node:path";
+import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
+import { deploymentPlan, hashFile } from "./deployment-files.mjs";
+import { locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
+import { ensureNoDowngrade } from "./transaction.mjs";
+import { inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
+
+const ACTIONS = {
+  prepare: ["--staged", "--from-version", "--version", "--artifact-sha256"],
+  status: [],
+  "claim-publish": ["--operation", "--staged"],
+  reconcile: ["--operation", "--observation"],
+  "restore-local": ["--operation"],
+};
+
+function parse(argv) {
+  const args = [...argv];
+  const action = args[0] && !args[0].startsWith("--") ? args.shift() : "prepare";
+  if (!Object.hasOwn(ACTIONS, action)) throw new Error("UNKNOWN_ACTION");
+  if (args.includes("--publish-dir")) throw new Error("OPEN_BOUND_WORKSPACE");
+  const values = {};
+  const fields = ["--workspace", "--app-id", "--origin", ...ACTIONS[action]];
+  while (args.length) {
+    const key = args.shift();
+    if (action === "prepare" && key === "--dry-run" && !values[key]) { values[key] = true; continue; }
+    if (!fields.includes(key) || Object.hasOwn(values, key) || !args.length || args[0].startsWith("--")) {
+      throw new Error("UPGRADE_ARGUMENT_INVALID");
+    }
+    values[key] = args.shift();
+  }
+  if (["--app-id", "--origin", ...ACTIONS[action]].some(key => !values[key])) throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+  return { action, values, workspace: values["--workspace"] ?? process.cwd(), appId: values["--app-id"], origin: values["--origin"] };
+}
+
+function stageDirectory(raw, target) {
+  if (!path.isAbsolute(raw) || !lstatSync(raw).isDirectory()) throw new Error("STAGED_DIRECTORY_REQUIRED");
+  const stage = realpathSync(raw);
+  const publish = target.local_dir;
+  if (stage === publish || stage.startsWith(publish + path.sep) || publish.startsWith(stage + path.sep)) throw new Error("DIRECTORY_OVERLAP");
+  return stage;
+}
+
+function identity(dir) {
+  if (!lstatSync(path.join(dir, "pilot")).isDirectory()) throw new Error("TARGET_IDENTITY_UNAVAILABLE");
+  return { config: hashFile(path.join(dir, "cloud.config.json")), profile: hashFile(path.join(dir, "pilot", "merchant.yaml")) };
+}
+
+function checkIdentity(row) {
+  const kept = identity(row.directory);
+  if (kept.config !== row.config_hash || kept.profile !== row.profile_hash) throw new Error("PRESERVED_IDENTITY_CHANGED");
+}
+
+function verifyPrepared(plan, row) {
+  const recorded = JSON.parse(row.layout).map(entry => entry.name);
+  if (JSON.stringify(recorded) !== JSON.stringify(plan.names)) throw new Error("DEPLOYMENT_LAYOUT_CHANGED");
+  checkIdentity(row);
+  plan.verifyInstalled(row.directory);
+}
+
+function current(db, target, id) {
+  const row = lastOperation(db, target);
+  if (!row || row.id !== id) throw new Error("OPERATION_NOT_FOUND");
+  return row;
+}
+
+function restoreFiles(row) {
+  checkIdentity(row);
+  const rejected = path.join(row.backup, ".withdrawn");
+  const layout = JSON.parse(row.layout);
+  // All candidate bytes and both identity copies are prepared before the first live rename.
+  if (!existsSync(path.join(row.backup, ".swapping"))) return;
+  mkdirSync(rejected, { recursive: true, mode: 0o700 });
+  for (const { name, existed } of layout.slice().reverse()) {
+    const live = path.join(row.directory, name);
+    const saved = path.join(row.backup, name);
+    const pending = path.join(row.backup, ".candidate", name);
+    if (existed && !existsSync(saved)) continue;
+    if (existsSync(pending) && (!existed || existsSync(live))) continue;
+    if (existsSync(live)) renameSync(live, path.join(rejected, name));
+    if (existed) renameSync(saved, live);
+  }
+}
+
+function replaceFiles(target, row, plan) {
+  const pending = path.join(row.backup, ".candidate");
+  mkdirSync(row.backup, { mode: 0o700 });
+  mkdirSync(pending, { mode: 0o700 });
+  const saveTemp = path.join(row.backup, ".saving");
+  mkdirSync(saveTemp, { mode: 0o700 });
+  mkdirSync(path.join(row.backup, "pilot"), { mode: 0o700 });
+  copyDeploymentTree(path.join(row.directory, "cloud.config.json"), path.join(row.backup, "cloud.config.json"));
+  copyDeploymentTree(path.join(row.directory, "pilot", "merchant.yaml"), path.join(row.backup, "pilot", "merchant.yaml"));
+  plan.copyTo(pending);
+  const savedIdentity = identity(row.backup);
+  if (savedIdentity.config !== row.config_hash || savedIdentity.profile !== row.profile_hash) throw new Error("BACKUP_IDENTITY_CHANGED");
+  const again = resolveUpgradeTarget({ workspace: target.workspace, appId: target.app_id, origin: target.origin });
+  if (again.local_dir !== row.directory || again.version !== row.from_version) throw new Error("REGISTERED_TARGET_CHANGED");
+  checkIdentity(row);
+  mkdirSync(path.join(row.backup, ".swapping"));
+  for (const { name, existed } of JSON.parse(row.layout)) {
+    const live = path.join(row.directory, name);
+    const stat = lstatSync(live, { throwIfNoEntry: false });
+    if (Boolean(stat) !== existed || (stat && !stat.isDirectory() && !stat.isFile())) throw new Error("DEPLOYMENT_LAYOUT_CHANGED");
+    if (existed) {
+      const saved = path.join(row.backup, name);
+      if (stat.isDirectory()) renameSync(live, saved);
+      else {
+        const temp = path.join(saveTemp, name);
+        copyDeploymentTree(live, temp);
+        renameSync(temp, saved);
+      }
+    }
+    renameSync(path.join(pending, name), live);
+  }
+  checkIdentity(row);
+  plan.verifyInstalled(row.directory);
+}
+
+function prepare(request) {
+  const target = resolveUpgradeTarget(request);
+  const v = request.values;
+  const pin = { from: v["--from-version"], to: v["--version"], digest: v["--artifact-sha256"] };
+  ensureNoDowngrade(pin.to, pin.from);
+  const stage = stageDirectory(v["--staged"], target);
+  const plan = deploymentPlan(stage, target.local_dir, pin.to, pin.digest);
+  const kept = identity(target.local_dir);
+  if (v["--dry-run"]) {
+    if (target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
+    return { status: "dry_run", app_id: target.app_id, origin: target.origin, version: { from: pin.from, to: pin.to },
+      artifact_sha256: pin.digest, files: plan.names, kept, backup_dir: null };
+  }
+  const layout = plan.names.map(name => ({ name, existed: existsSync(path.join(target.local_dir, name)) }));
+  return withJournal(target, true, db => {
+    const { row, fresh } = reservePreparation(db, target, pin, layout, kept);
+    if (!fresh) {
+      if (row.state === "prepared") verifyPrepared(plan, row);
+      return { ...summary(row), resumed: true };
+    }
+    // The reservation is durable before a live file can move. A crash leaves the backup and recovery handle.
+    return inTransaction(db, () => {
+      const active = current(db, target, row.id);
+      if (active.state !== "preparing") throw new Error("OPERATION_CHANGED");
+      try {
+        replaceFiles(target, active, plan);
+        setState(db, active, "prepared");
+      } catch {
+        let state = "needs_recovery";
+        try { restoreFiles(active); state = "restored"; } catch { /* preserve the recovery handle */ }
+        setState(db, active, state);
+        return { ...summary(lastOperation(db, target)), code: "PREPARATION_FAILED" };
+      }
+      return summary(lastOperation(db, target));
+    });
+  });
+}
+
+function observationState(row, file) {
+  const st = lstatSync(file);
+  if (!st.isFile() || st.size > 8192) throw new Error("PLATFORM_OBSERVATION_INVALID");
+  const item = JSON.parse(readFileSync(file, "utf8"));
+  if (item.operation_id !== row.id || item.app_id !== row.app_id || item.origin !== row.origin ||
+      typeof item.receipt_ref !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(item.receipt_ref) ||
+      (row.state === "validation_pending" && item.receipt_ref !== row.receipt_ref)) throw new Error("PLATFORM_OBSERVATION_MISMATCH");
+  // A local note cannot authorize a second upload after a missing response.
+  if (item.outcome === "not_accepted" && row.state === "submission_reserved") return ["submission_reserved", item.receipt_ref];
+  if (item.outcome !== "published" || item.runtime_version !== row.target_version ||
+      typeof item.ready !== "boolean" || typeof item.data_verified !== "boolean") throw new Error("PLATFORM_OBSERVATION_INCOMPLETE");
+  return [item.ready && item.data_verified ? "observed_complete" : "validation_pending", item.receipt_ref];
+}
+
+function operation(request) {
+  if (request.action === "prepare") return prepare(request);
+  const target = locateUpgradeTarget(request);
+  const v = request.values;
+  if (request.action === "status") return withJournal(target, false, db => summary(lastOperation(db, target)));
+  return withJournal(target, true, db => inTransaction(db, () => {
+    const row = current(db, target, v["--operation"]);
+    switch (request.action) {
+      case "restore-local":
+        if (!["preparing", "prepared", "needs_recovery"].includes(row.state)) throw new Error("CHECK_PLATFORM_BEFORE_RESTORE");
+        restoreFiles(row);
+        setState(db, row, "restored");
+        break;
+      case "claim-publish": {
+        if (row.state !== "prepared") throw new Error("RECONCILE_BEFORE_PUBLISH");
+        const plan = deploymentPlan(stageDirectory(v["--staged"], target), row.directory, row.target_version, row.digest);
+        verifyPrepared(plan, row);
+        setState(db, row, "submission_reserved");
+        break;
+      }
+      case "reconcile": {
+        if (!["submission_reserved", "validation_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
+        const [next, ref] = observationState(row, v["--observation"]);
+        setState(db, row, next, ref);
+        break;
+      }
+    }
+    return summary(lastOperation(db, target));
+  }));
+}
+
+try {
+  const result = operation(parse(process.argv.slice(2)));
+  console.log(JSON.stringify(result));
+  if (result.code) process.exitCode = 1;
+} catch (error) {
+  const code = /^[A-Z][A-Z0-9_]{2,80}$/.test(error.message) ? error.message : "UPGRADE_CHECK_FAILED";
+  console.error(JSON.stringify({ status: "hold", code, next: code.startsWith("TARGET_") || code === "OPEN_BOUND_WORKSPACE"
+    ? targetGuidance(code) : "从原应用查询本次升级记录及实际状态，核对后续办。" }));
+  process.exitCode = 1;
+}

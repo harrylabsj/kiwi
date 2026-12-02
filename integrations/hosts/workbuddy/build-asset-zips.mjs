@@ -10,9 +10,12 @@ const here=dirname(fileURLToPath(import.meta.url));
 const repo=resolve(here,'../../..');
 const manifest=JSON.parse(readFileSync(join(here,'release-bundle-manifest.json'),'utf8'));
 const args=process.argv.slice(2);
-if(![2,4].includes(args.length)||args[0]!=='--out-dir'||!isAbsolute(args[1])||
-   (args.length===4&&(args[2]!=='--asset'||!manifest.assets.some(asset=>asset.id===args[3])))){
-  process.stderr.write('Usage: node integrations/hosts/workbuddy/build-asset-zips.mjs --out-dir /absolute/path/new-directory [--asset ID]\n');process.exit(2);
+const assetId=args[3],assetVersion=args[5];
+const selectedAssets=manifest.assets.filter(asset=>(!assetId||asset.id===assetId)&&(!assetVersion||asset.source_version===assetVersion));
+if(![2,4,6].includes(args.length)||args[0]!=='--out-dir'||!isAbsolute(args[1])||
+   (args.length>=4&&(args[2]!=='--asset'||!assetId))||
+   (args.length===6&&(args[4]!=='--version'||!assetVersion))||selectedAssets.length===0){
+  process.stderr.write('Usage: node integrations/hosts/workbuddy/build-asset-zips.mjs --out-dir /absolute/path/new-directory [--asset ID [--version VERSION]]\n');process.exit(2);
 }
 const outDir=resolve(args[1]);
 assert(!existsSync(outDir),'Output directory already exists; choose a new path');
@@ -56,10 +59,25 @@ function expertSnapshot(asset,staging,output){
   assert.equal(plugin.expertType,asset.kind==='expert-team'?'team':'agent');
   assert(Array.isArray(plugin.agents)&&plugin.agents.length>0,'Expert must reference agent definitions');
   const files=new Set([manifestRel,'README.md']);
+  const sharedFiles=new Map();
+  for(const ref of Object.keys(asset.shared_skills??{}))assert(plugin.skills?.includes(ref),'Shared skill must appear in plugin.skills');
   for(const listName of ['agents','skills'])for(const ref of plugin[listName]??[]){
     const {rel,p}=safeRef(root,ref);
     if(listName==='agents'){assert(lstatSync(p).isFile(),`Missing expert agent file: ${ref}`);files.add(rel);}
-    else{
+    else if(asset.shared_skills?.[ref]){
+      const {id,version}=asset.shared_skills[ref];
+      const matches=manifest.assets.filter(item=>item.kind==='skill'&&item.id===id&&item.source_version===version);
+      assert.equal(matches.length,1,'Shared skill must resolve to one registered version');
+      assert(!existsSync(p),'Shared skill must have one source; remove the duplicate embedded copy');
+      const source=assetRoot(matches[0]);
+      const found=new Set();
+      collectAllowed(source,source,SKILL_RESOURCE_DIRS,found);
+      assert(found.has('SKILL.md'),'Shared skill requires SKILL.md');
+      const header=readFileSync(join(source,'SKILL.md'),'utf8').split(/^---\s*$/m)[1];
+      assert.equal(header?.match(/^name:\s*(\S+)\s*$/m)?.[1],rel.split('/').at(-1),'Shared skill name mismatch');
+      assert.equal(header?.match(/^version:\s*(\S+)\s*$/m)?.[1],version,'Shared skill version mismatch');
+      for(const file of found){const dest=rel+'/'+file;files.add(dest);sharedFiles.set(dest,join(source,file));}
+    }else{
       assert(lstatSync(p).isDirectory(),`Missing expert skill directory: ${ref}`);
       const found=new Set();collectAllowed(p,root,SKILL_RESOURCE_DIRS,found);
       assert(found.has(`${rel}/SKILL.md`),`Missing referenced SKILL.md: ${ref}`);for(const f of found)files.add(f);
@@ -79,7 +97,7 @@ function expertSnapshot(asset,staging,output){
   // Use an isolated staging copy, keeping the package's required single root directory.
   const rootDir=join(staging,name);mkdirSync(rootDir,{recursive:true});
   for(const rel of [...files].sort()){
-    const src=join(root,rel),dest=join(rootDir,rel);assert(lstatSync(src).isFile()&&!lstatSync(src).isSymbolicLink());
+    const src=sharedFiles.get(rel)??join(root,rel),dest=join(rootDir,rel);assert(lstatSync(src).isFile()&&!lstatSync(src).isSymbolicLink());
     mkdirSync(dirname(dest),{recursive:true});copyFileSync(src,dest);
   }
   const names=[...files].map(f=>`${name}/${f}`).sort();
@@ -134,8 +152,7 @@ function writeSidecar(asset,outFile,check){
 }
 
 const statuses=[];
-  for(const asset of manifest.assets){
-  if(args.length===4&&asset.id!==args[3])continue;
+for(const asset of selectedAssets){
   const version=asset.source_version?.startsWith('read ')?asset.platform_version:(asset.source_version??asset.platform_version??'unknown');
   const base=asset.id??asset.source.split('/').at(-1);
   const zip=join(outDir,`${base}-v${version}.zip`);

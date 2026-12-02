@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const runAsync = promisify(execFile);
+const host = fileURLToPath(new URL("../", import.meta.url));
+const temp = mkdtempSync(path.join(tmpdir(), "kiwi-existing-upgrade-"));
+const assets = [
+  ["skill", "os_1ea25f81ce98fea3", "0.3.9", "kiwi-cloud-deploy"],
+  ["advisor", "oe_eee5ab6349f00203", "0.2.2", "kiwi-onboarding-advisor/skills/kiwi-cloud-deploy"],
+  ["team", "oe_a1da12ace3d9c62c", "0.1.6", "kiwi-launch-team/skills/kiwi-cloud-deploy"],
+];
+const packs = {};
+const id = "wbapp_fixture";
+const origin = "https://test-shop.app.workbuddy.host";
+const hash = data => "sha256:" + createHash("sha256").update(data).digest("hex");
+
+function inventory(dir, parent = "") {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(item => {
+    const name = parent + item.name;
+    const file = path.join(dir, item.name);
+    return item.isDirectory() ? inventory(file, name + "/") : [[name, hash(readFileSync(file))]];
+  }).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+}
+
+before(() => {
+  for (const [kind, asset, version, root] of assets) {
+    const output = path.join(temp, kind);
+    execFileSync(process.execPath, [path.join(host, "build-asset-zips.mjs"), "--out-dir", output, "--asset", asset, "--version", version]);
+    const report = JSON.parse(readFileSync(path.join(output, "BUILD-REPORT.json")));
+    assert.deepEqual(report.status_counts, { built: 0, candidate: 1, hold: 0 });
+    execFileSync("unzip", ["-q", path.join(output, asset + "-v" + version + ".zip"), "-d", path.join(output, "unpacked")]);
+    packs[kind] = path.join(output, "unpacked", root);
+  }
+});
+after(() => rmSync(temp, { recursive: true, force: true }));
+
+function write(dir, name, body) {
+  const file = path.join(dir, name);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+}
+
+function fixture() {
+  const dir = mkdtempSync(path.join(temp, "case-"));
+  const workspace = path.join(dir, "work-B");
+  const live = path.join(workspace, "publish");
+  const stage = path.join(dir, "candidate");
+  write(workspace, "." + id + ".genie", "appId: " + id + "\nname: demo\nlocalDir: publish\n");
+  write(live, "cloud.config.json", { public_origin: origin, data_dir: "/workspace/.kiwi-runtime-shop" });
+  write(live, "pilot/merchant.yaml", "agent_id: original-shop\n");
+  for (const [folder, version] of [[live, "0.12.32"], [stage, "0.12.43"]]) {
+    write(folder, "app/main.js", "export const version = " + JSON.stringify(version));
+    write(folder, "index.js", 'export * from "./app/main.js";');
+    write(folder, "package.json", { name: "@harrylabsj/kiwi-merchant-cloud", version });
+    write(folder, "runtime-package.json", { version });
+  }
+  write(live, "package-lock.json", { version: "0.12.32" });
+  write(stage, "deployment-lock.json", { version: "0.12.43" });
+  const files = inventory(stage).map(([name, sha256]) => ({ path: name, sha256 }));
+  const digest = hash(files.map(f => f.path + "\0" + f.sha256).join("\n"));
+  write(stage, "build-manifest.json", { runtime_version: "0.12.43", artifact_sha256: digest, files });
+  const target = ["--workspace", workspace, "--app-id", id, "--origin", origin];
+  const prep = ["prepare", ...target, "--staged", stage, "--from-version", "0.12.32", "--version", "0.12.43", "--artifact-sha256", digest];
+  return { dir, workspace, live, stage, digest, target, prep };
+}
+
+function script(name, kind = "skill") { return path.join(packs[kind], "scripts", name + ".mjs"); }
+
+function run(args, pass = true, name = "upgrade-in-place", kind = "skill") {
+  const out = spawnSync(process.execPath, [script(name, kind), ...args], { encoding: "utf8" });
+  if (pass) assert.equal(out.status, 0, out.stderr + out.stdout);
+  else assert.notEqual(out.status, 0, out.stdout);
+  const json = (out.stdout + "\n" + out.stderr).split("\n").find(line => line.startsWith("{"));
+  return JSON.parse(json);
+}
+
+test("all three distributed skills contain the same executable files and guidance", () => {
+  const baseline = inventory(packs.skill);
+  for (const pack of [packs.advisor, packs.team]) assert.deepEqual(inventory(pack), baseline);
+  assert.match(readFileSync(path.join(packs.skill, "SKILL.md"), "utf8"), /claim-publish/);
+});
+
+test("empty directory, missing binding, migrated absolute path and legacy calls are read-only", () => {
+  const f = fixture();
+  const before = inventory(f.live);
+  const backup = path.join(f.dir, "backup");
+  renameSync(f.live, backup);
+  mkdirSync(f.live);
+  for (const kind of ["skill", "advisor", "team"]) {
+    assert.equal(run([f.workspace, id, origin], false, "discover-target", kind).code, "TARGET_CONFIG_UNAVAILABLE");
+    assert.equal(run(f.prep, false, "upgrade-in-place", kind).code, "TARGET_CONFIG_UNAVAILABLE");
+  }
+  assert.deepEqual(readdirSync(f.live), []);
+  assert.equal(existsSync(path.join(f.workspace, ".kiwi-upgrades")), false);
+  rmSync(f.live, { recursive: true }); renameSync(backup, f.live);
+  assert.deepEqual(inventory(f.live), before);
+  assert.equal(run([f.workspace, id, origin], true, "discover-target").status, "local_binding_matched");
+  assert.equal(run(["--publish-dir", f.live, "--staged", f.stage], false).code, "OPEN_BOUND_WORKSPACE");
+  const fresh = path.join(f.dir, "other"); mkdirSync(fresh);
+  assert.equal(run([fresh, id, origin], false, "discover-target").code, "TARGET_MARKER_UNAVAILABLE");
+  write(fresh, "." + id + ".genie", "appId: " + id + "\nlocalDir: " + f.live + "\n");
+  assert.equal(run([fresh, id, origin], false, "discover-target").code, "TARGET_PATH_OUTSIDE_WORKSPACE");
+  assert.equal(run([f.workspace, id, "https://other.app.workbuddy.host"], false, "discover-target").code, "TARGET_ORIGIN_MISMATCH");
+});
+
+test("verifies the pinned program, repairs old distribution metadata and restores the full previous file set", () => {
+  const f = fixture();
+  const before = inventory(f.live);
+  assert.equal(run([...f.prep, "--dry-run"]).status, "dry_run");
+  assert.deepEqual(inventory(f.live), before);
+  assert.equal(existsSync(path.join(f.workspace, ".kiwi-upgrades")), false);
+  const row = run(f.prep);
+  assert.equal(row.status, "prepared");
+  assert.equal(JSON.parse(readFileSync(path.join(f.live, "runtime-package.json"))).version, "0.12.43");
+  assert.equal(JSON.parse(readFileSync(path.join(f.live, "package-lock.json"))).version, "0.12.43");
+  assert.equal(run(f.prep).operation_id, row.operation_id);
+  assert.equal(run(["restore-local", ...f.target, "--operation", row.operation_id]).status, "restored");
+  assert.deepEqual(inventory(f.live), before);
+  write(f.stage, "app/main.js", "changed after verification");
+  assert.equal(run(f.prep, false).code, "DEPLOYMENT_FILES_CHANGED");
+  assert.deepEqual(inventory(f.live), before);
+});
+
+test("concurrent preparation joins one operation, and a lost publication response prevents resubmission", async () => {
+  const f = fixture();
+  const worker = () => runAsync(process.execPath, [script("upgrade-in-place"), ...f.prep], { encoding: "utf8" });
+  const results = await Promise.all([worker(), worker()]);
+  const ids = results.map(out => JSON.parse(out.stdout).operation_id);
+  assert.equal(ids[0], ids[1]);
+  assert.equal(readdirSync(f.workspace).filter(name => name.endsWith("-backup")).length, 1);
+  const op = [...f.target, "--operation", ids[0]];
+  const claim = ["claim-publish", ...op, "--staged", f.stage];
+  assert.equal(run(claim).status, "submission_reserved");
+  assert.equal(run(claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  assert.equal(run(["status", ...f.target]).status, "submission_reserved");
+  assert.equal(run(["restore-local", ...op], false).code, "CHECK_PLATFORM_BEFORE_RESTORE");
+  const file = path.join(f.dir, "observation.json");
+  const reconcile = ["reconcile", ...op, "--observation", file];
+  write(f.dir, "observation.json", { operation_id: ids[0], app_id: id, origin, receipt_ref: "fixture-query", outcome: "not_accepted" });
+  assert.equal(run(reconcile).status, "submission_reserved");
+  assert.equal(run(claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  const observed = { operation_id: ids[0], app_id: id, origin, receipt_ref: "fixture-deploy-002", outcome: "published",
+    runtime_version: "0.12.43", ready: false, data_verified: false };
+  write(f.dir, "observation.json", { ...observed, app_id: "wbapp_other" });
+  assert.equal(run(reconcile, false).code, "PLATFORM_OBSERVATION_MISMATCH");
+  write(f.dir, "observation.json", observed);
+  assert.equal(run(reconcile).status, "validation_pending");
+  assert.equal(run(claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  write(f.dir, "observation.json", { ...observed, ready: true, data_verified: true });
+  assert.equal(run(reconcile).status, "observed_complete");
+});
+
+test("uses a restored local binding in a different workspace and rejects changed identity before submission", () => {
+  const f = fixture();
+  const next = path.join(f.dir, "recovered");
+  cpSync(f.workspace, next, { recursive: true });
+  renameSync(f.workspace, f.workspace + "-offline");
+  const prep = f.prep.map(v => v === f.workspace ? next : v);
+  const row = run(prep);
+  const op = ["--workspace", next, "--app-id", id, "--origin", origin, "--operation", row.operation_id];
+  write(path.join(next, "publish"), "pilot/merchant.yaml", "agent_id: changed\n");
+  assert.equal(run(["claim-publish", ...op, "--staged", f.stage], false).code, "PRESERVED_IDENTITY_CHANGED");
+  assert.equal(run(["status", "--workspace", next, "--app-id", id, "--origin", origin]).status, "prepared");
+});
+
+test("restores verified source files to the selected app's empty directory on a different local path", () => {
+  const f = fixture();
+  const before = inventory(f.live);
+  const backup = path.join(f.dir, "private-backup");
+  chmodSync(path.join(f.live, "app"), 0o755);
+  chmodSync(path.join(f.live, "app", "main.js"), 0o755);
+  const oldMask = process.umask(0o077);
+  let saved;
+  try { saved = run(["save", f.workspace, id, origin, backup], true, "recover-source"); }
+  finally { process.umask(oldMask); }
+  assert.equal(statSync(backup).mode & 0o777, 0o700);
+  assert.equal(statSync(path.join(backup, "source", "app", "main.js")).mode & 0o777, 0o755);
+  const other = path.join(f.dir, "B-after-import");
+  const pub = path.join(other, "publish"); mkdirSync(pub, { recursive: true });
+  const restore = ["restore", other, id, origin, backup, saved.digest];
+  assert.equal(run(restore, false, "recover-source").code, "TARGET_MARKER_UNAVAILABLE");
+  cpSync(path.join(f.workspace, "." + id + ".genie"), path.join(other, "." + id + ".genie"));
+  renameSync(f.workspace, f.workspace + "-offline");
+  assert.equal(run([...restore.slice(0, -1), "sha256:" + "0".repeat(64)], false, "recover-source").code, "BACKUP_TARGET_OR_DIGEST_MISMATCH");
+  assert.deepEqual(readdirSync(pub), []);
+  assert.equal(run(restore, true, "recover-source").status, "source_restored");
+  assert.deepEqual(inventory(pub), before);
+  assert.equal(run(restore, false, "recover-source").code, "RESTORE_REQUIRES_EMPTY_DIRECTORY");
+  assert.equal(run([other, id, origin], true, "discover-target").status, "local_binding_matched");
+  assert.equal(run(f.prep.map(arg => arg === f.workspace ? other : arg)).status, "prepared");
+});
+
+test("a previously prepared deployment cannot lose release metadata before claiming submission", () => {
+  const f = fixture();
+  const row = run(f.prep);
+  renameSync(path.join(f.live, "runtime-package.json"), path.join(f.dir, "moved-metadata.json"));
+  assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage], false).code, "DEPLOYMENT_LAYOUT_CHANGED");
+  assert.equal(run(["status", ...f.target]).status, "prepared");
+});
