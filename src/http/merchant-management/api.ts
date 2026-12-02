@@ -58,6 +58,7 @@ import {
 import { toMinorUnits } from "../../protocol/legacy-shopping-negotiation/money.js";
 import {
   parseProductTable,
+  existingProductTitles,
   ProductTableError,
   productTableDigest,
   type CloudProductRecord,
@@ -4724,6 +4725,17 @@ export function createMerchantManagementApiHandler(
 
   // ── 商品导入（BD §10.1：校验预览 → 确认提交；全批成功或全批不变）────────
 
+  function currentImportTable(channel: NonNullable<MerchantManagementApiOptions["productsImport"]>) {
+    try {
+      return channel.currentTable();
+    } catch (err) {
+      if (err instanceof ProductTableError) {
+        throw new ManagementError("unavailable", `current product table unavailable (${err.code})`);
+      }
+      throw err;
+    }
+  }
+
   /**
    * POST /products/import-drafts —— 严格校验上传表（任何行错误 → 整批拒绝并报
    * 行号）+ 当前表 CAS（base_digest）+ 增/改/留预览；只存草稿，不动商品表。
@@ -4740,6 +4752,8 @@ export function createMerchantManagementApiHandler(
     if (importChannel === undefined) {
       throw new ManagementError("unavailable", "product import storage is not configured");
     }
+    let snapshot: ReturnType<typeof importChannel.currentTable> | undefined;
+    const current = () => snapshot ??= currentImportTable(importChannel);
     let table: CloudProductTable;
     try {
       // 导入预览/提交都用运营规则校验平台与链接；规则来自 TTL 缓存（成功后最多
@@ -4765,7 +4779,7 @@ export function createMerchantManagementApiHandler(
         if (missing.length) throw new ProductTableError("PRODUCT_TABLE_INVALID", missing.join("；"));
         inputTable = { ...rawTable, products };
       }
-      table = parseProductTable(inputTable, "request body", platformRules);
+      table = parseProductTable(inputTable, "request body", platformRules, existingProductTitles(() => current().records));
       for (const [index, record] of table.products.entries()) {
         const price = toMinorUnits(record.price, 2);
         if (!price.lossless || !Number.isSafeInteger(price.amount_minor)) {
@@ -4788,15 +4802,7 @@ export function createMerchantManagementApiHandler(
         "product table runtime owner does not match this instance",
       );
     }
-    let base: { digest: string; records: CloudProductRecord[] };
-    try {
-      base = importChannel.currentTable();
-    } catch (err) {
-      if (err instanceof ProductTableError) {
-        throw new ManagementError("unavailable", `current product table unavailable (${err.code})`);
-      }
-      throw err;
-    }
+    const base = current();
     const baseDigest = optionalString(fields["base_digest"], "base_digest");
     if (baseDigest !== undefined && baseDigest !== base.digest) {
       throw new ManagementError("precondition_changed", "product table changed since preview");
@@ -4908,6 +4914,7 @@ export function createMerchantManagementApiHandler(
       throw new ManagementError("invalid_input", "request body required");
     }
     const buffer = Buffer.concat(chunks);
+    const channel = options.productsImport;
     const result = convertTabularImport(
       format === "csv"
         ? { kind: "csv", text: buffer.toString("utf8") }
@@ -4915,6 +4922,7 @@ export function createMerchantManagementApiHandler(
       {
         merchantId: options.merchantId,
         platformRules: await resolvePlatformRules(options),
+        ...(channel ? { existingTitle: existingProductTitles(() => currentImportTable(channel).records) } : {}),
         now: () => now(),
       },
     );

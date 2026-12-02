@@ -850,7 +850,9 @@ async function saveProduct() {
       var record = Object.assign({}, edit.table.products[0]);
       productFields.forEach(function (field) {
         var key = field[0], input = $('product-edit-' + key), type = field[2];
-        var raw = String(input.value || '').trim();
+        var valueText = String(input.value || '');
+        if (key === 'title' && valueText === record.title) return;
+        var raw = valueText.trim();
         if (type === 'boolean') { record[key] = input.checked; return; }
         if (key === 'stock' && input.validity && input.validity.badInput) throw new Error(field[1] + '格式不正确');
         if (raw === '') {
