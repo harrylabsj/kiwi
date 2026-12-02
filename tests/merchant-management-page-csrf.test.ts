@@ -25,6 +25,7 @@ import { describe, expect, it } from "vitest";
 import { createContext, runInContext } from "node:vm";
 
 import { renderMerchantManagementPage } from "../src/http/merchant-management/page.js";
+import { ALIPAY_QR_MAX_BYTES, ALIPAY_QR_MAX_SIDE } from "../src/merchant-core/collection/alipay-store.js";
 
 type Element = {
   id?: string;
@@ -52,7 +53,10 @@ function fakeElement(): Element {
 }
 
 function pageScript(weixinChannel: boolean, weixinOnly: boolean): string {
-  const html = renderMerchantManagementPage({ productAuthority: "file", weixinChannel, weixinOnly });
+  const html = renderMerchantManagementPage({
+    productAuthority: "file", weixinChannel, weixinOnly,
+    alipayQrLimits: { maxBytes: ALIPAY_QR_MAX_BYTES, maxSide: ALIPAY_QR_MAX_SIDE },
+  });
   return [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)]
     .map((match) => match[1] ?? "")
     .join("\n");
@@ -161,6 +165,7 @@ describe("merchant workbench view lifecycle", () => {
     expect(html).not.toContain('id="weixin-panel"');
     await tick();
     expect(html).toContain("支付宝收款");
+    expect(html).toContain("最多 512 KiB，宽高各不超过 4096 像素");
     expect(elements["alipay-form"]).toHaveProperty("onsubmit", expect.any(Function));
   });
 
@@ -404,6 +409,20 @@ describe("merchant workbench CSRF recovery", () => {
 
     expect(sentTokens).toEqual(["current-token"]);
     expect(sessionCalls).toBe(1);
+  });
+
+  it("reads a collection PNG at the upload limit and rejects a larger file", async () => {
+    const context = createPageContext({}, async () => Response.json(null));
+    context["FileReader"] = class {
+      result = "data:image/png;base64,cG5n";
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    };
+    await loadPage(context);
+    const readPng = (size: number) =>
+      runInContext(`readAlipayPng({ type: "image/png", size: ${size} })`, context) as Promise<string>;
+    await expect(readPng(512 * 1024)).resolves.toBe("cG5n");
+    await expect(readPng(512 * 1024 + 1)).rejects.toThrow("收款码文件不能超过 512 KiB");
   });
 
   it("collection preview is local, editing invalidates it, and saving needs explicit rights confirmation", async () => {

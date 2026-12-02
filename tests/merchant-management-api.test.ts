@@ -18,6 +18,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { crc32, deflateSync } from "node:zlib";
 
 import { ADMIN_SESSION_COOKIE, MerchantAdminSessions } from "../src/auth/merchant-sessions.js";
 import type { MerchantRole } from "../src/merchant/application/actor.js";
@@ -211,6 +212,28 @@ async function mintApprovalConfirmation(
   });
 }
 
+function staticPngFixture(width: number, height: number, bytes: number): string {
+  const chunk = (name: string, data: Buffer): Buffer => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0);
+    out.write(name, 4, 4, "ascii");
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1; // One-bit grayscale.
+  const signature = Buffer.from("89504e470d0a1a0a", "hex");
+  const ihdr = chunk("IHDR", header);
+  const idat = chunk("IDAT", deflateSync(Buffer.alloc((1 + Math.ceil(width / 8)) * height)));
+  const iend = chunk("IEND", Buffer.alloc(0));
+  const padding = Buffer.alloc(bytes - signature.length - ihdr.length - idat.length - iend.length - 12, 0x20);
+  padding.write("Comment\0");
+  return Buffer.concat([signature, ihdr, idat, chunk("tEXt", padding), iend]).toString("base64");
+}
+
 describe("支付宝收款设置", () => {
   const route = "/merchant/api/v1/collection/alipay";
 
@@ -265,12 +288,15 @@ describe("支付宝收款设置", () => {
   it("只接受有界静态 PNG；停用轮换版本且审计不保存收款资料", async () => {
     const auth = await login();
     const current = (await call("GET", route, auth)).json;
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bj0AAAAASUVORK5CYII=";
+    const smallPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bj0AAAAASUVORK5CYII=";
+    const png = staticPngFixture(4096, 4096, 512 * 1024);
     const draft = { expected_version: current.version, enabled: true, recipient: "测试 PNG 主体", qr_png_base64: png };
     const preview = (body: unknown) => call("POST", `${route}/preview`, { ...auth, body });
-    const hugeDimensions = Buffer.from(png, "base64");
-    hugeDimensions.writeUInt32BE(100_000, 16);
-    for (const invalid of ["https://example.invalid/qr.png", `data:image/png;base64,${png}`, png.slice(0, 40), hugeDimensions.toString("base64"), "A".repeat(350_000)]) {
+    expect((await preview({ ...draft, qr_png_base64: smallPng })).status).toBe(200);
+    for (const invalid of [
+      "https://example.invalid/qr.png", `data:image/png;base64,${smallPng}`, smallPng.slice(0, 40),
+      staticPngFixture(4097, 64, 1024), staticPngFixture(64, 4097, 1024), staticPngFixture(4096, 4096, 512 * 1024 + 1),
+    ]) {
       expect((await preview({ ...draft, qr_png_base64: invalid })).status).toBe(422);
     }
     const draftPreview = await preview(draft);
@@ -281,6 +307,7 @@ describe("支付宝收款设置", () => {
     expect(saved.status).toBe(200);
     expect(saved.json).toMatchObject({ account_masked: null, has_qr: true });
     expect(JSON.stringify(saved.json)).not.toContain(png);
+    expect(new AlipayCollectionStore(operationsDb, MERCHANT).current()?.qrPngBase64 === png).toBe(true);
     const disable = { expected_version: saved.json.version, confirm_disable: true };
     expect((await call("POST", `${route}/disable`, { ...auth, body: { ...disable, confirm_disable: false } })).status).toBe(422);
     const disabled = await call("POST", `${route}/disable`, { ...auth, body: disable });

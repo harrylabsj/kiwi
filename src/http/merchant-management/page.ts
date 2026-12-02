@@ -77,8 +77,10 @@ export function renderMerchantManagementPage(options: {
   manualSupport?: boolean;
   buyerFollowups?: boolean;
   merchantDisplayNamePlaceholder?: string;
+  alipayQrLimits?: { maxBytes: number; maxSide: number };
 } = {}): string {
   const displayNamePlaceholder = JSON.stringify(options.merchantDisplayNamePlaceholder ?? null).replace(/</g, "\\u003c");
+  const alipayQrLimits = JSON.stringify(options.alipayQrLimits ?? null).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -932,7 +934,10 @@ function renderProducts(items, publication) {
 }
 
 var ALIPAY_COLLECTION = "/collection/alipay";
+var ALIPAY_QR_LIMITS = ${alipayQrLimits};
 function renderAlipayCollection(config) {
+  var qrLimitLabel = ALIPAY_QR_LIMITS
+    ? "，最多 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB，宽高各不超过 " + ALIPAY_QR_LIMITS.maxSide + " 像素" : "";
   return '<section class="card"><h2>支付宝收款</h2>' +
     '<p>状态：<strong>' + (config.enabled ? "已启用" : "已关闭") + '</strong> · 收款主体：' + esc(config.recipient_masked || "未设置") +
     ' · 账号：' + esc(config.account_masked || "未设置") + ' · 收款码：' + (config.has_qr ? "已设置" : "未设置") + '</p>' +
@@ -941,7 +946,7 @@ function renderAlipayCollection(config) {
     '<form class="collection-form" id="alipay-form" autocomplete="off" data-version="' + esc(config.version || "") + '">' +
     '<label>收款主体名称<input id="alipay-recipient" type="text" required maxlength="80" autocomplete="off"></label>' +
     '<label>支付宝账号（手机号或邮箱）<input id="alipay-account" type="text" maxlength="128" autocomplete="off"></label>' +
-    '<label>支付宝官方静态收款码（PNG，最多 256 KiB）<input id="alipay-qr" type="file" accept="image/png,.png"></label>' +
+    '<label>支付宝官方静态收款码（PNG' + qrLimitLabel + '）<input id="alipay-qr" type="file" accept="image/png,.png"></label>' +
     '<p class="muted">账号和收款码至少填一项。保存会替换现有收款资料，未填写的项目不会保留。Kiwi 不验证账号归属或二维码内容，请自行核对。</p>' +
     '<label><input id="alipay-enabled" type="checkbox"' + (config.enabled ? " checked" : "") + '> 启用收款方式</label>' +
     '<div><button type="submit" class="act" id="alipay-preview">预览收款设置</button></div>' +
@@ -952,7 +957,10 @@ function renderAlipayCollection(config) {
 }
 function readAlipayPng(file) {
   if (!file) return Promise.resolve(undefined);
-  if (file.size > 256 * 1024 || file.type !== "image/png") return Promise.reject(new Error("请选择不超过 256 KiB 的 PNG 文件"));
+  if (file.type !== "image/png") return Promise.reject(new Error("请选择静态 PNG 文件"));
+  if (ALIPAY_QR_LIMITS && file.size > ALIPAY_QR_LIMITS.maxBytes) {
+    return Promise.reject(new Error("收款码文件不能超过 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB"));
+  }
   return new Promise(function (resolve, reject) {
     var reader = new FileReader();
     reader.onerror = function () { reject(new Error("PNG 文件无法读取")); };
