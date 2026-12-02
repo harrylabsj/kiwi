@@ -40,7 +40,7 @@ import { a2aCardSigningIdentity, createA2aNodeCore, createA2aAuthVerifier } from
 import { isOpenInquiryIdentity } from "../a2a/open-inquiry-identity.js";
 import type { NonceWriteResult } from "../trust/identity/nonce.js";
 import { InquiryNonceStore, type NonceScope, type NonceStoreUnavailable } from "../a2a/inquiry-nonce-store.js";
-import { AlipayCollectionStore } from "../merchant-core/collection/alipay-store.js";
+import { ALIPAY_QR_MAX_BYTES, ALIPAY_QR_MAX_SIDE, AlipayCollectionStore } from "../merchant-core/collection/alipay-store.js";
 import { NegotiationApprovalStore } from "../a2a/server/negotiation-approvals.js";
 import { createNegotiationOps } from "../merchant/negotiation-ops.js";
 import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, hasAlipayReadSignature } from "./alipay-collection-http.js";
@@ -1713,6 +1713,7 @@ export async function bootstrapCloudRuntime(
       weixinChannel: weixinChannel !== undefined,
       buyerFollowups: process.env.KIWI_BUYER_FOLLOWUPS === "1",
       merchantDisplayNamePlaceholder: MERCHANT_DISPLAY_NAME_PLACEHOLDER,
+      alipayQrLimits: { maxBytes: ALIPAY_QR_MAX_BYTES, maxSide: ALIPAY_QR_MAX_SIDE },
     }));
   };
 

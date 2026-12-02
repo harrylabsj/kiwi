@@ -14,9 +14,10 @@ export interface AlipayCollectionConfig {
   qrPngBase64?: string;
 }
 
-export const ALIPAY_QR_MAX_BYTES = 256 * 1024;
+// Allow room for Base64 and JSON metadata within the native buyer's 768 KiB response limit.
+export const ALIPAY_QR_MAX_BYTES = 512 * 1024;
+export const ALIPAY_QR_MAX_SIDE = 4096;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
-const PNG_MAX_SIDE = 1024;
 
 /** Bounded structural check only: no decompression, CRC, QR decoding or Alipay verification. */
 export function isBoundedAlipayQrPng(value: unknown): value is string {
@@ -27,7 +28,7 @@ export function isBoundedAlipayQrPng(value: unknown): value is string {
       png.toString("latin1", 12, 16) !== "IHDR") return false;
   const width = png.readUInt32BE(16);
   const height = png.readUInt32BE(20);
-  if (width === 0 || height === 0 || width > PNG_MAX_SIDE || height > PNG_MAX_SIDE) return false;
+  if (width === 0 || height === 0 || width > ALIPAY_QR_MAX_SIDE || height > ALIPAY_QR_MAX_SIDE) return false;
   let hasData = false;
   for (let offset = 33; offset + 12 <= png.length;) {
     const length = png.readUInt32BE(offset);

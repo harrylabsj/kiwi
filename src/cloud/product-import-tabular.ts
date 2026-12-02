@@ -1012,6 +1012,8 @@ export interface TabularImportOptions {
   merchantId: string;
   /** 运营配置的交易平台规则；缺省使用内置 jd/taobao/tmall。 */
   platformRules?: readonly TradePlatformRule[];
+  /** 当前商家已保存的名称，用于逐字保留同 SKU 的存量数据。 */
+  existingTitle?: (sku: string) => string | undefined;
   now?: () => Date;
 }
 
@@ -1191,7 +1193,11 @@ export function convertTabularImport(
         message: `第 ${rowNumber} 行商品编号（sku）为空`,
       });
     }
-    const title = cellOf(row, "title");
+    const titleIndex = columnIndex.get("title");
+    const originalTitle = titleIndex === undefined ? "" : (row[titleIndex] ?? "");
+    const trimmedTitle = originalTitle.trim();
+    const title = originalTitle !== trimmedTitle && options.existingTitle?.(sku) === originalTitle
+      ? originalTitle : trimmedTitle;
     if (title === "") {
       errors.push({
         row: rowNumber,
@@ -1417,9 +1423,10 @@ export function convertTabularImport(
   };
   try {
     // 复用 product-source 的严格校验（任何结构问题都不放行）。
-    parseProductTable(table, "tabular import", options.platformRules);
+    parseProductTable(table, "tabular import", options.platformRules, options.existingTitle);
   } catch (err) {
-    const message = err instanceof ProductTableError ? err.message : String(err);
+    if (!(err instanceof ProductTableError)) throw err;
+    const message = err.message;
     return {
       ok: false,
       report,

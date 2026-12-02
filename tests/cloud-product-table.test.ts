@@ -31,6 +31,7 @@ import {
   commitProductTable,
   createFileProductSource,
   ensureInitialEmptyProductTable,
+  loadProductTableSnapshot,
   parseProductTable,
   ProductTableError,
 } from "../src/cloud/product-source.js";
@@ -71,6 +72,7 @@ function productTradeTempDir(): string {
 
 const SKU = "table-sku-1";
 const MERCHANT = "merchant-001";
+const LEGACY_TITLE = "商品".repeat(60) + "甲";
 
 function productTable(overrides: Partial<Record<string, unknown>> = {}): string {
   const now = Date.now();
@@ -100,6 +102,45 @@ function productTable(overrides: Partial<Record<string, unknown>> = {}): string 
 }
 
 describe("商品表解析与查询（fail-closed）", () => {
+  it("120 字可新增，超长标题仅允许对应旧 SKU 保留，失败写入保持原文件", () => {
+    const file = path.join(productTradeTempDir(), "products.json");
+    const legacy = JSON.parse(productTable({ title: LEGACY_TITLE }));
+    expect(() => commitProductTable(file, MERCHANT, legacy)).toThrow(/120/);
+    expect(existsSync(file)).toBe(false);
+    expect(() => parseProductTable(legacy, "test")).toThrow(/120/);
+    writeFileSync(file, JSON.stringify(legacy));
+    const stored = loadProductTableSnapshot(file, MERCHANT);
+    expect(stored.records[0]?.title).toBe(LEGACY_TITLE);
+    expect(() => loadProductTableSnapshot(file, "another-merchant")).toThrow(
+      expect.objectContaining({ code: "PRODUCT_TABLE_TENANT_MISMATCH" }),
+    );
+
+    const before = readFileSync(file, "utf8");
+    for (const fields of [
+      { title: LEGACY_TITLE + "新" },
+      { sku: "another-sku" },
+      { title: "   " },
+      { title: LEGACY_TITLE + "\n" },
+    ]) {
+      const invalid = { ...legacy, products: [{ ...legacy.products[0], ...fields }] };
+      expect(() => commitProductTable(file, MERCHANT, invalid)).toThrow(ProductTableError);
+      expect(readFileSync(file, "utf8")).toBe(before);
+    }
+
+    const table = parseProductTable(JSON.parse(productTable({ title: "商品".repeat(60) })), "test");
+    const newProduct = { ...table.products[0]!, sku: "new-sku" };
+    commitProductTable(file, MERCHANT, { ...table, products: [newProduct] });
+    expect(loadProductTableSnapshot(file, MERCHANT).records).toEqual([newProduct]);
+  });
+
+  it.each([" ", "\n", LEGACY_TITLE + "\u2028", 123])("拒绝读取非法存量标题 %j", (title) => {
+    const file = path.join(productTradeTempDir(), "products.json");
+    writeFileSync(file, productTable({ title }));
+    expect(() => loadProductTableSnapshot(file, MERCHANT)).toThrow(ProductTableError);
+    expect(createFileProductSource({ file, merchantId: MERCHANT }).describeSku(SKU))
+      .toMatchObject({ available: false, code: "PRODUCT_TABLE_INVALID" });
+  });
+
   it("保存每行平台和完整文本ID，文件源透传既有 handoff destination", async () => {
     const table = parseProductTable(
       JSON.parse(
@@ -210,7 +251,7 @@ describe("商品表解析与查询（fail-closed）", () => {
     expect(handle.describeSku("no-such-sku").code).toBe("PRODUCT_NOT_IN_TABLE");
   });
 
-  it("Catalog merchant_id 只在绑定确认后写入；绑定前有商品仍不可报价", () => {
+  it("Catalog merchant_id 只在绑定确认后写入，绑定保留历史商品长标题", () => {
     const dir = tempDir("kiwi-table-catalog-bind-");
     const file = path.join(dir, "products.json");
     writeFileSync(
@@ -220,17 +261,9 @@ describe("商品表解析与查询（fail-closed）", () => {
         runtime_owner_id: MERCHANT,
         source: "merchant_upload",
         generated_at: new Date().toISOString(),
-        products: [],
+        products: JSON.parse(productTable({ title: LEGACY_TITLE })).products,
       }),
     );
-    const row = JSON.parse(productTable()).products[0];
-    commitProductTable(file, MERCHANT, {
-      schema_version: "0.1.2",
-      runtime_owner_id: MERCHANT,
-      source: "merchant_upload",
-      generated_at: new Date().toISOString(),
-      products: [row],
-    });
     const unbound = createFileProductSource({ file, merchantId: MERCHANT });
     expect(unbound.describeSku(SKU).code).toBe("CATALOG_BINDING_REQUIRED");
     bindProductTableToCatalog(file, MERCHANT, "catalog-confirmed-merchant");
@@ -239,6 +272,7 @@ describe("商品表解析与查询（fail-closed）", () => {
     const stored = JSON.parse(readFileSync(file, "utf8"));
     expect(stored.merchant_id).toBe("catalog-confirmed-merchant");
     expect(stored.runtime_owner_id).toBe(MERCHANT);
+    expect(stored.products[0].title).toBe(LEGACY_TITLE);
   });
 
   it("只在首次启动 seed 空表；升级时保留已经导入的商品", () => {
@@ -430,10 +464,12 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     expect(existsSync(path.join(dataDir, "merchant-identity.json"))).toBe(true);
   });
 
-  it("配置全部来自 cloud.config.json（仅 PORT 来自环境）：ready 且报价取表内价格", async () => {
+  it.each([false, true])("配置全部来自 cloud.config.json：历史长标题=%s 时 ready 且报价取表内价格", async (legacyTitle) => {
     const artifactDir = tempDir("kiwi-pilot-artifact-");
     const dataDir = tempDir("kiwi-pilot-data-");
     const { profilePath, productsFile } = writePilotFiles(dataDir);
+    if (legacyTitle) writeFileSync(productsFile, productTable({ title: LEGACY_TITLE }));
+    const before = readFileSync(productsFile, "utf8");
     const port = await freePort();
     writeConfigFile(artifactDir, {
       public_origin: "https://pilot-runtime.example.app.workbuddy.host",
@@ -461,6 +497,7 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     // 表内价 128.50 元 → 12850 minor（确定性：等于表内价，未被模型或折扣改写）
     expect(serialized).toContain('"amount_minor":12850');
     expect(serialized).toContain('"currency":"CNY"');
+    if (legacyTitle) expect(readFileSync(productsFile, "utf8")).toBe(before);
   });
 
   it("工作台提交交期后，不重启即可在新 A2A 报价中看到交期", async () => {

@@ -253,6 +253,8 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       const landing = await fetch(`${base}/collect/alipay/neg-fixture/offer-fixture/version-fixture`);
       expect(landing.status).toBe(200);
       expect(await landing.text()).toContain("本页不收款");
+      const workbench = await fetch(`${base}/merchant/`);
+      expect(await workbench.text()).toContain('var ALIPAY_QR_LIMITS = {"maxBytes":524288,"maxSide":4096};');
       const login = await fetch(`${base}/admin/login`, {
         method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ password: ADMIN_PASSWORD }),
