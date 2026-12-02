@@ -38,12 +38,15 @@ test('the built skill excludes the legacy expert launcher and rejects a damaged 
     execFileSync(process.execPath, [packager, '--out', archive]);
     execFileSync('unzip', ['-q', archive, '-d', root]);
     const scripts = join(root, 'online-shopping-assistant', 'scripts');
-    const runtime = join(scripts, 'runtime');
-    const manifest = JSON.parse(readFileSync(join(scripts, 'runtime-files.json'), 'utf8'));
+    const files = execFileSync('unzip', ['-Z1', archive], {encoding:'utf8'}).trim().split('\n');
+    assert(files.every(file => file.split('/').length <= 3), 'WorkBuddy accepts skill/resource/file at most');
+    const manifest = JSON.parse(readFileSync(join(root, 'online-shopping-assistant', 'references', 'runtime-files.json'), 'utf8'));
     assert.match(manifest['production-launcher.mjs'], /^[a-f0-9]{64}$/);
-    assert.equal(existsSync(join(runtime, 'expert-launcher.mjs')), false);
+    assert.match(manifest['kiwi-tool.mjs'], /^[a-f0-9]{64}$/);
+    assert.match(manifest['bundle-verify.mjs'], /^[a-f0-9]{64}$/);
+    assert.equal(existsSync(join(scripts, 'expert-launcher.mjs')), false);
 
-    appendFileSync(join(runtime, 'production-launcher.mjs'), '\n// damaged package fixture\n');
+    appendFileSync(join(scripts, 'production-launcher.mjs'), '\n// damaged package fixture\n');
     const workspace = join(root, 'workspace');
     mkdirSync(workspace, {mode: 0o700});
     const result = spawnSync(process.execPath, [join(scripts, 'kiwi-tool.mjs'), '--workspace', workspace], {
