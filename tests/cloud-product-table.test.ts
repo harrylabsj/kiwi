@@ -558,6 +558,7 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     const data = task?.status.message?.parts.find((part) => "data" in part)?.data;
     const offer = data?.["knp_envelope"] as {
       action: string;
+      created_at: string;
       payload: { terms?: { fulfillment_terms?: { delivery_before?: string } } };
     } | undefined;
     expect(offer?.action).toBe("offer");
@@ -565,7 +566,8 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     expect(deliveryBefore).toBeDefined();
     const threeDaysMs = 3 * 86_400_000;
     expect(Date.parse(deliveryBefore ?? "")).toBeGreaterThanOrEqual(requestedAt + threeDaysMs);
-    expect(Date.parse(deliveryBefore ?? "")).toBeLessThanOrEqual(Date.now() + threeDaysMs);
+    // 交期和随后的报价信封使用同一单调时钟，连续取样时它可能领先墙钟。
+    expect(Date.parse(deliveryBefore ?? "")).toBeLessThanOrEqual(Date.parse(offer?.created_at ?? "") + threeDaysMs);
   });
 
   it("商品过期：readyz 未就绪且 RFQ 明确 decline（无任何价格）", async () => {
