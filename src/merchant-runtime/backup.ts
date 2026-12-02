@@ -63,6 +63,11 @@ export interface BackupResult {
 function walk(dir: string, base: string, out: string[], skipped: string[]): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
+    // Host release slots, locks and WorkBuddy OAuth credentials have a separate lifecycle.
+    if (dir === base && entry.name.toLowerCase() === "managed-upgrade") {
+      skipped.push(entry.name);
+      continue;
+    }
     if (entry.isDirectory()) walk(full, base, out, skipped);
     else if (entry.isFile()) out.push(path.relative(base, full));
     else if (entry.isSymbolicLink()) {
@@ -246,6 +251,9 @@ export function restoreBackup(options: { snapshotDir: string; targetDir: string 
   const targetRoot = path.resolve(options.targetDir);
   const safeRel = (rel: string): string => {
     const normalized = path.normalize(rel);
+    if (normalized.split(path.sep)[0]?.toLowerCase() === "managed-upgrade") {
+      throw new Error("商家业务备份不能恢复宿主的 managed-upgrade 配置或运行程序");
+    }
     if (path.isAbsolute(normalized) || normalized.split(path.sep).includes("..")) {
       throw new Error(`备份清单路径越界（拒绝恢复）：${rel}`);
     }

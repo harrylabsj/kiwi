@@ -1,0 +1,439 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ManagedUpgradeStatus } from "../src/cloud/managed-upgrade/ipc.js";
+
+let workspace: string;
+const parents = new Set<ChildProcess>();
+
+async function stop(parent: ChildProcess, signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
+  if (parent.exitCode !== null || parent.signalCode !== null) return;
+  const exited = once(parent, "exit");
+  parent.kill(signal);
+  await exited;
+}
+
+beforeAll(async () => {
+  workspace = await mkdtemp(path.join(os.tmpdir(), "kiwi-managed-supervisor-test-"));
+  await build({
+    entryPoints: {
+      supervisor: "src/cloud/managed-upgrade/supervisor.ts",
+      ipc: "src/cloud/managed-upgrade/ipc.ts",
+    },
+    outdir: workspace,
+    outExtension: { ".js": ".mjs" },
+    bundle: true,
+    format: "esm",
+    platform: "node",
+  });
+  await writeFile(path.join(workspace, "parent.mjs"), `
+    import path from "node:path";
+    import { unlink, writeFile } from "node:fs/promises";
+    import { runManagedSupervisor } from "./supervisor.mjs";
+    const root = process.env.TEST_ROOT;
+    const bundle = (version) => ({ version, directory: root, entrypoint: path.join(root, version + ".mjs") });
+    const code = await runManagedSupervisor({
+      config: {
+        ownedRuntime: "off", dataDir: root, configFile: path.join(root, "persistent.config.json"),
+        profilePath: path.join(root, "persistent.profile"), productsFile: path.join(root, "persistent.products"),
+        port: Number(process.env.TEST_PORT), bindHost: "127.0.0.1", publicOrigin: "https://example.test",
+      },
+      base: bundle("1.0.0"),
+      artifactProvider: {
+        async resolveLatest() {
+          const target = process.env.TEST_CANDIDATE;
+          return target === "" ? undefined : { version: target, handle: target, integrity: "test", sourceCommit: "test" };
+        },
+        async restore(artifact) {
+          if (artifact.handle !== artifact.version) throw new Error("bad artifact");
+          if (process.env.TEST_REJECT_CANDIDATE === "1") throw new Error("MANAGED_UPGRADE_PROTOCOL_UNSUPPORTED");
+          return bundle(artifact.version);
+        },
+        async discard(artifact) {
+          if (!process.env.TEST_DISCARD) return;
+          await writeFile(path.join(root, artifact.handle + ".discarded"), artifact.handle);
+          if (artifact.handle === "4.0.0") throw new Error("simulated discard failure");
+          await unlink(bundle(artifact.version).entrypoint);
+        },
+      },
+      timing: { startupMs: Number(process.env.TEST_STARTUP_MS ?? 1200), shutdownMs: 350, switchDelayMs: 150 },
+    }).catch(error => { console.error(error.code ?? error.message); return 1; });
+    process.exitCode = code;
+  `);
+});
+
+afterAll(async () => {
+  await Promise.all([...parents].map((parent) => stop(parent)));
+  if (workspace !== undefined) await rm(workspace, { recursive: true, force: true });
+});
+
+async function createScenario() {
+  const root = await mkdtemp(path.join(workspace, "instance-"));
+  const reservation = createServer();
+  await new Promise<void>((resolve, reject) => {
+    reservation.once("error", reject);
+    reservation.listen(0, "127.0.0.1", resolve);
+  });
+  const address = reservation.address();
+  if (address === null || typeof address === "string") throw new Error("TCP reservation failed");
+  const port = address.port;
+  await new Promise<void>((resolve) => reservation.close(() => resolve()));
+
+  async function addBundle(version: string, opts: { ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; identity?: string } = {}) {
+    await writeFile(path.join(root, version + ".mjs"), `
+      import { createServer } from "node:http";
+      import { attachManagedRuntime, guardManagedRuntimeChild, isManagedRuntimeTrafficEnabled, managedUpgradeClient, whenManagedRuntimeActive } from "../ipc.mjs";
+      import { writeFileSync } from "node:fs";
+      import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+      await guardManagedRuntimeChild(process.env.KIWI_CLOUD_DATA_DIR);
+      const client = managedUpgradeClient();
+      const version = ${JSON.stringify(version)};
+      if (${Boolean(opts.dropActivationAck)}) {
+        const original = process.send.bind(process);
+        process.send = (message, ...args) => message?.kind === 'activated' ? false : original(message, ...args);
+      }
+      whenManagedRuntimeActive(() => writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, version + ".activated"), version));
+      const server = createServer(async (req, res) => {
+        if (!isManagedRuntimeTrafficEnabled()) {
+          res.statusCode = 503;
+          res.end(JSON.stringify({ code: "UPGRADE_RETRY" }));
+          return;
+        }
+        try {
+          const url = new URL(req.url, "http://test");
+          const arg = url.searchParams.get("arg") ?? undefined;
+          const method = url.pathname.slice(1);
+          if (method === "crash") {
+            res.end(JSON.stringify({ stopping: true }));
+            setTimeout(() => process.exit(11), 10);
+            return;
+          }
+          const value = method === "identity"
+            ? { version, pid: process.pid, config: process.env.KIWI_CLOUD_CONFIG, profile: process.env.KIWI_CLOUD_PROFILE,
+                data: process.env.KIWI_CLOUD_DATA_DIR, products: process.env.KIWI_CLOUD_PRODUCTS_FILE }
+            : await client[method](arg);
+          res.end(JSON.stringify(value));
+        } catch (error) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ code: error.code }));
+        }
+      });
+      await new Promise((resolve) => server.listen(Number(process.env.KIWI_CLOUD_PORT), "127.0.0.1", resolve));
+      writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, version + ".listening"), version);
+      const shutdown = () => {
+        if (!${Boolean(opts.hangs)}) server.close(() => process.exit(0));
+      };
+      process.on("SIGTERM", shutdown);
+      attachManagedRuntime({
+        version: ${JSON.stringify(opts.reportsVersion ?? version)},
+        identity: ${JSON.stringify(opts.identity ?? "a".repeat(64))},
+        readiness: async () => ${opts.ready ?? true},
+        shutdown,
+      });
+    `);
+  }
+
+  function launch(candidate: string, startupMs?: number, rejectCandidate = false, discard = false): ChildProcess {
+    const child = spawn(process.execPath, [path.join(workspace, "parent.mjs")], {
+      env: {
+        ...process.env, TEST_ROOT: root, TEST_PORT: String(port), TEST_CANDIDATE: candidate, TEST_REJECT_CANDIDATE: rejectCandidate ? "1" : "0",
+        ...(startupMs === undefined ? {} : { TEST_STARTUP_MS: String(startupMs) }),
+        ...(discard ? { TEST_DISCARD: "1" } : {}),
+      },
+      stdio: "ignore",
+    });
+    parents.add(child);
+    child.once("exit", () => parents.delete(child));
+    return child;
+  }
+
+  async function request(method: string, argument?: string) {
+    const url = new URL(method, `http://127.0.0.1:${port}`);
+    if (argument !== undefined) url.searchParams.set("arg", argument);
+    const response = await fetch(url, { signal: AbortSignal.timeout(750) });
+    return response.json();
+  }
+
+  async function waitFor<T>(check: () => Promise<T>, matches: (value: T) => boolean): Promise<T> {
+    for (let attempt = 0; attempt < 125; attempt++) {
+      try {
+        const result = await check();
+        if (matches(result)) return result;
+      } catch { /* The port is expected to be closed during a handoff. */ }
+      await delay(40);
+    }
+    throw new Error("Managed runtime did not reach expected state");
+  }
+
+  const status = (id?: string) => request("status", id) as Promise<ManagedUpgradeStatus>;
+  async function prepare(key = "operation-key", currentVersion = "1.0.0"): Promise<string> {
+    await waitFor(() => status(), (value) => value.runtimeVersion === currentVersion);
+    const { operation } = await request("prepare", key) as ManagedUpgradeStatus;
+    expect(operation?.state).toBe("preparing");
+    const id = operation!.id;
+    await waitFor(() => status(id), (value) => value.operation?.state === "prepared");
+    return id;
+  }
+
+  return { root, port, addBundle, launch, request, waitFor, status, prepare };
+}
+
+describe("cloud managed upgrade supervisor", () => {
+  it("pins a prepared artifact, fences a second parent, and preserves the runtime and receipt on restart", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0", { hangs: true });
+    await instance.addBundle("2.0.0");
+    const parent = instance.launch("2.0.0");
+    const id = await instance.prepare();
+    const duplicate = instance.launch("2.0.0");
+    const [exitCode] = await once(duplicate, "exit");
+    expect(exitCode).toBe(1);
+    expect(await instance.request("prepare", "different-key")).toEqual({ code: "UPGRADE_BUSY" });
+    const requested = await instance.request("apply", id) as ManagedUpgradeStatus;
+    expect(requested.operation).toMatchObject({ id, state: "applying", fromVersion: "1.0.0", toVersion: "2.0.0" });
+    const replay = await instance.request("prepare", "operation-key") as ManagedUpgradeStatus;
+    expect(replay.operation?.id).toBe(id);
+    const completed = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "succeeded");
+    expect(completed.runtimeVersion).toBe("2.0.0");
+    expect(await instance.request("identity")).toEqual({
+      version: "2.0.0", pid: expect.any(Number), config: path.join(instance.root, "persistent.config.json"),
+      profile: path.join(instance.root, "persistent.profile"), data: instance.root,
+      products: path.join(instance.root, "persistent.products"),
+    });
+    await stop(parent);
+    instance.launch("3.0.0");
+    const afterRestart = await instance.waitFor(() => instance.status(id), (value) => value.runtimeVersion === "2.0.0");
+    expect(afterRestart).toEqual(completed);
+    expect(await instance.request("apply", id)).toEqual(completed);
+  }, 12_000);
+
+  it.each([
+    [{ ready: false }, "UPGRADE_CANDIDATE_NOT_READY"],
+    [{ reportsVersion: "1.0.0" }, "UPGRADE_RUNTIME_VERSION_UNCONFIRMED"],
+    [{ identity: "b".repeat(64) }, "UPGRADE_RUNTIME_IDENTITY_MISMATCH"],
+  ] as const)("automatically rolls back a candidate that fails child-owned readiness, version, or identity checks", async (opts, code) => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0", opts);
+    const parent = instance.launch("2.0.0");
+    const id = await instance.prepare();
+    await instance.request("apply", id);
+    const state = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "rolled_back");
+    expect(state).toMatchObject({ runtimeVersion: "1.0.0", operation: { id, code } });
+    await stop(parent);
+  }, 12_000);
+
+  it("leaves the original process running when the prepared artifact fails revalidation", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    const parent = instance.launch("2.0.0", undefined, true);
+    const id = await instance.prepare();
+    expect(await instance.request("apply", "/untrusted/runtime.js")).toEqual({ code: "INVALID_UPGRADE_REQUEST" });
+    const identity = await instance.request("identity");
+    await instance.request("apply", id);
+    const state = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "failed");
+    expect(state).toMatchObject({
+      runtimeVersion: "1.0.0", operation: { id, code: "MANAGED_UPGRADE_PROTOCOL_UNSUPPORTED" },
+    });
+    expect(await instance.request("identity")).toEqual(identity);
+    await stop(parent);
+  }, 12_000);
+
+  it("rejects an unrelated process listening on the configured port", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    const unrelated = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        unrelated.once("error", reject);
+        unrelated.listen(instance.port, "127.0.0.1", resolve);
+      });
+      const parent = instance.launch("");
+      const [exitCode] = await once(parent, "exit");
+      expect(exitCode).toBe(1);
+      expect(unrelated.listening).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => unrelated.close(() => resolve()));
+    }
+  }, 12_000);
+
+  it("never rebinds the persistent merchant fingerprint from a changed base on restart", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    const parent = instance.launch("");
+    const accepted = await instance.waitFor(() => instance.status(), (value) => value.runtimeVersion === "1.0.0");
+    expect(accepted).toEqual({ runtimeVersion: "1.0.0" });
+    await stop(parent);
+    await instance.addBundle("1.0.0", { identity: "b".repeat(64) });
+    const changedBase = instance.launch("");
+    expect((await once(changedBase, "exit"))[0]).toBe(1);
+    const db = new DatabaseSync(path.join(instance.root, "managed-upgrade", "state.sqlite"));
+    try {
+      expect(db.prepare("SELECT fingerprint FROM merchant_identity WHERE id = 1").get()?.fingerprint).toBe("a".repeat(64));
+    } finally {
+      db.close();
+    }
+  }, 12_000);
+
+  it("falls back permanently to the base when the selected bundle is missing on restart", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0");
+    let parent = instance.launch("2.0.0");
+    const id = await instance.prepare();
+    await instance.request("apply", id);
+    await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "succeeded");
+    expect(await readFile(path.join(instance.root, "2.0.0.activated"), "utf8")).toBe("2.0.0");
+    await stop(parent);
+    await unlink(path.join(instance.root, "2.0.0.mjs"));
+    parent = instance.launch("3.0.0");
+    const restored = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "rolled_back");
+    expect(restored).toMatchObject({
+      runtimeVersion: "1.0.0", operation: { id, code: "UPGRADE_SELECTED_RUNTIME_UNAVAILABLE" },
+    });
+    await stop(parent);
+    await instance.addBundle("2.0.0");
+    instance.launch("3.0.0");
+    expect(await instance.waitFor(() => instance.status(id), (value) => value.runtimeVersion === "1.0.0")).toEqual(restored);
+  }, 12_000);
+
+  it("keeps the parent running and recovers the last known good release after the selected runtime exits", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0");
+    await instance.addBundle("3.0.0");
+    let parent = instance.launch("2.0.0");
+    const first = await instance.prepare();
+    await instance.request("apply", first);
+    await instance.waitFor(() => instance.status(first), (value) => value.operation?.state === "succeeded");
+    await stop(parent);
+    parent = instance.launch("3.0.0");
+    const second = await instance.prepare("second-key", "2.0.0");
+    await instance.request("apply", second);
+    await instance.waitFor(() => instance.status(second), (value) => value.operation?.state === "succeeded");
+    expect(await instance.request("crash")).toEqual({ stopping: true });
+    const restored = await instance.waitFor(() => instance.status(second), (value) => value.operation?.state === "rolled_back");
+    expect(restored).toMatchObject({
+      runtimeVersion: "2.0.0", operation: { id: second, code: "UPGRADE_SELECTED_RUNTIME_UNAVAILABLE" },
+    });
+    expect((await instance.status(first)).operation?.state).toBe("succeeded");
+    expect(parent.exitCode).toBeNull();
+    await stop(parent);
+  }, 12_000);
+
+  it("after three upgrades removes only the retired release and preserves the known-good rollback", async () => {
+    const instance = await createScenario();
+    for (const version of ["1.0.0", "2.0.0", "3.0.0", "4.0.0"]) await instance.addBundle(version);
+    let parent;
+    let previousVersion = "1.0.0";
+    let id = "";
+    for (const target of ["2.0.0", "3.0.0", "4.0.0"]) {
+      if (parent !== undefined) await stop(parent);
+      parent = instance.launch(target, undefined, false, true);
+      id = await instance.prepare("promote-" + target, previousVersion);
+      await instance.request("apply", id);
+      await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "succeeded");
+      previousVersion = target;
+    }
+    await instance.waitFor(() => readFile(path.join(instance.root, "2.0.0.discarded"), "utf8"), (value) => value === "2.0.0");
+    await instance.waitFor(
+      () => readFile(path.join(instance.root, "2.0.0.mjs"), "utf8").then(() => false, () => true),
+      Boolean,
+    );
+    for (const version of ["1.0.0", "3.0.0", "4.0.0"]) {
+      await expect(readFile(path.join(instance.root, version + ".mjs"), "utf8")).resolves.toEqual(expect.any(String));
+    }
+    expect(await instance.request("crash")).toEqual({ stopping: true });
+    const restored = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "rolled_back");
+    expect(restored.runtimeVersion).toBe("3.0.0");
+    await instance.waitFor(() => readFile(path.join(instance.root, "4.0.0.discarded"), "utf8"), (value) => value === "4.0.0");
+    expect(await instance.status(id)).toEqual(restored);
+    expect(parent?.exitCode).toBeNull();
+  }, 12_000);
+
+  it("never reports success when the candidate has not acknowledged activation", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0", { dropActivationAck: true });
+    const parent = instance.launch("2.0.0");
+    const id = await instance.prepare();
+    await instance.request("apply", id);
+    const restored = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "rolled_back");
+    expect(restored).toMatchObject({
+      runtimeVersion: "1.0.0", operation: { id, code: "UPGRADE_RUNTIME_ACTIVATION_FAILED" },
+    });
+    await stop(parent);
+  }, 12_000);
+
+  it("completes an applied selection on restart only after receiving a fresh activation acknowledgment", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0", { dropActivationAck: true });
+    const parent = instance.launch("2.0.0", 8_000);
+    const id = await instance.prepare();
+    await instance.request("apply", id);
+    const unconfirmed = await instance.waitFor(
+      () => instance.status(id),
+      (value) => value.runtimeVersion === "2.0.0",
+    );
+    expect(unconfirmed.operation?.state).toBe("applying");
+    await stop(parent, "SIGKILL");
+    await instance.addBundle("2.0.0");
+    instance.launch("3.0.0");
+    const recovered = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "succeeded");
+    expect(recovered).toMatchObject({ runtimeVersion: "2.0.0", operation: { id } });
+  }, 12_000);
+
+  it("keeps the same business process when preparation cannot write the operation ledger", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    const parent = instance.launch("2.0.0");
+    const before = await instance.waitFor(
+      () => instance.request("identity") as Promise<{ version: string; pid: number }>,
+      (value) => value.version === "1.0.0",
+    );
+    const database = new DatabaseSync(path.join(instance.root, "managed-upgrade", "state.sqlite"));
+    try {
+      database.exec(`
+        CREATE TRIGGER block_operation_update BEFORE UPDATE ON operations
+        BEGIN SELECT RAISE(FAIL, 'simulated storage failure'); END;
+      `);
+    } finally {
+      database.close();
+    }
+    const accepted = await instance.request("prepare", "storage-failure") as ManagedUpgradeStatus;
+    expect(accepted.operation?.state).toBe("preparing");
+    const unavailable = await instance.waitFor(
+      () => instance.request("prepare", "new-operation") as Promise<{ code: string }>,
+      (value) => value.code === "UPGRADE_UNAVAILABLE",
+    );
+    expect(unavailable.code).toBe("UPGRADE_UNAVAILABLE");
+    expect(await instance.request("identity")).toEqual(before);
+    await stop(parent);
+  }, 12_000);
+
+  it("recovers the previous selection when the parent dies after persisting apply", async () => {
+    const instance = await createScenario();
+    await instance.addBundle("1.0.0");
+    await instance.addBundle("2.0.0", { ready: false });
+    const parent = instance.launch("2.0.0", 8_000);
+    const id = await instance.prepare();
+    await instance.request("apply", id);
+    await instance.waitFor(() => readFile(path.join(instance.root, "2.0.0.listening"), "utf8"), (value) => value === "2.0.0");
+    expect(await instance.request("identity")).toEqual({ code: "UPGRADE_RETRY" });
+    await stop(parent, "SIGKILL");
+    instance.launch("3.0.0");
+    const recovered = await instance.waitFor(() => instance.status(id), (value) => value.operation?.state === "rolled_back");
+    expect(recovered).toMatchObject({
+      runtimeVersion: "1.0.0", operation: { id, code: "UPGRADE_APPLICATION_INTERRUPTED" },
+    });
+  }, 12_000);
+});

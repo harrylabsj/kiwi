@@ -1,5 +1,7 @@
 # Kiwi 商家工作台 · 商品导入与升级指引
 
+已开通后台升级的商家可以从 B 电脑登录 Kiwi 商家后台，点「打开本店工作台 → 服务状态 → 运行时升级」，验证首次绑定的同一 WorkBuddy 账号，再检查并确认官方版本。B 无需 A 的发布目录。老实例需由原部署者先在原应用安装一次受管启动器并完成账号绑定。[开通条件、操作与恢复](../../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/references/managed-runtime-upgrades.md)
+
 适用版本：`0.12.19` 及以后（工作台地址以你收到的 `https://<你的实例>.app.workbuddy.host/merchant/` 为准）
 
 ---

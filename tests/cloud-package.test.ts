@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const roots: string[] = [];
 const prepareSource = path.resolve("packages/merchant-cloud/prepare.mjs");
 
-function fixture(): { root: string; out: string } {
+function fixture(managed = false): { root: string; out: string } {
   const root = mkdtempSync(path.join(os.tmpdir(), "kiwi-cloud-package-"));
   roots.push(root);
   const pkg = path.join(root, "package");
@@ -22,7 +22,8 @@ function fixture(): { root: string; out: string } {
   for (const dir of files) mkdirSync(dir, { recursive: true });
   mkdirSync(path.join(nodeModules, ".bin"), { recursive: true });
   cpSync(prepareSource, prepare);
-  writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "fixture", version: "0.11.0", type: "module" }));
+  writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "fixture", version: "0.11.0", type: "module",
+    ...(managed ? { kiwiManagedUpgradeProtocol: "kiwi-managed-upgrade/1", kiwiManagedUpgradeStorageEpoch: 1 } : {}) }));
   writeFileSync(path.join(app, "main.js"), "fixture\n");
   mkdirSync(path.join(nodeModules, "yaml"), { recursive: true });
   writeFileSync(path.join(nodeModules, "yaml", "package.json"), JSON.stringify({ name: "yaml", version: "1.0.0", bin: { yaml: "bin.mjs" } }));
@@ -36,6 +37,14 @@ function fixture(): { root: string; out: string } {
       updated_at: new Date().toISOString(), valid_until: new Date(Date.now() + 60_000).toISOString(), status: "active", test: true }],
   }));
   const tracked = [path.join(pkg, "package.json"), prepare, path.join(app, "main.js"), path.join(cloudSample, "merchant.yaml"), path.join(cloudSample, "products.json"), path.join(nodeModules, "yaml", "package.json"), path.join(nodeModules, "yaml", "bin.mjs")];
+  if (managed) {
+    const directory = path.join(app, "managed-upgrade");
+    mkdirSync(path.join(directory, "verifier"), { recursive: true });
+    for (const file of [path.join(directory, "supervisor.js"), path.join(directory, "verifier", "published-provenance.mjs")]) {
+      writeFileSync(file, "export {};\n");
+      tracked.push(file);
+    }
+  }
   const manifestFiles = tracked.map((file) => ({
     path: path.relative(pkg, file).split(path.sep).join("/"),
     size: readFileSync(file).length,
@@ -213,6 +222,18 @@ afterEach(() => {
 });
 
 describe("merchant cloud package prepare", () => {
+  it("only provisions managed upgrades when the original package carries the signed capability and resources", () => {
+    const legacy = fixture();
+    const held = run(legacy.root, legacy.out, "--managed-upgrades");
+    expect(held.status).not.toBe(0);
+    expect(held.stderr).toContain("未包含受管升级协议");
+    expect(existsSync(legacy.out)).toBe(false);
+    const marked = fixture(true);
+    const enabled = run(marked.root, marked.out, "--managed-upgrades");
+    expect(enabled.stderr).toBe("");
+    expect(enabled.status).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(marked.out, "cloud.config.json"), "utf8")).managed_upgrades).toBe(true);
+  });
   it("accepts only manifest-bound npm bin symlinks and rejects unknown or escaping entries", () => {
     const first = fixture();
     writeFileSync(path.join(first.root, "node_modules", ".bin", "unknown"), "#!/bin/sh\n");

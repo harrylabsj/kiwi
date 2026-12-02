@@ -52,6 +52,8 @@ export type CloudA2aAuth =
   | { mode: "bearer"; tokenEnv: string };
 
 export interface CloudRuntimeConfig {
+  /** Enable the stable launcher on the original host, with OAuth credentials provisioned separately. */
+  managedUpgrades?: true;
   /** 平台指定端口（云平台注入 PORT）。 */
   port: number;
   /** 监听地址：平台把公网流量转进来，缺省 0.0.0.0。 */
@@ -294,6 +296,7 @@ export interface LoadCloudConfigOptions {
 
 /** 配置文件内容（全部非敏感；凭据一律拒绝）。 */
 export interface CloudConfigFile {
+  managed_upgrades?: boolean;
   public_origin?: string;
   data_dir?: string;
   profile?: string;
@@ -462,6 +465,15 @@ export function loadCloudConfig(
   });
 
   const ownedRaw = file.owned_runtime ?? "off";
+  const managedEnv = readEnv(env, "KIWI_CLOUD_MANAGED_UPGRADES");
+  if ((file.managed_upgrades !== undefined && typeof file.managed_upgrades !== "boolean") ||
+      (managedEnv !== undefined && managedEnv !== "1" && managedEnv !== "0")) {
+    throw new CloudConfigError("MANAGED_UPGRADES_INVALID", "managed_upgrades 须为布尔值，环境变量只接受 1 或 0。");
+  }
+  const managedUpgrades = managedEnv !== undefined ? managedEnv === "1" : file.managed_upgrades === true;
+  if (managedUpgrades && ownedRaw !== "off") {
+    throw new CloudConfigError("MANAGED_UPGRADES_OWNED_CONFLICT", "限额运行模式由其原宿主管理升级。");
+  }
   if (ownedRaw !== "off" && ownedRaw !== "require") {
     throw new CloudConfigError("OWNED_RUNTIME_INVALID", `OWNED_RUNTIME_INVALID: owned_runtime 只能是 off|require（${String(ownedRaw)}）`);
   }
@@ -482,6 +494,7 @@ export function loadCloudConfig(
   return {
     port,
     bindHost,
+    ...(managedUpgrades ? { managedUpgrades: true as const } : {}),
     ownedRuntime: ownedRaw,
     ...(ownedPolicy !== undefined ? { ownedPolicy } : {}),
     publicOrigin,

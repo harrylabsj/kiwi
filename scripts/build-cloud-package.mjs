@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Package only the approved current-source full shipping stage; historical artifacts are refused. */
+import { copyManagedUpgradeVerifier } from "./copy-managed-upgrade-verifier.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -43,6 +44,7 @@ for (const name of [
     recursive: true,
     verbatimSymlinks: true,
   });
+copyManagedUpgradeVerifier(root, out);
 cpSync(path.join(artifact, "package.json"), path.join(out, "runtime-package.json"));
 cpSync(path.join(root, "packages/merchant-cloud/prepare.mjs"), path.join(out, "prepare.mjs"));
 const pkg = json(path.join(root, "packages/merchant-cloud/package.json")),
@@ -55,6 +57,7 @@ for (const key of [
   "allowScripts",
 ])
   pkg[key] = runtime[key];
+// Keep the release's declared managed-upgrade protocol and storage epoch in the signed package.
 writeFileSync(path.join(out, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
 // 阶段锁是完整生产依赖树；根条目改成云端包身份，其余条目保持逐项锁定。
 // npm ci 会校验 package.json 与 lock 的依赖集合一致，并逐包校验 integrity。

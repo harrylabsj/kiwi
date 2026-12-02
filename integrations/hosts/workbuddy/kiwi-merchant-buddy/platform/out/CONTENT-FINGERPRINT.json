@@ -3,9 +3,9 @@
   "config_version": "1.8.3",
   "source": "buddy-app.config.json",
   "files": {
-    "industry-config.json": "sha256:2d7ce3a0480e7de0b2c4c3773e512e15580df6f7698be8bfe593cb82bafcfe30",
+    "industry-config.json": "sha256:9f8c30aca10222634a3cf43739d8c4850d4ea72794d91ea3a5f545151d090f48",
     "market.json": "sha256:d99da2ca04c92c8b0a00552b01680c499e5cf8cffbd1cd95d7f7527df7bd7516",
-    "platform-pack.zip": "sha256:29939b816924aa46cd804059d99d5c7237c26b694f58f1a440fa7e3498bd2c2a",
+    "platform-pack.zip": "sha256:e40ad941da7ac002e8d69ee4e60061438ca859ce374240c37fd6841b98ea6992",
     "market-draft/market-draft.json": "sha256:b20d3e2fb5cca0efb742d0a240285257d145084f814ced4c897073fde1f52fac"
   }
 }

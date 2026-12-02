@@ -5,6 +5,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",
+  "kiwiManagedUpgradeProtocol": "kiwi-managed-upgrade/1",
+  "kiwiManagedUpgradeStorageEpoch": 1,
   "files": [
     "app",
     "contracts",

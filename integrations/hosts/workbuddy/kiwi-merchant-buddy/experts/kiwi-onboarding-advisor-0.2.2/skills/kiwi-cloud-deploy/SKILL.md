@@ -121,6 +121,8 @@ node <技能目录>/scripts/cloud-session-cli.mjs verify --session <sessionDirec
 
 ### 3. prepare：生成部署目录
 
+首次安装希望员工日后能从没有源目录的电脑操作时，选择**商家后台升级**。先核验所用正式发行包的 package.json 声明 `kiwiManagedUpgradeProtocol: "kiwi-managed-upgrade/1"` 和 `kiwiManagedUpgradeStorageEpoch: 1`。使用 `references/publish-managed-params.json` 的 Node 工具链，并在下面的首次 prepare 命令增加 `--managed-upgrades`。部署者须能安全配置真实 WorkBuddy OAuth 客户端并在宿主持久卷保存私有配置。按 [后台升级的首次开通](references/managed-runtime-upgrades.md) 完成一次性账号绑定。普通部署沿用下列命令。
+
 ```sh
 node <sessionDirectory>/node_modules/@harrylabsj/kiwi-merchant-cloud/prepare.mjs --origin <第 2 步公网地址> --out <部署目录绝对路径> --admin-bootstrap
 ```
@@ -176,6 +178,13 @@ curl -sS <origin>/.well-known/agent-card.json
   工作台看状态卡片，再按上面含义处理。
 
 ## 升级已有商家（同账号、可换电脑）
+
+**B 电脑没有 A 发布目录时，先打开本店工作台。** 从已登录的 Kiwi 商家后台点「打开本店工作台」，或由当前 WorkBuddy 账号及组织的官方应用管理进入原商家的域名。请店主在「服务状态 → 运行时升级」验证 A 安装时绑定的同一 WorkBuddy 账号，检查官方版本，再确认升级。绑定码、OAuth 回调、Cookie 或密钥只在店主自己的安全界面处理。工作台从原实例的持久状态取得制品和回执，B 无需复制源目录或绑定文件。提交结果不明时在原工作台查询。核对原域名、目标 Runtime、就绪项与既有业务。此路径更新 Kiwi 程序，WorkBuddy 原生发布修订独立记录。
+
+已发布的老实例若还没有后台升级入口，由原部署者在原应用渠道一次性安装支持该协议的版本和私有配置，并用 A 的 WorkBuddy 身份完成绑定。首次接管保留原配置、商家身份和数据目录。此前只有本机记录的旧应用，无法仅凭账号名、appId 或空目录接管。平台未提供所需的持久卷、私有 OAuth 配置、工具链或原生更新能力时，报告缺少的具体条件。
+
+### 原发布渠道维护或首次接管
+
 
 1. 从当前登录的 WorkBuddy 账号及组织的官方应用管理记录确认对目标应用有更新权限，取得选中应用的 appId 和不含查询串的 HTTPS origin。允许同账号在另一台电脑发起。多个同名商家并列显示已获准维护的店名和域名。只有人工选择入口时，由商家在平台自己的界面选择并继续。账号归属、更新权限和平台提交结果都须来自平台。Kiwi Catalog 可帮助已绑定商家找到工作台，升级无需重新注册、配对或发布名片。
 2. 从原应用卡打开平台实际绑定的**源工作区**。关联任务可能指向另一个源工作区。只读运行 `node <技能目录>/scripts/discover-target.mjs <本次源工作区> <已核验appId> <已核验origin>`。在源工作区内可省略第一个参数。可使用平台已恢复绑定的工作区，或从员工电脑进入商家已绑定的固定发布工作区。仅在该工作区能选中原应用、能完成原生确认时使用。目录缺失、为空、指向工作区外或域名不符时，返回「待恢复绑定」，引导「设置 → 数据管理 → 应用」及官方工作区恢复入口。不要让员工手输旧电脑路径、复制或改写绑定标记、扫描其他任务，也不要在空目录试发布。

@@ -29,6 +29,138 @@
 
 import type { PublicProductField } from "../../commerce/data-source.js";
 
+/** Mounted only for the direct owner of a configured managed instance. */
+const managedUpgradePanel = '<section class="card" id="runtime-upgrade"><h2>运行时升级</h2>' +
+  '<p id="runtime-upgrade-status" role="status">正在读取升级状态…</p><div id="runtime-upgrade-actions" class="row"></div></section>';
+
+const managedUpgradeClientScript = String.raw`
+function mountRuntimeUpgrade(sequence) {
+  var panel = $("runtime-upgrade");
+  if (!panel) return;
+  var report = $("runtime-upgrade-status"), actions = $("runtime-upgrade-actions");
+  var base = "/runtime-upgrade", busy = false, timer, lastKey = "", reconnectUntil = 0;
+  var operationId = "";
+  try { operationId = sessionStorage.getItem("kiwi-runtime-upgrade-operation") || ""; } catch (_) {}
+  if (!/^[a-f0-9-]{36}$/.test(operationId)) operationId = "";
+  function track(id) {
+    operationId = id || "";
+    try {
+      if (operationId) sessionStorage.setItem("kiwi-runtime-upgrade-operation", operationId);
+      else sessionStorage.removeItem("kiwi-runtime-upgrade-operation");
+    } catch (_) {}
+  }
+  var labels = {
+    preparing: "正在下载并验证官方版本", prepared: "候选版本已验证，等待店主确认",
+    applying: "正在切换版本", succeeded: "已升级，就绪检查通过",
+    rolled_back: "候选启动失败，已恢复上一版本", failed: "升级未完成", already_current: "当前已是最新版本"
+  };
+  function attached() { return sequence === viewSequence && $("runtime-upgrade") === panel; }
+  function later(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(function () { if (attached()) void load(); }, ms);
+  }
+  // Each running version owns its own CSRF key. A durable owner session can outlive a switch.
+  async function postUpgrade(route, payload) {
+    await refreshCsrf();
+    return call("POST", base + route, payload);
+  }
+  function button(text, onClick, primary) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = primary ? "act primary" : "act"; b.textContent = text;
+    b.onclick = function () {
+      if (busy || !attached()) return;
+      busy = true; clearTimeout(timer);
+      Array.prototype.forEach.call(actions.querySelectorAll("button"), function (item) { item.disabled = true; });
+      Promise.resolve().then(onClick).catch(function (error) {
+        if (!attached()) return;
+        report.textContent = errorText(error);
+        actions.replaceChildren();
+        button("查询当前状态", load, false);
+        if (Date.now() < reconnectUntil) later(2500);
+      }).finally(function () { busy = false; });
+    };
+    actions.appendChild(b);
+  }
+  function errorText(error) {
+    var messages = {
+      workbuddy_verification_required: "请重新验证绑定的 WorkBuddy 账号。",
+      bootstrap_required: "首次绑定码无效，请向部署者核对。",
+      account_mismatch: "当前 WorkBuddy 账号与本店绑定的账号不符。",
+      binding_mismatch: "当前商家身份与已登记的升级授权不符。",
+      UPGRADE_BUSY: "本店已有升级在进行，请查询原操作。",
+      OPERATION_NOT_PREPARED: "升级状态已变化，请重新查询。"
+    };
+    return messages[error.code] || "暂时无法确认结果，请查询原操作后再继续。";
+  }
+  async function load() {
+    clearTimeout(timer);
+    try {
+      var s = await call("GET", base + "/status" + (operationId ? "?operation_id=" + encodeURIComponent(operationId) : ""));
+      if (!attached()) return;
+      var op = s.operation, pending = op && (op.state === "preparing" || op.state === "applying");
+      if (op && (pending || op.state === "prepared")) track(op.id);
+      else track("");
+      var message = op ? (labels[op.state] || "升级状态待核对") : "当前运行版本 " + s.runtimeVersion;
+      if (op) {
+        message += "（" + op.fromVersion + (op.toVersion ? " → " + op.toVersion : "") + "）";
+        if (op.state === "failed" || op.state === "rolled_back") message += op.code ? " · " + op.code : "";
+      }
+      report.textContent = message;
+      actions.replaceChildren();
+      if (pending) { reconnectUntil = Date.now() + 90000; later(2500); return; }
+      reconnectUntil = 0;
+      if (!s.verified) {
+        var pin;
+        if (s.needs_bootstrap) {
+          var label = document.createElement("label");
+          label.textContent = "首次绑定码 ";
+          pin = document.createElement("input");
+          pin.type = "password"; pin.autocomplete = "off"; pin.maxLength = 43;
+          label.appendChild(pin); actions.appendChild(label);
+        }
+        button(s.needs_bootstrap ? "绑定 WorkBuddy 账号" : "验证 WorkBuddy 账号", async function () {
+          var data = pin ? {bootstrapToken:pin.value} : {};
+          if (pin) pin.value = "";
+          const result = await postUpgrade("/workbuddy/authorize", data);
+          var url = new URL(result.authorization_url);
+          if (url.origin !== "https://www.workbuddy.cn" || url.username || url.password ||
+              url.pathname !== "/openapi/v2/authorize") throw new Error("invalid_authorization_url");
+          window.location.assign(url.href);
+        }, true);
+      } else if (op && op.state === "prepared") {
+        report.textContent += "。确认后本店将短暂重启。";
+        button("升级到 " + op.toVersion, async function () {
+          reconnectUntil = Date.now() + 90000;
+          await postUpgrade("/apply", {operation_id: op.id});
+          if (attached()) { report.textContent = "已提交，正在等待本店恢复接待…"; actions.replaceChildren(); later(1800); }
+        }, true);
+      } else {
+        button("检查可用版本", async function () {
+          lastKey = lastKey || key("runtime-upgrade");
+          var checked = await postUpgrade("/prepare", {idempotency_key:lastKey});
+          if (checked.operation) track(checked.operation.id);
+          lastKey = "";
+          if (attached()) await load();
+        }, true);
+      }
+    } catch (error) {
+      if (!attached()) return;
+      if (error.code === "OPERATION_NOT_FOUND") {
+        report.textContent = "未找到原升级记录。";
+        actions.replaceChildren();
+        button("查看最近的升级", function () { track(""); return load(); }, false);
+        return;
+      }
+      report.textContent = "正在等待原工作台响应。";
+      actions.replaceChildren();
+      button("刷新升级状态", load, false);
+      if (Date.now() < reconnectUntil && error.status !== 401) later(2500);
+    }
+  }
+  void load();
+}
+`;
+
 const PUBLIC_DETAIL_LABELS = {
   features: "特点", capacity: "容量", material: "材质", dimensions: "尺寸",
   weight: "重量", color: "颜色", customization: "定制说明",
@@ -379,6 +511,7 @@ function send(method, path, body, apiBase, again) {
     return res.json();
   });
 }
+${managedUpgradeClientScript}
 function showLogin() {
   viewSequence++;
   if (WEIXIN_CHANNEL && !WEIXIN_ONLY) $("weixin-tab").hidden = true;
@@ -1299,7 +1432,7 @@ var views = {
           html += '<p class="muted">恢复接待需要 owner 角色。</p>';
         }
       }
-      return appendCatalogSetup(html + "</div>");
+      return appendCatalogSetup(html + "</div>" + (s.runtime_upgrade_available ? ${JSON.stringify(managedUpgradePanel)} : ""));
     });
   },
   products: function () {
@@ -2692,7 +2825,10 @@ function refresh() {
     if (current === "collection") { bindAlipayCollection(); bindAlipayApprovals(); }
     if (current === "support") mountSupport(sequence);
     if (current === "buyerFollowups") mountBuyerFollowups(sequence);
-    if (current === "status") bindMerchantDisplayName(sequence);
+    if (current === "status") {
+      bindMerchantDisplayName(sequence);
+      if (html.indexOf('id="runtime-upgrade"') >= 0) mountRuntimeUpgrade(sequence);
+    }
     if (current === "status" && CATALOG_CONNECT && ROLE === "owner") {
       if (catalogConnectionState && waitingForCatalogConfirmation(catalogConnectionState)) showCatalogPairing(sequence);
       if (catalogConnectionState && catalogConnectionState.bindingId) {
