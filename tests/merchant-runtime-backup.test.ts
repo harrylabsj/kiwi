@@ -19,6 +19,8 @@ describe("merchant runtime backup and restore", () => {
       db.prepare("INSERT INTO facts (id, value) VALUES (?, ?)").run("f1", "kept");
       db.close();
       mkdirSync(path.join(dataDir, "ledger"), { recursive: true });
+      mkdirSync(path.join(dataDir, "managed-upgrade"));
+      writeFileSync(path.join(dataDir, "managed-upgrade", "workbuddy-oauth.json"), "test fixture only");
       writeFileSync(path.join(dataDir, "ledger", "neg.jsonl"), '{"event":"one"}\n');
 
       const result = runBackup({
@@ -32,6 +34,8 @@ describe("merchant runtime backup and restore", () => {
         "ledger/neg.jsonl",
       ]);
       expect(existsSync(path.join(result.snapshot_dir, "manifest.json"))).toBe(true);
+      expect(result.manifest.skipped).toContain("managed-upgrade");
+      expect(existsSync(path.join(result.snapshot_dir, "managed-upgrade"))).toBe(false);
 
       expect(restoreBackup({ snapshotDir: result.snapshot_dir, targetDir })).toEqual({
         restored: 2,
@@ -44,6 +48,16 @@ describe("merchant runtime backup and restore", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("does not restore host release state through merchant business backups", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "kiwi-backup-managed-"));
+    try {
+      writeFileSync(path.join(root, "manifest.json"), JSON.stringify({ files: [{ path: "managed-upgrade/state.sqlite" }] }));
+      const targetDir = path.join(root, "business");
+      expect(() => restoreBackup({ snapshotDir: root, targetDir })).toThrow(/managed-upgrade/);
+      expect(existsSync(targetDir)).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it("rejects a tampered snapshot before writing the restore target", () => {

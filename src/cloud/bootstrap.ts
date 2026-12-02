@@ -31,7 +31,7 @@
  */
 
 import { createServer, type Server } from "node:http";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -139,6 +139,8 @@ import {
   DEFAULT_MERCHANT_MCP_PATH as MCP_PATH,
 } from "../mcp/merchant-server.js";
 import { PRODUCT_VERSION } from "../product-cli.js";
+import { isManagedRuntimeTrafficEnabled, managedUpgradeClient, managedUpgradeDirectory, whenManagedRuntimeActive } from "./managed-upgrade/ipc.js";
+import { openWorkBuddyUpgradeIdentity, type WorkBuddyUpgradeIdentity } from "./managed-upgrade/workbuddy-identity.js";
 import {
   CloudConfigError,
   assertNoDemoPriceFallback,
@@ -258,6 +260,8 @@ export interface CloudBootstrapOptions {
 
 export interface CloudInstance {
   config: CloudRuntimeConfig;
+  /** Private parent/child comparison only. Never returned by a public or management endpoint. */
+  managedIdentity?: string;
   /** 已监听的单端口 http server。 */
   server: Server;
   /** 就绪检查入口（/readyz 与自检共用）。 */
@@ -838,6 +842,7 @@ export async function bootstrapCloudRuntime(
     }),
   });
   let managementDb: DatabaseSync | undefined;
+  let upgradeIdentity: WorkBuddyUpgradeIdentity | undefined;
   let merchantApiHandler: CloudRequestListener | undefined;
   let publicFeedHandler: CloudRequestListener | undefined;
   let buyerHandler: CloudRequestListener | undefined;
@@ -921,7 +926,7 @@ export async function bootstrapCloudRuntime(
         write: (work) => governanceRuntime!.writeUnderOwnership(work),
         log: (line) => log(line),
       });
-      customerDataMaintenance.start();
+      whenManagedRuntimeActive(() => customerDataMaintenance?.start());
     }
     if (
       process.env.KIWI_OPERATIONS_SCHEDULER === "1" &&
@@ -951,7 +956,7 @@ export async function bootstrapCloudRuntime(
         now: () => new Date().toISOString(),
         log: (line: string) => log(line),
       });
-      operationsScheduler.start();
+      whenManagedRuntimeActive(() => operationsScheduler?.start());
     }
 
     // 开通向导通道（M4 §5.4 + P3 §4.6）：store 与 /admin 同库；配了 catalog_url 时
@@ -1008,9 +1013,11 @@ export async function bootstrapCloudRuntime(
           .catch(() => log("[kiwi-cloud] 目录连接暂未完成，请在工作台查看状态。\n"))
           .finally(() => { directRunning = false; });
       };
-      directConnectionTimer = setInterval(tickConnection, 5_000);
-      directConnectionTimer.unref();
-      tickConnection();
+      whenManagedRuntimeActive(() => {
+        directConnectionTimer = setInterval(tickConnection, 5_000);
+        directConnectionTimer.unref();
+        tickConnection();
+      });
     }
     catalogMerchantIdForProducts = () => {
       const active = onboardingStore.activeRecord(profile.owner_id);
@@ -1110,9 +1117,11 @@ export async function bootstrapCloudRuntime(
             reconcileRunning = false;
           });
       };
-      bindingReconcileTimer = setInterval(bindingReconcileTick, 30_000);
-      bindingReconcileTimer.unref();
-      bindingReconcileTick();
+      whenManagedRuntimeActive(() => {
+        bindingReconcileTimer = setInterval(bindingReconcileTick, 30_000);
+        bindingReconcileTimer.unref();
+        bindingReconcileTick();
+      });
     }
     const workbenchConfirmations = new WorkbenchConfirmationStore({ db: managementDb });
     const reconciliationStore = new WorkbenchReconciliationStore({ db: managementDb });
@@ -1184,9 +1193,11 @@ export async function bootstrapCloudRuntime(
             clockProbeRunning = false;
           });
       };
-      clockTimer = setInterval(probeClock, 60_000);
-      clockTimer.unref();
-      probeClock();
+      whenManagedRuntimeActive(() => {
+        clockTimer = setInterval(probeClock, 60_000);
+        clockTimer.unref();
+        probeClock();
+      });
     } else {
       log(
         "[kiwi-cloud] KIWI_REFERENCE_TIME_URL is unset; time-sensitive promotion writes remain paused\n",
@@ -1282,7 +1293,26 @@ export async function bootstrapCloudRuntime(
         privacyHandler(request, response);
       } else engagementHandler(request, response);
     };
+    const upgradeClient = config.managedUpgrades ? managedUpgradeClient() : undefined;
+    if (upgradeClient) {
+      const privateDir = managedUpgradeDirectory(config.dataDir);
+      const env = options.env ?? process.env;
+      const credentialsFile = env.KIWI_WORKBUDDY_OAUTH_CREDENTIALS_FILE ?? path.join(privateDir, "workbuddy-oauth.json");
+      try {
+        if (existsSync(credentialsFile)) {
+          upgradeIdentity = openWorkBuddyUpgradeIdentity({
+            directory: path.join(privateDir, "identity"),
+            origin: config.publicOrigin,
+            env: { KIWI_WORKBUDDY_OAUTH_CREDENTIALS_FILE: credentialsFile },
+          });
+        }
+      } catch {
+        log("[kiwi-cloud] 后台升级未启用：请核对私有 WorkBuddy OAuth 配置。\n");
+      }
+    }
     merchantApiHandler = createMerchantManagementApiHandler({
+      ...(upgradeClient && upgradeIdentity
+        ? { managedUpgrade: { ownerActorId: profile.agent_id, identity: upgradeIdentity, client: upgradeClient } } : {}),
       ...(weixinChannel !== undefined ? { weixinChannel } : {}),
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,
@@ -1685,9 +1715,11 @@ export async function bootstrapCloudRuntime(
           workerRunning = false;
         });
     };
-    reconciliationTimer = setInterval(tick, 5_000);
-    reconciliationTimer.unref();
-    tick();
+    whenManagedRuntimeActive(() => {
+      reconciliationTimer = setInterval(tick, 5_000);
+      reconciliationTimer.unref();
+      tick();
+    });
   }
 
   // 4.6) 商家工作台首页（/merchant/ 静态壳；数据经 /merchant/api/* 认证获取）。
@@ -1732,12 +1764,14 @@ export async function bootstrapCloudRuntime(
   };
 
   if (signingIdentity !== undefined) {
-    enrollmentHeartbeat = startEnrollmentHeartbeat({
-      dataDir: config.dataDir,
-      runtimeOrigin: config.publicOrigin,
-      signingIdentity: toJwsSigningIdentity(signingIdentity),
-      isReady: async () => (await readiness()).ready,
-      onError: (err) => log(`[kiwi-cloud] ${err.message}\n`),
+    whenManagedRuntimeActive(() => {
+      enrollmentHeartbeat = startEnrollmentHeartbeat({
+        dataDir: config.dataDir,
+        runtimeOrigin: config.publicOrigin,
+        signingIdentity: toJwsSigningIdentity(signingIdentity),
+        isReady: async () => (await readiness()).ready,
+        onError: (err) => log(`[kiwi-cloud] ${err.message}\n`),
+      });
     });
   }
 
@@ -1775,6 +1809,11 @@ export async function bootstrapCloudRuntime(
     version: PRODUCT_VERSION,
   });
   const server = createServer((req, res) => {
+    if (!isManagedRuntimeTrafficEnabled()) {
+      res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store", "retry-after": "2" });
+      res.end('{"error":"RUNTIME_SWITCH_IN_PROGRESS"}');
+      return;
+    }
     if (options.reserve !== undefined) {
       const pathname = (req.url ?? "/").split("?")[0] ?? "/";
       try {
@@ -1822,7 +1861,7 @@ export async function bootstrapCloudRuntime(
     { id: "governance", after: ["http_server", "background_work", "merchant_handler"],
       run: () => governanceRuntime?.stop() },
     { id: "management_database", after: ["http_server", "background_work", "merchant_handler", "governance"],
-      run: () => { if (managementDb) closeDatabase(managementDb); } },
+      run: () => { try { upgradeIdentity?.close(); } finally { if (managementDb) closeDatabase(managementDb); } } },
     { id: "inquiry_nonces", after: ["http_server", "background_work"], run: () => { inquiryNonces?.close(); } },
     { id: "ownership", after: ["timers", "heartbeat", "http_server", "background_work", "merchant_handler", "statistics", "assembly", "management_database", "inquiry_nonces"],
       run: () => core.releaseOwnership() },
@@ -1876,6 +1915,10 @@ export async function bootstrapCloudRuntime(
     server,
     readiness,
     close,
+    ...(config.managedUpgrades ? { managedIdentity: createHash("sha256").update(JSON.stringify([
+      config.publicOrigin, config.dataDir, config.profilePath, config.productsFile ?? null,
+      profile.owner_id, profile.agent_id, publicKeyThumbprint(signingIdentity.publicKeyPem),
+    ])).digest("hex") } : {}),
   };
 }
 

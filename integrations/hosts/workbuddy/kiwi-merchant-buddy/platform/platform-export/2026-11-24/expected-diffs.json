@@ -50,16 +50,16 @@
     {
       "path": "modes.onboarding.scenes.cap-upgrade.systemPrompt",
       "live_sha256": "sha256:5de111ee6d0fd306ccc6fc92452bd17c7f4c173f1901258269eba31b897317b9",
-      "local_sha256": "sha256:8be1fa3363b90536948b2aad3487ef6614f2dd43918fe7a1ba39bf6b80913179",
+      "local_sha256": "sha256:52dae5568320c99d2175e79dfd33b1e67356cea858d6b668f308cf86bdf0a1ce",
       "live_length": 175,
-      "local_length": 241
+      "local_length": 232
     },
     {
       "path": "modes.onboarding.systemPrompt",
       "live_sha256": "sha256:2d3886777b967739e57d50f7874f45039d8db378bc2d973af1cf68c084c3acac",
-      "local_sha256": "sha256:534eaf7e82a77cbf6db0febd932297ee22d31894c77372d053e09a50731f6f97",
+      "local_sha256": "sha256:8325017c4cdcfbb80a9754edec1cc132dedbd9fe67986e93c34be5190754e745",
       "live_length": 1355,
-      "local_length": 1506
+      "local_length": 1510
     }
   ],
   "live_market": {

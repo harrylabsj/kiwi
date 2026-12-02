@@ -336,6 +336,40 @@ export async function runCloudMain(): Promise<number> {
     config = undefined;
   }
 
+  let managedChild: typeof import("./managed-upgrade/ipc.js") | undefined;
+  if (config?.managedUpgrades || process.env.KIWI_CLOUD_MANAGED_RUNTIME_TOKEN !== undefined) {
+    try {
+      if (!config?.managedUpgrades) throw new Error("MANAGED_UPGRADE_CONFIG_REQUIRED");
+      assertNoOwnedStateForOff(config);
+      const ipc = await import("./managed-upgrade/ipc.js");
+      if (ipc.isManagedRuntimeChild()) {
+        await ipc.guardManagedRuntimeChild(config.dataDir);
+        managedChild = ipc;
+      } else {
+        if (process.env.KIWI_CLOUD_MANAGED_RUNTIME_TOKEN !== undefined) throw new Error("MANAGED_RUNTIME_CHANNEL_INVALID");
+        const { runManagedSupervisor } = await import("./managed-upgrade/supervisor.js");
+        const { createOfficialArtifactProvider } = await import("./managed-upgrade/artifacts.js");
+        const { PRODUCT_VERSION } = await import("../product-cli.js");
+        const entrypoint = fileURLToPath(import.meta.url);
+        return await runManagedSupervisor({
+          config,
+          base: { version: PRODUCT_VERSION, directory: path.resolve(path.dirname(entrypoint), "../.."), entrypoint },
+          artifactProvider: createOfficialArtifactProvider({ artifactRoot: path.join(ipc.managedUpgradeDirectory(config.dataDir), "releases") }),
+        });
+      }
+    } catch (error) {
+      const reason = error instanceof Error && /^[A-Z][A-Z0-9_]{2,80}$/.test(error.message)
+        ? error.message : "MANAGED_UPGRADE_STARTUP_FAILED";
+      process.stderr.write(`[kiwi-cloud] 启动失败（${reason}）。\n`);
+      return 1;
+    }
+  }
+
+  if (config && !config.managedUpgrades && existsSync(path.join(config.dataDir, "managed-upgrade", "state.sqlite"))) {
+    process.stderr.write("[kiwi-cloud] 启动失败（MANAGED_UPGRADE_CONFIG_REQUIRED）。\n");
+    return 1;
+  }
+
   if (config?.ownedRuntime === "require") {
     let owned;
     try {
@@ -377,6 +411,20 @@ export async function runCloudMain(): Promise<number> {
     return 1;
   }
   const shutdown = createCloudShutdown(instance.close);
+  if (managedChild) {
+    if (!instance.managedIdentity) {
+      await instance.close();
+      process.stderr.write("[kiwi-cloud] 启动失败（MANAGED_IDENTITY_REQUIRED）。\n");
+      return 1;
+    }
+    const { PRODUCT_VERSION } = await import("../product-cli.js");
+    managedChild.attachManagedRuntime({
+      version: PRODUCT_VERSION,
+      identity: instance.managedIdentity,
+      readiness: async () => (await instance.readiness()).ready,
+      shutdown: () => { void shutdown(); },
+    });
+  }
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
   await new Promise<never>(() => {});

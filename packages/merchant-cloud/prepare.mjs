@@ -33,6 +33,7 @@ function parseArgs(argv) {
     else if (arg === "--sample") options.sample = true;
     else if (arg === "--merchant-name") options.merchantName = argv[++i];
     else if (arg === "--admin-bootstrap") options.adminBootstrap = true;
+    else if (arg === "--managed-upgrades") options.managedUpgrades = true;
     else if (arg === "--skip-install") options.skipInstall = true;
     else if (arg === "--owned-mode") options.ownedMode = argv[++i];
     else if (arg === "--owned-policy") options.ownedPolicyPath = argv[++i];
@@ -44,11 +45,14 @@ function parseArgs(argv) {
   if (options.ownedMode === "require" && options.ownedPolicyPath === undefined) {
     throw new Error("--owned-mode require 必须同时提供 --owned-policy <json文件>");
   }
+  if (options.managedUpgrades && options.ownedMode === "require") {
+    throw new Error("--managed-upgrades 与 --owned-mode require 采用不同的宿主生命周期。");
+  }
   if (options.ownedMode === "off" && options.ownedPolicyPath !== undefined) {
     throw new Error("--owned-mode off 不接受 --owned-policy（不默默启用）");
   }
   if (options.origin === undefined || options.out === undefined) {
-    throw new Error("用法：node prepare.mjs --origin https://<host> --out <部署目录> [--catalog-url <https-url>] [--merchant-name <名称>] [--sample] [--allow-insecure-catalog] [--data-dir <绝对路径>] [--admin-bootstrap] [--owned-mode off|require] [--owned-policy <json文件>] [--skip-install]");
+    throw new Error("用法：node prepare.mjs --origin https://<host> --out <部署目录> [--catalog-url <https-url>] [--merchant-name <名称>] [--sample] [--allow-insecure-catalog] [--data-dir <绝对路径>] [--admin-bootstrap] [--managed-upgrades] [--owned-mode off|require] [--owned-policy <json文件>] [--skip-install]");
   }
   return options;
 }
@@ -360,6 +364,14 @@ function main() {
   if (merchantName.length > 80 || hasControlCharacters(merchantName)) throw new Error("--merchant-name 最长 80 个字符且不得包含控制字符");
   const lockSource = packageLockSource();
   const manifest = verifyManifest();
+  if (options.managedUpgrades) {
+    const pkg = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
+    if (pkg.kiwiManagedUpgradeProtocol !== "kiwi-managed-upgrade/1" || pkg.kiwiManagedUpgradeStorageEpoch !== 1 ||
+        !existsSync(path.join(PACKAGE_ROOT, "app/cloud/managed-upgrade/supervisor.js")) ||
+        !existsSync(path.join(PACKAGE_ROOT, "app/cloud/managed-upgrade/verifier/published-provenance.mjs"))) {
+      throw new Error("此发行包未包含受管升级协议和验证资源");
+    }
+  }
   const out = path.resolve(options.out);
   if (out === PACKAGE_ROOT || out.startsWith(`${PACKAGE_ROOT}${path.sep}`)) throw new Error("部署目录必须在包目录之外");
   // 先校验 out（已存在且非空即拒绝），再创建任何临时目录：拒绝路径不得泄漏 mkdtemp。
@@ -447,6 +459,7 @@ function main() {
   writeMerchantProfile(path.join(pilotDir, "merchant.yaml"), identity, merchantName);
   const config = {
     public_origin: publicOrigin,
+    ...(options.managedUpgrades ? { managed_upgrades: true } : {}),
     data_dir: dataDir,
     profile: "pilot/merchant.yaml",
     products_file: options.sample ? "pilot/products.json" : path.join(dataDir, "products.json"),

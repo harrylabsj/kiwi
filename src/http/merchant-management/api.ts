@@ -95,6 +95,7 @@ import {
   type PageQuery,
 } from "../../merchant/application/service.js";
 import { managementRequestDigest, MerchantManagementOperationStore } from "./operation-store.js";
+import { handleManagedUpgrade, managedUpgradeAvailable, type MerchantManagedUpgrade } from "./managed-upgrade.js";
 import type { MutableServiceState } from "./service-state.js";
 import { OnboardingStore } from "../../cloud/onboarding/store.js";
 import { readEnrollmentStore } from "../../cloud/binding/enrollment-challenge.js";
@@ -258,6 +259,7 @@ export interface MerchantManagementApiOptions {
   runtimeVersion: string;
   /** 管理会话存储（与 /admin 同源：kiwi_admin cookie）。 */
   sessions: MerchantAdminSessions;
+  managedUpgrade?: MerchantManagedUpgrade;
   /** 允许的写请求 Origin（精确匹配，含 scheme；请求未带 Origin 时仅 CSRF 防护）。 */
   allowedOrigins?: readonly string[];
   alipayCollection?: AlipayCollectionStore;
@@ -678,6 +680,18 @@ export function createMerchantManagementApiHandler(
       const rest =
         pathname === WORKBENCH_API_PREFIX ? "/" : pathname.slice(WORKBENCH_API_PREFIX.length);
       try {
+        if (rest === "/runtime-upgrade" || rest.startsWith("/runtime-upgrade/")) {
+          await handleManagedUpgrade({
+            feature: options.managedUpgrade,
+            merchantId: options.merchantId,
+            allowedOrigins: options.allowedOrigins,
+            req, res, url, requestId,
+            authenticate: () => requireActor(req),
+            writeGuards: (sessionId) => assertWriteGuards(req, sessionId),
+            readBody: () => readJsonBody(req, 4096),
+          });
+          return;
+        }
         if (rest === "/buyer-followups" || rest.startsWith("/buyer-followups/")) {
           await routeBuyerFollowups(req, res, method, rest);
           return;
@@ -1236,6 +1250,9 @@ export function createMerchantManagementApiHandler(
         merchant_name: options.merchantDisplayName?.current() ?? options.merchantName ?? null,
         merchant_name_needs_update: (options.merchantDisplayName?.needsPublicName() ?? options.merchantNameNeedsUpdate) === true,
         merchant_name_editable: options.merchantDisplayName !== undefined && auth.ctx.role === "owner",
+        ...(managedUpgradeAvailable(options.managedUpgrade, options.merchantId, options.allowedOrigins, auth.ctx)
+          ? { runtime_upgrade_available: true }
+          : {}),
       }, { "x-request-id": requestId });
       return;
     }
