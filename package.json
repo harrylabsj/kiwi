@@ -50,7 +50,7 @@
     "verify:audit-expiry": "node scripts/check-audit-allow-expiry.mjs",
     "verify:workbuddy": "node integrations/hosts/workbuddy/kiwi-sourcing/scripts/validate.mjs && node --test integrations/hosts/workbuddy/kiwi-sourcing/test/*.test.mjs integrations/hosts/workbuddy/online-shopping-assistant/test/*.test.mjs",
     "verify:workbuddy-platform": "node scripts/verify-workbuddy-platform-drift.mjs",
-    "verify:workbuddy-assets": "node --test integrations/hosts/workbuddy/test/build-asset-zips.test.mjs",
+    "verify:workbuddy-assets": "node --test integrations/hosts/workbuddy/test/*.test.mjs",
     "package:workbuddy": "bash integrations/hosts/workbuddy/kiwi-sourcing/scripts/package.sh",
     "verify:development": "npm run lint && npm run typecheck && npm run build && npm run test && npm run verify:contracts && npm run verify:vectors && npm run verify:buyer-skills && npm run verify:harness && npm run verify:portfolio-products && npm run verify:workbuddy && npm run verify:workbuddy-platform && npm run verify:workbuddy-assets && npm run verify:python-ref",
     "release:freeze-source": "node scripts/build-npm-shipping.mjs --freeze-source",
