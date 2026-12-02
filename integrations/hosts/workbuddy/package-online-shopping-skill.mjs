@@ -32,15 +32,26 @@ runtimeSources.set('expert-data.mjs', safe(expert, 'expert-data.mjs'));
 
 const sources = new Map(local.map(file => [file, safe(root, file)]));
 sources.set('scripts/bundle-verify.mjs', safe(expert, 'bundle-verify.mjs'));
+for (const [file, source] of runtimeSources) {
+  const relative = `scripts/${file}`;
+  assert(!sources.has(relative), `Duplicate skill file: ${relative}`);
+  sources.set(relative, source);
+}
+// WorkBuddy accepts at most one resource directory beneath the skill root.
+const manifest = 'references/runtime-files.json';
+for (const file of [...sources.keys(), manifest]) {
+  assert(/^[^/]+(?:\/[^/]+)?$/.test(file), `Skill package path is too deep: ${file}`);
+}
 
 const skill = readFileSync(sources.get('SKILL.md'), 'utf8');
 assert.match(skill, /^name: online-shopping-assistant$/m);
-assert.match(skill, /^version: 1\.3\.0$/m);
+const version = '1.3.1';
+assert.equal(/^version: ([^\s]+)$/m.exec(skill)?.[1], version);
 assert(skill.includes('scripts/kiwi-tool.mjs'));
 assert(!skill.includes('`kiwi-sourcing` 连接器'));
 const reference = readFileSync(sources.get('references/kiwi-inquiry-and-negotiation.md'), 'utf8');
 assert(reference.includes('scripts/kiwi-tool.mjs'));
-console.log(`Validated 网上购物助手 1.3.0 with bundled Kiwi runtime (${runtimeSources.size} files).`);
+console.log(`Validated 网上购物助手 ${version} with bundled Kiwi runtime (${runtimeSources.size} files).`);
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--check') process.exit(0);
@@ -62,16 +73,16 @@ try {
     return destination;
   }
 
-  for (const [file, source] of sources) stageFile(file, source);
   const hashes = new Map();
-  for (const [file, source] of runtimeSources) {
-    const destination = stageFile(`scripts/runtime/${file}`, source);
-    hashes.set(file, createHash('sha256').update(readFileSync(destination)).digest('hex'));
+  for (const [relative, source] of sources) {
+    const destination = stageFile(relative, source);
+    if (relative.startsWith('scripts/')) {
+      hashes.set(relative.slice('scripts/'.length), createHash('sha256').update(readFileSync(destination)).digest('hex'));
+    }
   }
   const expected = new Map(hashes);
-  verifyFiles(join(dir, 'scripts/runtime'), expected);
+  verifyFiles(join(dir, 'scripts'), expected);
   assert.equal(expected.size, 0, 'Missing runtime files in the staged skill');
-  const manifest = 'scripts/runtime-files.json';
   writeFileSync(join(dir, manifest), JSON.stringify(Object.fromEntries(hashes)) + '\n');
   entries.push(`${name}/${manifest}`);
 
