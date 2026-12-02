@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -135,6 +135,7 @@ test("concurrent preparation joins one operation, and a lost publication respons
   const ids = results.map(out => JSON.parse(out.stdout).operation_id);
   assert.equal(ids[0], ids[1]);
   assert.equal(readdirSync(f.workspace).filter(name => name.endsWith("-backup")).length, 1);
+  assert.equal(run(f.prep.map(value => value === "0.12.32" ? "0.12.31" : value), false).code, "ANOTHER_UPGRADE_IN_PROGRESS");
   const op = [...f.target, "--operation", ids[0]];
   const claim = ["claim-publish", ...op, "--staged", f.stage];
   assert.equal(run(claim).status, "submission_reserved");
@@ -203,4 +204,31 @@ test("a previously prepared deployment cannot lose release metadata before claim
   renameSync(path.join(f.live, "runtime-package.json"), path.join(f.dir, "moved-metadata.json"));
   assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage], false).code, "DEPLOYMENT_LAYOUT_CHANGED");
   assert.equal(run(["status", ...f.target]).status, "prepared");
+});
+
+test("disambiguates stores with identical display names using the selected platform id and origin", () => {
+  const f = fixture();
+  const other = path.join(f.workspace, "second-source");
+  const otherId = "wbapp_another_fixture";
+  const otherOrigin = "https://second-shop.app.workbuddy.host";
+  cpSync(f.live, other, { recursive: true });
+  write(other, "cloud.config.json", { public_origin: otherOrigin });
+  write(f.workspace, "." + otherId + ".genie", "appId: " + otherId + "\nname: demo\nlocalDir: second-source\n");
+  const previous = inventory(other);
+  assert.equal(run([f.workspace, otherId, origin], false, "discover-target").code, "TARGET_ORIGIN_MISMATCH");
+  assert.equal(run([f.workspace, otherId, otherOrigin], true, "discover-target").local_dir, realpathSync(other));
+  assert.equal(run(f.prep).app_id, id);
+  assert.deepEqual(inventory(other), previous);
+});
+
+test("restores steps already completed when a later live entry cannot be replaced", () => {
+  const f = fixture();
+  renameSync(path.join(f.live, "index.js"), path.join(f.live, "original-index.js"));
+  symlinkSync("original-index.js", path.join(f.live, "index.js"));
+  const before = inventory(f.live);
+  const outcome = run(f.prep, false);
+  assert.equal(outcome.status, "restored");
+  assert.equal(outcome.code, "PREPARATION_FAILED");
+  assert.equal(readlinkSync(path.join(f.live, "index.js")), "original-index.js");
+  assert.deepEqual(inventory(f.live), before);
 });
