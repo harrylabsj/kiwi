@@ -17,7 +17,7 @@
     }
   },
   "dependencies": {
-    "@harrylabsj/kiwi": "0.12.32",
+    "@harrylabsj/kiwi": "0.12.43",
     "fast-uri": "^3.1.9",
     "zod": "^4.6.7"
   },
