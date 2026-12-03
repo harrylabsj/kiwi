@@ -98,8 +98,8 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:4467a9cc1a4e2b48799d15fb7ea862076f3b757631864b7b2971dc5886dd4107",
-    "lock_sha256": "sha256:802340dcce78de2d093cc7491e5f6f514bafbd743e767ecdcf7ecdbc03b8bc38"
+    "package_sha256": "sha256:2f8fc6874ed56dc54a0e5ed10871467a1d729e91992697794d67d6efcc9fe795",
+    "lock_sha256": "sha256:02578e0d8ca333c43019a35d6f0426caf4f0388655a54fd3c6179c600b0d0ddc"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,11 +258,11 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:802340dcce78de2d093cc7491e5f6f514bafbd743e767ecdcf7ecdbc03b8bc38"
+      "sha256": "sha256:02578e0d8ca333c43019a35d6f0426caf4f0388655a54fd3c6179c600b0d0ddc"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:4467a9cc1a4e2b48799d15fb7ea862076f3b757631864b7b2971dc5886dd4107"
+      "sha256": "sha256:2f8fc6874ed56dc54a0e5ed10871467a1d729e91992697794d67d6efcc9fe795"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
@@ -4230,11 +4230,11 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:c1a58219790dc4d59f71136d9cd5f1b90e2ba55392b19a2d0a10f4346f6ae362"
+      "sha256": "sha256:2cc927a17ffb0d83da9fdf2d6fe8bfcb2034c1bd40f7df2abfd8e4992aa4bd54"
     },
     {
       "path": "package.json",
-      "sha256": "sha256:ad765b5bacf5f619f44cbf2b8f1a10c713a7c36e9447ed568ba91223a1226f1a"
+      "sha256": "sha256:86130aee9eedd2fcd5ceace3792127a6c63bc1730815c2cc45396cd31a70d378"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
