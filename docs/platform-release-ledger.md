@@ -1,6 +1,6 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署均为 2026-12-01（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-12-03（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
@@ -13,6 +13,19 @@
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-12-03 kiwi 0.12.44 发布与生产部署
+
+- 发布：portfolio run [47028994224](https://github.com/harrylabsj/kiwi/actions/runs/47028994224)（`publish=true`，channels=`npm,merchant-cloud`，ref `4872e1b6`，经 `kiwi-release` 审批）；npm `@harrylabsj/kiwi` 与 `@harrylabsj/kiwi-merchant-cloud` 的 `latest` 均为 **0.12.44**，provenance 已写入 sigstore。
+- 发布前两次构建被新公告拦截并修复：minimatch 11.0.3 / ws 8.21.0 → [#314](https://github.com/harrylabsj/kiwi/pull/314)（override + 锁边改写，ws 8.23.1）；消费端 `standardwebhooks` caret 解析到 1.4.1 引入 `@stablelib/ed25519` 公告 → [#315](https://github.com/harrylabsj/kiwi/pull/315)（固定 1.1.1）。`build-inputs/shipping-audit-allow.json` 全程为空。
+- 版本内容：WorkBuddy 在线购物助手搜索入口（#303）、洞察分析师 0.1.4（#308）、会话内周报复用、跨机器恢复/升级、launch team 0.1.6；商家升级保留商品标题（#305）；Aily 只读采购寻源 MCP（#304）；依赖 cross-spawn 7.1.2 / minimatch 11.0.10 / ws 8.23.1 / standardwebhooks 1.1.1。
+- 部署（kiwi-hk）：
+  - 部署前快照 `/home/kiwi-merchant-v2/backups/pre-0.12.44-final-20261203-120249.tgz`（data + config，3.5MB）；
+  - 运行时 `releases/kiwi-0.12.44-20261203-120249`（`npm install --omit=dev`），drop-in `10-kiwi-runtime-0.12.44.conf`，旧的 `10-kiwi-runtime-0.12.43.conf` 改名 `.disabled-20261203-120249` 保留回滚；
+  - 工作台 `releases/kiwi-0.12.44-workbench-20261203-120249`，drop-in `10-kiwi-workbench-0.12.44.conf`，旧配置同样改名保留；
+  - 网关 `/opt/kiwi-gateway/app` 重建为新目录后原子切换（tarball 解包 + `npm install --omit=dev`，监听 127.0.0.1:9200），旧版保留 `app.prev-20261203-120249`；
+  - catalog 0.5.32 / admin 0.2.32 / shopping-api 3.2.13 未动。
+- 验证：五个服务 active；网关 `/health` 200、OAuth metadata 200、`https://veyquo.com/merchant/` 200、公开 agent-card 200；网关/运行时/工作台近 2 分钟 0 错误；生产链路复验 search → quote（14907 CNY × 2）→ clarification → preaccept → agreement（`agreement-01a23a14-8b18-7538-9d41-8cb715f57ffa`）→ handoff，未下单/未付款/未锁库存（复验回执不写回 `build-inputs/`）。
 
 ## 2026-12-01 kiwi-catalog 0.5.32 / shopping-cli 3.2.13 发布与生产部署
 
