@@ -98,7 +98,7 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:2f8fc6874ed56dc54a0e5ed10871467a1d729e91992697794d67d6efcc9fe795",
+    "package_sha256": "sha256:37a2c0cf7b5b2ffbe4cb3203e3aec755b042c3bdae26ca6b5b1ebf8f8ab7277b",
     "lock_sha256": "sha256:02578e0d8ca333c43019a35d6f0426caf4f0388655a54fd3c6179c600b0d0ddc"
   },
   "budgets": {
@@ -262,7 +262,7 @@
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:2f8fc6874ed56dc54a0e5ed10871467a1d729e91992697794d67d6efcc9fe795"
+      "sha256": "sha256:37a2c0cf7b5b2ffbe4cb3203e3aec755b042c3bdae26ca6b5b1ebf8f8ab7277b"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
@@ -4234,7 +4234,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "sha256:86130aee9eedd2fcd5ceace3792127a6c63bc1730815c2cc45396cd31a70d378"
+      "sha256": "sha256:823405b8633f5359a0a6bc3a2d18da8ea6939e75397a7fdd31f181f52520bd2b"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
