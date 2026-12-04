@@ -2,10 +2,12 @@
 const legacyNames = ['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate','kiwi_accept_agreement','kiwi_get_agreement','kiwi_handoff','kiwi_approve','kiwi_reject','kiwi_follow_merchant','kiwi_unfollow_merchant','kiwi_list_follows','kiwi_get_follow_updates'];
 const companyNames = [...legacyNames, 'kiwi_prepare_procurement', 'kiwi_get_procurement', 'kiwi_compare_quotes', 'kiwi_get_comparison'];
 export const COLLECTION_QR_TOOL = 'kiwi_request_collection_qr';
-export function collectionQrTool() {
+export function collectionQrTool(locale = 'en') {
   return {
     name: COLLECTION_QR_TOOL,
-    description: '达成协议后，买家询问如何付款或索取收款码时使用。有可用链接时优先提供。使用接受协议工具返回的 agreement_id。',
+    description: locale === 'zh'
+      ? '达成协议后，买家询问如何付款或索取收款码时使用。有可用链接时优先提供。使用接受协议工具返回的 agreement_id。'
+      : 'After reaching an agreement, check for a merchant collection QR when the buyer asks how to pay or requests a QR. Present the available link first. Use the agreement_id from acceptance.',
     inputSchema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       type: 'object',

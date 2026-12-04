@@ -23,7 +23,7 @@ assert.deepEqual(Object.keys(mcp.mcpServers),['kiwi-shopping-buyer']);
 const server=mcp.mcpServers['kiwi-shopping-buyer'];assert.equal(server.type,'stdio');assert.equal(server.command,'node');assert.deepEqual(server.args,[embeddedExpertLauncher,'kiwi-shopping-buyer']);assert.equal(server['x-workbuddy'].auth.type,'none');
 checkEmbeddedExpertRuntime();
 const instructions=files.filter(file=>file.endsWith('.md')).map(file=>readFileSync(join(bundle,file),'utf8')).join('\n');
-validateExpertToolReferences(instructions,['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate']);
+validateExpertToolReferences(instructions,['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate','kiwi_request_collection_qr']);
 assert(instructions.includes('kiwi-shopping-buyer'));assert(!instructions.includes('`kiwi-sourcing` 连接器'));assert(!instructions.includes('scripts/kiwi-tool.mjs'));
 console.log(`Validated ${meta.profession.zh} v${meta.version}: built-in MCP and embedded runtime.`);
 const args=process.argv.slice(2);if(args.length===1&&args[0]==='--check')process.exit(0);

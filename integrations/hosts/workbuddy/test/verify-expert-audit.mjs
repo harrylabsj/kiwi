@@ -21,6 +21,7 @@ const core = name => import(runtime('buyer/node_modules/@harrylabsj/kiwi/dist/' 
 const protocolVersion = '2025-06-18';
 const baseline = JSON.parse(readFileSync(runtime('mcp-tools-0.12.12.json')));
 const { startProductionMcpServer } = await import(runtime('mcp-production-server.mjs'));
+const { COLLECTION_QR_TOOL, collectionQrTool } = await import(runtime('tool-contract.mjs'));
 const { A2ANegotiator } = await core('buyer-core/a2a-negotiator.js');
 const { KiwiBuyerService } = await core('buyer-core/service.js');
 const { TaskApprovalStore } = await core('buyer-core/store.js');
@@ -48,7 +49,8 @@ for (const locale of ['zh','en']) await test(`P1-4 / P2-1 · ${locale} packaged 
     assert.equal(hello.serverInfo.name,name);
     child.stdin.write(frame('notifications/initialized',{}));
     const {tools} = await request('tools/list',{});
-    assert.equal(tools.length,13);
+    assert.equal(tools.length,baseline.length+1);
+    assert.deepEqual(tools.find(tool=>tool.name===COLLECTION_QR_TOOL),collectionQrTool(locale));
     for (const tool of tools) assert.equal(/\p{Script=Han}/u.test(tool.description),locale==='zh',tool.name);
     assert.ok(tools.find(t=>t.name==='kiwi_negotiate').inputSchema.properties.candidate_id);
     const rfq = {name:'kiwi_request_quotes',arguments:{intent,merchant_ids:[],idempotency_key:'cold-rfq'}};
@@ -60,6 +62,9 @@ for (const locale of ['zh','en']) await test(`P1-4 / P2-1 · ${locale} packaged 
       result = await request('tools/call',rfq);
     }
     assert.deepEqual(result.structuredContent,{code:'clarification_needed',reason:'merchant_required'});
+    const qr = await request('tools/call',{name:COLLECTION_QR_TOOL,arguments:{agreement_id:'absent'}});
+    assert.equal(qr.isError,true);
+    assert.match(qr.content[0].text,/agreement_not_found/);
     console.log('Cold first RFQ handled on one connection (ms)',Math.round(performance.now()-start));
     for (const [items,reason] of [[[item,{...item,sku:'LAMP-B'}],'single_item_required'],[[{query:'desk lamp'}],'quantity_required']]) {
       const result = await request('tools/call',{name:'kiwi_request_quotes',arguments:{

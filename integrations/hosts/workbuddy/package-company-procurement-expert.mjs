@@ -50,7 +50,7 @@ assert.deepEqual(server['x-workbuddy'].auth, { type: 'none' });
 assert.deepEqual(config, { profile, namespace: '.kiwi-workbuddy-company-procurement-v1' });
 checkEmbeddedExpertRuntime();
 const instructions = files.filter(file => file.endsWith('.md')).map(read).join('\n');
-assert.equal(validateExpertToolReferences(instructions, undefined, profile), 17);
+assert.equal(validateExpertToolReferences(instructions, undefined, profile), 18);
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--check') {

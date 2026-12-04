@@ -1,16 +1,17 @@
 import {spawn} from 'node:child_process';
 import {delimiter, dirname, isAbsolute, join} from 'node:path';
-import {checkToolContract} from './tool-contract.mjs';
+import {COLLECTION_QR_TOOL,checkToolContract} from './tool-contract.mjs';
 
 // Local fixture-only probe. No model, business tool calls or real merchant.
 // This executes package code; callers must first verify provenance and every
 // executable byte. It cannot prove future authorization semantics by itself.
-export async function probeMcpSchema({nodeBinary, packageRoot, fixtureHome, baseline, profile='legacy13', locale='en', timeoutMs=15000}) {
+export async function probeMcpSchema({nodeBinary, packageRoot, fixtureHome, baseline, profile='legacy13', locale='en', collectionQr=false, timeoutMs=15000}) {
   if (![nodeBinary,packageRoot,fixtureHome].every(isAbsolute)) throw new Error('ABSOLUTE_PATH_REQUIRED');
   if (!['en','zh'].includes(locale)) throw new Error('LOCALE_INVALID');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) throw new Error('TIMEOUT_INVALID');
   const command=join(packageRoot,'dist','cli.js');
   const env={HOME:fixtureHome,TMPDIR:fixtureHome,PATH:[dirname(nodeBinary),'/usr/bin','/bin'].join(delimiter),NODE_ENV:'test',KIWI_BUYER_TOOL_PROFILE:profile,KIWI_LANG:locale};
+  if (collectionQr) env.KIWI_MCP_COLLECTION_QR = '1';
   const lines=[
     {jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',clientInfo:{name:'kiwi-contract-probe',version:'1.0.0'},capabilities:{}}},
     {jsonrpc:'2.0',method:'notifications/initialized'},
@@ -35,5 +36,8 @@ export async function probeMcpSchema({nodeBinary, packageRoot, fixtureHome, base
   }
   if(count!==1 || response.error || !Array.isArray(response.result?.tools)) throw new Error('MCP_TOOLS_RESPONSE_INVALID');
   checkToolContract(baseline,response.result.tools,profile);
+  if (collectionQr && !response.result.tools.some(tool => tool.name === COLLECTION_QR_TOOL)) {
+    throw new Error('MCP_COLLECTION_QR_TOOL_MISSING');
+  }
   return {toolCount:response.result.tools.length};
 }
