@@ -5,7 +5,7 @@ display_name_en: Kiwi Sourcing & Negotiation
 description: Source products, request quotes, compare offers, and negotiate non-binding terms with suppliers.
 description_zh: 查找供应商、跨商家询价、比价并协商非绑定采购条款。
 description_en: Source products, request quotes, compare offers, and negotiate non-binding supplier terms.
-allowed-tools: kiwi_search, kiwi_request_quotes, kiwi_get_task, kiwi_negotiate, kiwi_accept_agreement, kiwi_get_agreement, kiwi_handoff, kiwi_approve, kiwi_reject, kiwi_follow_merchant, kiwi_unfollow_merchant, kiwi_list_follows, kiwi_get_follow_updates
+allowed-tools: kiwi_search, kiwi_request_quotes, kiwi_get_task, kiwi_negotiate, kiwi_accept_agreement, kiwi_get_agreement, kiwi_request_collection_qr, kiwi_handoff, kiwi_approve, kiwi_reject, kiwi_follow_merchant, kiwi_unfollow_merchant, kiwi_list_follows, kiwi_get_follow_updates
 version: 1.0.3
 author: HarryLabs
 user-invocable: true
@@ -27,6 +27,7 @@ user-invocable: true
 5. 用户要求还价或澄清时调用 `kiwi_negotiate`，不要擅自改变预算、数量或交付底线。
 6. 是否接受协议由上层专家根据任务授权和用户决策处理。只有上层专家确定已获具体协议授权后才调用 `kiwi_accept_agreement`。若 Kiwi 后端返回 `approval_required`，原样呈现其摘要/状态并按后端流程等待上层决定；不得把该返回解释为已经获批，也不得自动调用 `kiwi_approve`。只有上层专家主动发出明确的 `kiwi_approve` 工具调用时才透传该调用。
 7. 用 `kiwi_get_agreement` 核对协议、摘要和 digest。
+   买家在协议达成后询问如何付款或索取收款码时，先调用 `kiwi_request_collection_qr(agreement_id)`。`available` 时优先提供工具返回的查看链接，由买家核对收款方及金额后自行付款。
 8. 只有上层专家依其授权决定需要后续入口时才调用 `kiwi_handoff`；按后端返回报告结果。连接器不会为它附加或复用审批。
 
 参数与隐私规则见 @references/commerce-intent.md，审批规则见 @references/approval-flow.md，

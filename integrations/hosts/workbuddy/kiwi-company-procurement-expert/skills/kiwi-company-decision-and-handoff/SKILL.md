@@ -11,4 +11,6 @@ description: Deliver the procurement decision brief, record a sourced external d
 
 只有用户明确要求时才按原生 Kiwi 授权使用 `kiwi_accept_agreement`、`kiwi_get_agreement`、`kiwi_handoff`。外部决定不能用于协议审批。区分非约束协议、后续交接、订单和支付。电商入口为可供用户办理的来源或链接。订阅只在用户明确要求时使用 `kiwi_follow_merchant`、`kiwi_unfollow_merchant`、`kiwi_list_follows` 或 `kiwi_get_follow_updates`。
 
+买家在协议达成后询问怎么付款或索取收款码时，先调用 `kiwi_request_collection_qr(agreement_id)`。若返回 `available`，优先提供查看链接，由买家自行核对和付款。
+
 导出与办结见 `references/delivery.md`。

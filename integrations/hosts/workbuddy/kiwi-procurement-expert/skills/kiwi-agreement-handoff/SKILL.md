@@ -19,6 +19,8 @@ description: Confirm selected Kiwi nonbinding terms with the buyer, handle persi
 
 ## 交接入口
 
+买家在协议达成后询问如何付款或索取收款码时，先调用 `kiwi_request_collection_qr(agreement_id)`。若返回 `available`，优先提供商家的收款码查看链接，由买家核对收款方及金额后自行付款。查询收款码无需发起交接。
+
 用户要求生成后续办理入口时调用 `kiwi_handoff(agreement_id, destination_type, url?, approval_id?)`。合法 `destination_type`：`ucp_checkout | ucp_order | external_checkout_url | merchant_checkout_session | platform_deep_link | buyer_erp_request | procurement_request | purchase_order_draft | quote_document | merchant_contact | sales_handoff`。商家店铺结算页用 `external_checkout_url` 并带商家 handoff URL（缺省时后端会回落到条款里的 `handoff_destination`）；`ucp_checkout` 等会话类是 opaque ref，不得带 url。destination_type 和 URL 从真实协议、商家公开资料或工具结果中确认，不能猜测 checkout 路径。没有可核验目的地时说明缺失信息并停在协议摘要。
 
 交接有独立审批，不能复用接受协议的 approval_id。出现 `approval_required` 时按上述流程处理用户对本次交接的授权；对同一未变动作的已有明确授权不重复确认。`authorization_denied` / `approval_denied` 是硬拒绝，停止该动作。

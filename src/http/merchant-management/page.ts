@@ -1076,7 +1076,7 @@ function renderAlipayCollection(config) {
   return '<section class="card"><h2>支付宝收款</h2>' +
     '<p>状态：<strong>' + (config.enabled ? "已启用" : "已关闭") + '</strong> · 收款主体：' + esc(config.recipient_masked || "未设置") +
     ' · 账号：' + esc(config.account_masked || "未设置") + ' · 收款码：' + (config.has_qr ? "已设置" : "未设置") + '</p>' +
-    '<p class="muted">只向符合条件的已确认交易提供收款指引。买家在支付宝自行付款，你在支付宝核对到账；Kiwi 不执行支付、不确认到账。</p>' +
+    '<p class="muted">启用收款码后，已达成协议的买家索取时会优先收到收款码查看链接。买家在支付宝自行付款，你在支付宝核对到账。</p>' +
     (config.enabled ? '<p><button type="button" class="act" id="alipay-disable">停用收款方式</button></p>' : '') +
     '<form class="collection-form" id="alipay-form" autocomplete="off" data-version="' + esc(config.version || "") + '">' +
     '<label>收款主体名称<input id="alipay-recipient" type="text" required maxlength="80" autocomplete="off"></label>' +

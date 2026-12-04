@@ -92,7 +92,7 @@ function approvalRequiredOrErr(error: unknown, extra: Record<string, unknown>): 
 }
 
 /** 构造全部高层工具。任意 handler 抛出的 McpError 都会被转成 isError 结果。 */
-export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProfile = "legacy13", options: ProcurementToolOptions & { targetedNegotiation?: boolean; merchantFollowups?: boolean } = {}): KiwiToolDefinition[] {
+export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProfile = "legacy13", options: ProcurementToolOptions & { targetedNegotiation?: boolean; merchantFollowups?: boolean; collectionQr?: boolean } = {}): KiwiToolDefinition[] {
   const targetedNegotiation = profile === "legacy13" && options.targetedNegotiation === true;
   const tools: Array<KiwiToolDefinition & { raw?: boolean }> = [
     {
@@ -352,8 +352,8 @@ export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProf
       name: "kiwi_handoff",
       description:
         tr(
-          `Produce the transaction / PO / contact path. Agreement -> UCP Checkout / merchant transaction endpoint. Valid destination_type values: ${DESTINATION_TYPES.join(" | ")}. external_checkout_url and platform_deep_link require a url (use external_checkout_url + the merchant's handoff URL for a storefront checkout page); ucp_checkout / ucp_order / merchant_checkout_session are opaque session refs and must not carry url. When ASK and approval is missing, returns structured approval_required (with approval_id); host runs kiwi_approve then retries with the id. Alipay collection is not supported by this host; it requires the native Kiwi buyer terminal with independent signing and private display.`,
-          `生成交易/PO/联系路径。Agreement → UCP Checkout / merchant transaction endpoint。合法 destination_type：${DESTINATION_TYPES.join(" | ")}。external_checkout_url 与 platform_deep_link 必须带 url（商家店铺结算页用 external_checkout_url + 商家 handoff URL）；ucp_checkout / ucp_order / merchant_checkout_session 是 opaque 会话引用，不得带 url。ASK 时缺审批返回结构化 approval_required（含 approval_id），宿主 kiwi_approve 后携 id 重试。支付宝收款不支持此宿主，仅可使用有独立签名身份和私有显示能力的 Kiwi 买家终端。`,
+          `Produce the transaction / PO / contact path. Agreement -> UCP Checkout / merchant transaction endpoint. Valid destination_type values: ${DESTINATION_TYPES.join(" | ")}. external_checkout_url and platform_deep_link require a url (use external_checkout_url + the merchant's handoff URL for a storefront checkout page); ucp_checkout / ucp_order / merchant_checkout_session are opaque session refs and must not carry url. When ASK and approval is missing, returns structured approval_required (with approval_id); host runs kiwi_approve then retries with the id. Use kiwi_request_collection_qr when available to check the merchant's QR first after a buyer asks how to pay. Handoff for legacy Alipay collection terms requires the native signed Kiwi buyer terminal.`,
+          `生成交易/PO/联系路径。Agreement → UCP Checkout / merchant transaction endpoint。合法 destination_type：${DESTINATION_TYPES.join(" | ")}。external_checkout_url 与 platform_deep_link 必须带 url（商家店铺结算页用 external_checkout_url + 商家 handoff URL）；ucp_checkout / ucp_order / merchant_checkout_session 是 opaque 会话引用，不得带 url。ASK 时缺审批返回结构化 approval_required（含 approval_id），宿主 kiwi_approve 后携 id 重试。买家询问怎么付款时，若 kiwi_request_collection_qr 可用，优先查询商家收款码。含旧版支付宝收款条款的交接由验签原生买家终端处理。`,
         ),
       inputSchema: {
         $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -552,6 +552,22 @@ export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProf
   ];
   const legacy = tools.map(({ raw: _raw, ...t }) => t);
   const selected = profile === "company-procurement-v1" ? installProcurementTools(legacy, service, options) : legacy;
+  if (options.collectionQr) selected.push({
+    name: "kiwi_request_collection_qr",
+    description: tr(
+      "When the buyer asks how to pay or requests a QR after reaching an agreement, check the merchant's Alipay QR before using checkout handoff. Present the link first if available. Use the agreement_id returned by kiwi_accept_agreement.",
+      "达成协议后，买家问如何付款或索取收款码时，先查询商家支付宝收款码，有可用链接时优先提供。使用 kiwi_accept_agreement 返回的 agreement_id。",
+    ),
+    inputSchema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object", additionalProperties: false, required: ["agreement_id"],
+      properties: { agreement_id: { type: "string", minLength: 1 } },
+    },
+    async handle(args) {
+      try { return ok(JSON.stringify(await service.requestAgreementAlipayQr(requiredString(args, "agreement_id")))); }
+      catch (error) { return err(error); }
+    },
+  });
   if (!options.merchantFollowups) return selected;
   return [...selected, {
     name: "kiwi_get_merchant_followup",

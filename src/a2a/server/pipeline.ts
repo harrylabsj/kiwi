@@ -55,6 +55,7 @@ import {
 } from "./errors.js";
 import { A2AServerThrottle, domainFromUcpProfile, type ThrottleRequest } from "./throttle.js";
 import { hasBuyerFollowupQuery } from "../../merchant-core/support/buyer-followups.js";
+import { hasAlipayQrRequest } from "../../handoff/alipay-qr-request.js";
 import { isQuoteHistoryRecall, parseHistoryQueryExtension } from "../../merchant-core/customer-memory/quote-history.js";
 import type { TrustLevel } from "../../trust/identity/trust-policy.js";
 import { isAnonymousIdentity } from "./identity.js";
@@ -453,9 +454,11 @@ export class InboundPipeline {
           ? envelope.digest
           : contentDigest({ envelope: envelope.digest, metadata: message.metadata } as never);
 
+      const inquirySubject = (envelope.payload as { subject?: unknown }).subject;
+      const privateAgreementRead = envelope.action === "inquiry" && hasAlipayQrRequest(inquirySubject);
       const privateHistoryRead = envelope.action === "inquiry" &&
-        (hasBuyerFollowupQuery((envelope.payload as { subject?: unknown }).subject) ||
-          parseHistoryQueryExtension((envelope.payload as { subject?: unknown }).subject) !== undefined ||
+        (privateAgreementRead || hasBuyerFollowupQuery(inquirySubject) ||
+          parseHistoryQueryExtension(inquirySubject) !== undefined ||
           isQuoteHistoryRecall(envelope.public_message ?? ""));
       const contextFor = (taskId: string): InboundNegotiationContext => ({
         envelope, message, taskId, contextId, senderIdentity,
@@ -640,7 +643,7 @@ export class InboundPipeline {
         // 商家运营统计（可选接缝，仅 merchant 节点注入）：message_received 落账
         // 成功即恰好一次（幂等重放/恢复路径都到不了这里）。统计是本地旁路——
         // 记录失败绝不阻断消息处理，只进服务端日志。
-        if (this.stats !== undefined && !hasBuyerFollowupQuery((envelope.payload as { subject?: unknown }).subject)) {
+        if (this.stats !== undefined && !privateAgreementRead && !hasBuyerFollowupQuery(inquirySubject)) {
           try {
             this.stats.recordBuyerContact({
               message_id: envelope.message_id,

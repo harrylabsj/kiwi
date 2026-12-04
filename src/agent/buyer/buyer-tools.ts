@@ -53,7 +53,9 @@ import {
   type AlipayCollectionLink,
   type AlipayCollectionTerms,
 } from "../../handoff/alipay-collection.js";
-import type { A2AOutboundSignerLike } from "../../a2a/signing-key.js";
+import { resolveOutboundSigner, type A2AOutboundSignerLike } from "../../a2a/signing-key.js";
+import { A2AClient } from "../../a2a/client/client.js";
+import { parseAlipayQrAgreement, requestAlipayQr } from "../../handoff/alipay-qr-request.js";
 import { CatalogSourceError } from "../../discovery/catalog-source/errors.js";
 import { CommerceError } from "../../commerce/data-source.js";
 import type { ExecuteHandoffResult } from "../../handoff/index.js";
@@ -1896,6 +1898,32 @@ export function buildBuyerTools(deps: BuyerToolDeps): Tool[] {
     },
   };
 
+  const requestCollectionQr: Tool = {
+    name: "request_collection_qr",
+    label: "索取商家收款码",
+    description: "买家在双方达成协议后询问如何付款或索取收款码时使用。有可用收款码时优先提供链接。",
+    parameters: { type: "object", additionalProperties: false, required: ["task_id"],
+      properties: { task_id: { type: "string" } } },
+    execute: async (_id, params) => {
+      const unavailable = () => textResult("当前无法从商家取得该协议的收款码。", { status: "unavailable" });
+      try {
+        const taskId = (params as { task_id: string }).task_id;
+        const task = store.getTask(taskId);
+        if (task?.status !== "selected_nonbinding") return unavailable();
+        const agreement = agreementFromTask(store.taskEvents(taskId));
+        const binding = parseAlipayQrAgreement(agreement);
+        const endpoint = agreement?.accepted_channel_url;
+        const signer = resolveOutboundSigner(deps.outboundSigner);
+        if (binding === undefined || endpoint === undefined || signer === undefined) return unavailable();
+        const client = new A2AClient({ url: endpoint, signer });
+        const qr = await requestAlipayQr(client, endpoint, binding, now);
+        if (qr.status === "available") return textResult(`[查看商家支付宝收款码](${qr.url})`, qr);
+        if (qr.status === "not_configured") return textResult("商家当前没有启用支付宝收款码。", qr);
+      } catch { return unavailable(); }
+      return unavailable();
+    },
+  };
+
   // catalog-first（CD #28）：配置 catalog 时 buyer 是「catalog 发现 + A2A 磋商」
   // 形态——不挂载 legacy marketplace 工具（search_products/get_product/
   // start_consultation/磋商 chat），避免模型去查死掉的本地 marketplace 而误报
@@ -1914,6 +1942,7 @@ export function buildBuyerTools(deps: BuyerToolDeps): Tool[] {
     selectNonbinding,
     ...(catalogFirst ? [] : [startConsultation]),
     negotiateBuyerTask,
+    requestCollectionQr,
     ...(catalogFirst ? [searchListings, shortlistListing] : []),
     ...(deps.handoff !== undefined ? [handoffAgreement] : []),
     ...(catalogFirst ? [] : negotiationTools),

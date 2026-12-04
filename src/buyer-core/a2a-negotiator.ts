@@ -27,6 +27,7 @@ import { asRecord } from "./procurement/requirements.js";
 import { thumbprintFromOpenInquiryIdentity } from "../commerce/receipt/receipts.js";
 import { McpError } from "./errors.js";
 import { readBuyerFollowup } from "./a2a-buyer-followups.js";
+import { requestAlipayQr, type AlipayQrAgreement, type AlipayQrView } from "../handoff/alipay-qr-request.js";
 import { assertGenericA2AAcceptTerms, assertGenericA2AAgreement } from "./a2a-accept-terms.js";
 import {
   buildA2AClient,
@@ -316,6 +317,12 @@ export class A2ANegotiator implements Negotiator {
     const { client, signer } = await this.clientFor(endpoint);
     if (signer === undefined) return undefined;
     return readBuyerFollowup(client, { case_ref: caseRef, negotiation_id: negotiation }, this.now);
+  }
+
+  async requestAlipayQr(endpoint: string, agreement: AlipayQrAgreement): Promise<AlipayQrView> {
+    const { client, signer } = await this.clientFor(endpoint);
+    if (signer === undefined) return { status: "unavailable" };
+    return requestAlipayQr(client, endpoint, agreement, this.now);
   }
 
   async recoverNegotiation(
