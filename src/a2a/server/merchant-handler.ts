@@ -64,6 +64,7 @@ import { calculateWorkbenchQuote } from "../../merchant/quote-calculator.js";
 import { isOpenInquiryIdentity } from "../open-inquiry-identity.js";
 import { assertSafeTargetUrl } from "../client/url-policy.js";
 import { parseAlipayCollectionLink, parseAlipayCollectionTerms } from "../../handoff/alipay-collection.js";
+import { ALIPAY_QR_REQUEST, hasAlipayQrRequest, parseAlipayQrAgreement, type AlipayQrAgreement, type AlipayQrView } from "../../handoff/alipay-qr-request.js";
 import type {
   CustomerIdentityWriter,
   IdentityRegistrationRequest,
@@ -321,6 +322,7 @@ export interface MerchantHandlerOptions {
   alipayCollection?: {
     origin: string;
     current: () => { version: string; enabled: boolean; recipient: string } | undefined;
+    requestQr?: (agreementId: string) => AlipayQrView;
   };
   /** 协商顾问（C）：只生成面向买家的措辞，价格仍由确定性引擎计算。
    *  缺省关闭；输出经 safeAdvisorMessage 校验，越界即回退固定文案。 */
@@ -1513,36 +1515,39 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       conditionalByNegotiation.set(negotiationId, lastConditional);
     }
   }
+  // The agreement must have been committed to the merchant ledger for this buyer.
+  const committedAgreement = (input: AlipayQrAgreement, buyer: string): Record<string, unknown> | undefined => {
+    if (buyer.trim() === "") return undefined;
+    try {
+      const events = ledger.events(input.negotiation_id);
+      if (!ledger.verifyChain(input.negotiation_id).valid) return undefined;
+      const phase = [...events].reverse().find((event) => event.state_transition !== undefined);
+      const samePrincipals = (event: typeof events[number]) => event.identity.actor === "merchant" &&
+        event.identity.sender_identity === sender && event.identity.counterparty_identity === buyer;
+      if (phase?.state_transition?.to_phase !== "AGREEMENT_REACHED" ||
+          phase.state_transition.from_phase !== "OFFER_OPEN" || !samePrincipals(phase)) return undefined;
+      const evidence = findAgreementEvidence(input.negotiation_id, input.accepted_offer_id, input.terms_digest,
+        events.slice(0, events.indexOf(phase)).filter((event) => samePrincipals(event) &&
+          event.agreement_id === input.agreement_id && event.terms_digest === input.terms_digest));
+      const agreement = evidence?.agreement;
+      if (evidence?.buyer_binding !== buyer || agreement === undefined ||
+          agreement.agreement_id !== input.agreement_id || agreement.negotiation_id !== input.negotiation_id ||
+          agreement.accepted_offer_id !== input.accepted_offer_id || contentDigest(agreement.agreed_terms as never) !== input.terms_digest) return undefined;
+      return agreement;
+    } catch { return undefined; }
+  };
+
   return {
     name: "kiwi-agent-serve-merchant",
     resolveAlipayCollection(input) {
       if (options.alipayCollection === undefined || !alipayBuyerIdentity(input.buyerPrincipalId) || input.agreementId === "") return undefined;
-      try {
-        // Disk is authoritative: the in-memory phase may already be advanced if
-        // the transition append failed after agreement_issued was persisted.
-        const events = ledger.events(input.negotiationId);
-        if (!ledger.verifyChain(input.negotiationId).valid) return undefined;
-        const phaseEvent = [...events].reverse().find((event) => event.state_transition !== undefined);
-        const samePrincipals = (event: typeof events[number]) => event.identity.actor === "merchant" &&
-          event.identity.sender_identity === sender && event.identity.counterparty_identity === input.buyerPrincipalId;
-        if (phaseEvent?.state_transition?.to_phase !== "AGREEMENT_REACHED" ||
-            phaseEvent.state_transition.from_phase !== "OFFER_OPEN" || !samePrincipals(phaseEvent)) return undefined;
-        const evidence = findAgreementEvidence(input.negotiationId, input.offerId, input.termsDigest,
-          events.slice(0, events.indexOf(phaseEvent)).filter((event) => samePrincipals(event) &&
-            event.agreement_id === input.agreementId && event.terms_digest === input.termsDigest));
-        const artifact = evidence?.agreement;
-        if (evidence?.buyer_binding !== input.buyerPrincipalId || artifact === undefined ||
-            artifact.agreement_id !== input.agreementId || artifact.negotiation_id !== input.negotiationId ||
-            artifact.accepted_offer_id !== input.offerId) return undefined;
-        const terms = artifact.agreed_terms;
-        if (terms === null || typeof terms !== "object" || Array.isArray(terms) ||
-            contentDigest(terms as never) !== input.termsDigest ||
-            artifact.handoff_destination !== (terms as Record<string, unknown>).handoff_destination) return undefined;
-        const collection = collectionForTerms(terms as Record<string, unknown>, input.negotiationId, input.offerId);
-        return collection?.version === input.version ? collection : undefined;
-      } catch {
-        return undefined;
-      }
+      const agreement = committedAgreement({ negotiation_id: input.negotiationId, agreement_id: input.agreementId,
+        accepted_offer_id: input.offerId, terms_digest: input.termsDigest }, input.buyerPrincipalId);
+      const terms = agreement?.agreed_terms;
+      if (terms === undefined || terms === null || typeof terms !== "object" || Array.isArray(terms) ||
+          agreement?.handoff_destination !== (terms as Record<string, unknown>).handoff_destination) return undefined;
+      const collection = collectionForTerms(terms as Record<string, unknown>, input.negotiationId, input.offerId);
+      return collection?.version === input.version ? collection : undefined;
     },
     async recoverAccept(ctx: InboundNegotiationContext): Promise<NegotiationHandlerResult | undefined> {
       if (ctx.envelope.action !== "accept_nonbinding" || ctx.identityVerified !== true) return undefined;
@@ -1574,6 +1579,21 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       const negotiationId = envelope.negotiation_id;
       const inReplyTo = envelope.message_id;
       const inquirySubject = envelope.action === "inquiry" ? (envelope.payload as { subject?: unknown }).subject : undefined;
+      if (hasAlipayQrRequest(inquirySubject)) {
+        const query = (inquirySubject as Record<string, unknown>)[ALIPAY_QR_REQUEST];
+        const binding = parseAlipayQrAgreement(query);
+        const missing = () => textReply("无法提供该协议的收款码。 / Collection QR unavailable.", "completed");
+        if (envelope.actor !== "buyer" || ctx.identityVerified !== true || binding === undefined ||
+            (query as { version?: unknown }).version !== 1 || binding.negotiation_id === negotiationId ||
+            committedAgreement(binding, ctx.senderIdentity) === undefined) return missing();
+        try {
+          const view = options.alipayCollection?.requestQr?.(binding.agreement_id);
+          if (view === undefined || view.status === "unavailable") return missing();
+          return { ...textReply("支付宝收款码查询结果。 / Alipay collection QR result.", "completed"),
+            artifactParts: [{ kind: "data", data: { type: ALIPAY_QR_REQUEST, version: 1,
+              agreement_id: binding.agreement_id, ...view } }] };
+        } catch { return missing(); }
+      }
       if (hasBuyerFollowupQuery(inquirySubject)) {
         const query = buyerFollowupQuery(inquirySubject);
         const missing = () => textReply("无法查询该确认回执。 / Follow-up unavailable.", "completed");

@@ -50,6 +50,11 @@ import { HttpMessageSignatureVerifier } from "../src/trust/identity/auth-verifie
 import * as pinnedTransport from "../src/merchant-gateway/pinned-fetch.js";
 import { createFileProductSource, bindProductTableToCatalog } from "../src/cloud/product-source.js";
 import { ShoppingCliCatalogSource } from "../src/discovery/catalog-source/index.js";
+import { createAlipayQrView } from "../src/cloud/alipay-collection-http.js";
+import { A2ANegotiator } from "../src/buyer-core/a2a-negotiator.js";
+import { KiwiBuyerService } from "../src/buyer-core/service.js";
+import { TaskApprovalStore } from "../src/buyer-core/store.js";
+import { buildKiwiTools } from "../src/mcp/tools.js";
 import type { CatalogSearchQuery } from "../src/discovery/catalog-source/types.js";
 import type { ReadRequestOptions } from "../src/net/request-budget.js";
 
@@ -360,10 +365,18 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
   const merchantApprovals = new NegotiationApprovalStore(trackedMkdtemp("kiwi-alipay-merchant-"),
     () => new Date(approvalTime).toISOString());
   const signer = generateA2aSigningIdentity("test-independent-buyer");
-  const verifier = new HttpMessageSignatureVerifier({ resolver: (keyid) => keyid === signer.keyid ? {
-    ...signer,
-    profile: { identity: "buyer:independent-test", role: "buyer", trustLevel: "T0" },
-  } : undefined });
+  const otherSigner = generateA2aSigningIdentity("test-other-buyer");
+  const verifier = new HttpMessageSignatureVerifier({ resolver: (keyid) => {
+    if (keyid === signer.keyid) return { ...signer,
+      profile: { identity: "buyer:independent-test", role: "buyer", trustLevel: "T0" } };
+    if (keyid === otherSigner.keyid) return { ...otherSigner,
+      profile: { identity: "buyer:other-test", role: "buyer", trustLevel: "T0" } };
+    return undefined;
+  } });
+  const collection = { enabled: true, version: COLLECTION_VERSION, recipient: "张三示例",
+    qrPngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bj0AAAAASUVORK5CYII=" };
+  const qrView = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => collection })!;
+  const issueQr = vi.fn(qrView.issue);
   const requests: CapturedInbound[] = [];
   const stack = await startTestA2aStack({
     capture: requests,
@@ -379,7 +392,7 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
     } },
     merchantPolicy: { price_floors: { "sku-001": 810 }, sku_max_discount_percent: { "sku-001": 4 } },
     negotiationApprovals: merchantApprovals,
-    alipayCollection: { origin, current: () => ({ enabled: true, version: COLLECTION_VERSION, recipient: "张三示例" }) },
+    alipayCollection: { origin, current: () => collection, requestQr: issueQr },
   });
   stacks.push(stack);
   // Simulate an HTTPS reverse proxy locally while keeping the exact public authority
@@ -394,8 +407,66 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
   vi.stubGlobal("fetch", proxyFetch);
   vi.spyOn(pinnedTransport, "createPinnedFetch").mockImplementation(() => proxyFetch);
   const buyer = setupBuyer(stack.catalogUrl, { alipayCollectionAvailable, outboundSigner: createA2aOutboundSigner(signer), vault });
-  return { buyer, merchantApprovals, requests, advanceApprovals: (ms: number) => { approvalTime += ms; } };
+  return { buyer, merchantApprovals, requests, issueQr, collection,
+    negotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(signer), fetchImpl: proxyFetch }),
+    otherNegotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(otherSigner), fetchImpl: proxyFetch }),
+    advanceApprovals: (ms: number) => { approvalTime += ms; } };
 }
+
+it("serves the merchant QR on request after an ordinary signed agreement without handoff", async () => {
+  const { buyer, merchantApprovals, negotiator, otherNegotiator, issueQr, collection } = await startSignedAlipayStack();
+  const taskId = await createReadyTask(buyer.store, {
+    intent: { category: "sku-001", quantity: 2, target_unit_price: 750 },
+    constraints: { max_total_price: 1620 },
+  });
+  const negotiate = buyer.getTool("negotiate_buyer_task");
+  expect(toolText(await negotiate.execute("neg-1", { task_id: taskId }))).toContain("merchant_approval_pending");
+  const pending = merchantApprovals.list("pending")[0]!;
+  const endpoint = "https://1.1.1.1/";
+  expect(await negotiator.requestAlipayQr(endpoint, {
+    negotiation_id: pending.negotiation_id, agreement_id: "missing", accepted_offer_id: "missing",
+    terms_digest: `sha256:${"0".repeat(64)}`,
+  })).toEqual({ status: "unavailable" });
+  merchantApprovals.approve({ approval_id: pending.approval_id, approved_minor: 81_000 });
+  expect(toolText(await negotiate.execute("neg-2", { task_id: taskId }))).toContain("selected_nonbinding");
+  expect(issueQr).not.toHaveBeenCalled();
+  const snapshot = buyer.store.taskEvents(taskId).find(event => event.payload.agreement_id && event.payload.terms_digest)!.payload;
+  expect(snapshot.agreed_terms).not.toHaveProperty("kiwi_alipay_collection");
+  const binding = {
+    agreement_id: String(snapshot.agreement_id), negotiation_id: String(snapshot.negotiation_id),
+    accepted_offer_id: String(snapshot.accepted_offer_id), terms_digest: String(snapshot.terms_digest),
+  };
+  expect(await otherNegotiator.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
+  expect(await negotiator.requestAlipayQr(endpoint, { ...binding, agreement_id: "different" })).toEqual({ status: "unavailable" });
+  expect(issueQr).not.toHaveBeenCalled();
+
+  const store = new TaskApprovalStore({ dbPath: ":memory:" });
+  try {
+    const timestamp = new Date().toISOString();
+    store.createTask({ task_id: "task-mcp", task_kind: "request_quotes", status: "succeeded",
+      idempotency_key: "qr", created_at: timestamp, updated_at: timestamp, resumable: true, owner_hash: "owner-qr", payload: "{}" });
+    store.addCandidate("task-mcp", { candidate_id: "candidate-qr", merchant_id: "merchant-qr", status: "succeeded",
+      retryable: false, provenance: { a2a_endpoint: endpoint } });
+    store.createAgreement({ agreement_id: "agreement-mcp", task_id: "task-mcp", created_at: timestamp,
+      payload: JSON.stringify({ task_id: "task-mcp", accepted_candidate_id: "candidate-qr", merchant_agreement: binding }) });
+    const service = new KiwiBuyerService({ store, negotiator, principal: "company:qr", buyerAgentId: "buyer:qr",
+      sessionId: "session:qr", sessionOwner: "owner-qr", delegationPolicy: {} });
+    const tools = buildKiwiTools(service, "legacy13", { collectionQr: true });
+    const read = tools.find(tool => tool.name === "kiwi_get_agreement")!;
+    await read.handle({ agreement_id: "agreement-mcp" });
+    expect(issueQr).not.toHaveBeenCalled();
+    const tool = tools.find(tool => tool.name === "kiwi_request_collection_qr")!;
+    const result = await tool.handle({ agreement_id: "agreement-mcp" });
+    expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("https://1.1.1.1/collect/alipay/qr#") });
+    expect(issueQr).toHaveBeenCalledWith(binding.agreement_id);
+    expect(JSON.stringify(result)).not.toContain(collection.qrPngBase64);
+    const native = await buyer.getTool("request_collection_qr").execute("request-qr", { task_id: taskId });
+    expect(native.details).toMatchObject({ status: "available" });
+    expect(buyer.ledger.events(binding.negotiation_id)).toHaveLength(0);
+    collection.enabled = false;
+    expect(await service.requestAgreementAlipayQr("agreement-mcp")).toEqual({ status: "not_configured" });
+  } finally { store.close(); }
+});
 
 it("resumes a signed native task after merchant approval and hands off exactly the accepted collection", async () => {
     const { buyer, merchantApprovals, requests } = await startSignedAlipayStack();

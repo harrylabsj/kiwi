@@ -70,7 +70,7 @@ async function main(){
   const shutdown=()=>{controller.abort();server?.shutdown()};
   process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);
   try{
-    server=startProductionMcpServer({input:process.stdin,output:process.stdout,baseline,deferPreparation:process.env.KIWI_EXPERT_DEFER_PREPARE==='1',
+    server=startProductionMcpServer({input:process.stdin,output:process.stdout,baseline,collectionQr:true,deferPreparation:process.env.KIWI_EXPERT_DEFER_PREPARE==='1',
       // Fixed status records use stderr only; stdout remains newline-delimited MCP JSON-RPC.
       onStatus:code=>{if(['PREPARING','READY','FAILED_PREPARE','FAILED_BACKEND','TIMEOUT_PREPARE','TIMEOUT_BACKEND','FAILED_RUNTIME','BACKEND_EXITED','BACKEND_FAILED','STOPPED'].includes(code))process.stderr.write(`KIWI_STATUS:${code}\n`)},
       onProtocolDiagnostic:event=>{
@@ -95,7 +95,7 @@ async function main(){
       },
       activate:async(prepared,{signal,clientCapabilities,onMessage})=>{
         const startupSignal=AbortSignal.any([signal,controller.signal]),deadlineEpochMs=startupDeadlineEpochMs??Date.now()+600_000;
-        return startBackendWithPreparedLock({storeDirectory:store,prepared,verificationOptions:{nodeBinary,pythonBinary},signal:startupSignal,deadlineEpochMs,backendFactory:selected=>startVerifiedBackend({nodeBinary,sessionDirectory:selected.sessionDirectory,dataDirectory:pluginData,buyerEntry,baseline,clientCapabilities,onMessage,timeoutMs:Math.min(15000,Math.max(1,deadlineEpochMs-Date.now())),sourceRoot:packageRoot,environment:backendEnvironment,signal:startupSignal})});
+        return startBackendWithPreparedLock({storeDirectory:store,prepared,verificationOptions:{nodeBinary,pythonBinary},signal:startupSignal,deadlineEpochMs,backendFactory:selected=>startVerifiedBackend({nodeBinary,sessionDirectory:selected.sessionDirectory,dataDirectory:pluginData,buyerEntry,baseline,collectionQr:true,clientCapabilities,onMessage,timeoutMs:Math.min(15000,Math.max(1,deadlineEpochMs-Date.now())),sourceRoot:packageRoot,environment:backendEnvironment,signal:startupSignal})});
       },
     });
     await server.done;

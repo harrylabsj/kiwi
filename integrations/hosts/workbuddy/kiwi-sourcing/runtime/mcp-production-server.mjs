@@ -2,9 +2,9 @@ import {createInterface} from 'node:readline';
 import {randomUUID} from 'node:crypto';
 import {PREPARE_ERROR_MESSAGES} from './prepare-error-codes.mjs';
 
-import {toolNames} from './tool-contract.mjs';
+import {COLLECTION_QR_TOOL,collectionQrTool,toolNames} from './tool-contract.mjs';
 const PROTOCOL='2025-06-18';
-const READ_ONLY_TOOLS=new Set(['kiwi_search','kiwi_get_task','kiwi_get_agreement','kiwi_list_follows','kiwi_get_follow_updates','kiwi_get_procurement','kiwi_get_comparison']);
+const READ_ONLY_TOOLS=new Set(['kiwi_search','kiwi_get_task','kiwi_get_agreement','kiwi_list_follows','kiwi_get_follow_updates','kiwi_get_procurement','kiwi_get_comparison',COLLECTION_QR_TOOL]);
 const LOCAL_CASE_OPERATIONS = new Set(['register_group', 'create', 'revise', 'record_external_decision', 'set_state']);
 function canWaitForBackend(profile, name, args) {
   if (READ_ONLY_TOOLS.has(name)) return true;
@@ -19,7 +19,7 @@ const responseError=(id,code,message)=>({jsonrpc:'2.0',id,error:{code,message}})
 // Transparent MCP transport only. Business policy, scope, approval, and action
 // outcomes belong to the verified Kiwi backend / calling expert. This adapter
 // must not invent approval, call kiwi_approve, or block a listed business tool.
-export function startProductionMcpServer({input,output,baseline,prepare,activate,profile='legacy13',serverName='kiwi-sourcing-production-launcher',onStatus=()=>{},onProtocolDiagnostic=()=>{},backendRequestTimeoutMs=30000,toolTimeoutMs=30000,prepareWaitTimeoutMs=25000,deferPreparation=false}){
+export function startProductionMcpServer({input,output,baseline,prepare,activate,profile='legacy13',collectionQr=false,serverName='kiwi-sourcing-production-launcher',onStatus=()=>{},onProtocolDiagnostic=()=>{},backendRequestTimeoutMs=30000,toolTimeoutMs=30000,prepareWaitTimeoutMs=25000,deferPreparation=false}){
   const KNOWN=new Set(toolNames(profile));
   if(!input||!output||!Array.isArray(baseline)||baseline.length!==KNOWN.size||typeof prepare!=='function'||typeof activate!=='function'||backendRequestTimeoutMs<1||toolTimeoutMs<1||prepareWaitTimeoutMs<0||prepareWaitTimeoutMs>=30000)throw new Error('SERVER_ARGUMENT_INVALID');
   const baselineByName=new Map(baseline.map(tool=>[tool?.name,tool]));
@@ -118,6 +118,10 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
   // duplicated backend response can therefore never satisfy a later host
   // request that legally reuses the original host id.
   async function sendToolCall(pending){
+    if(pending.message.params.name===COLLECTION_QR_TOOL&&backend.collectionQr!==true){
+      answerTool(pending.id,{content:[{type:'text',text:JSON.stringify({status:'unavailable'})}]});
+      return;
+    }
     const backendId=`kiwi-tool:${randomUUID()}`,callKey=`${typeof pending.id}:${String(pending.id)}`;
     pending.backendId=backendId;backendToolIds.set(backendKey(backendId),callKey);
     try{await sendBackend({...pending.message,id:backendId})}
@@ -188,11 +192,13 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
     if(message.method==='ping'){emit({jsonrpc:'2.0',id:message.id,result:{}});return}
     if(message.method==='tools/list'){
       if(phase==='failed'){emit({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:preparationErrorMessage,data:{code:preparationCode}}});return}
-      emit({jsonrpc:'2.0',id:message.id,result:{tools:structuredClone(baseline)}});return;
+      const tools=structuredClone(baseline);
+      if(collectionQr)tools.push(collectionQrTool());
+      emit({jsonrpc:'2.0',id:message.id,result:{tools}});return;
     }
     if(message.method==='tools/call'){
       const name=message.params?.name,args=message.params?.arguments??{};
-      if(typeof name!=='string'||!KNOWN.has(name)||!args||typeof args!=='object'||Array.isArray(args)){emit(responseError(message.id,-32602,'Invalid tool request'));return}
+      if(typeof name!=='string'||(!KNOWN.has(name)&&!(collectionQr&&name===COLLECTION_QR_TOOL))||!args||typeof args!=='object'||Array.isArray(args)){emit(responseError(message.id,-32602,'Invalid tool request'));return}
       if(Buffer.byteLength(JSON.stringify(message))>256*1024){emit({jsonrpc:'2.0',id:message.id,result:unavailable('Tool request exceeds the supported size; action stopped.')});return}
       if(deferPreparation&&!runTask&&!stopped)runTask=run();
       const callKey=`${typeof message.id}:${String(message.id)}`;if(activeToolCalls.has(callKey)){fail('DUPLICATE_REQUEST_ID');return}

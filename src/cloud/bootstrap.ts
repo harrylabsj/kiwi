@@ -43,7 +43,8 @@ import { InquiryNonceStore, type NonceScope, type NonceStoreUnavailable } from "
 import { ALIPAY_QR_MAX_BYTES, ALIPAY_QR_MAX_SIDE, AlipayCollectionStore } from "../merchant-core/collection/alipay-store.js";
 import { NegotiationApprovalStore } from "../a2a/server/negotiation-approvals.js";
 import { createNegotiationOps } from "../merchant/negotiation-ops.js";
-import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, hasAlipayReadSignature } from "./alipay-collection-http.js";
+import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, createAlipayQrView, hasAlipayReadSignature } from "./alipay-collection-http.js";
+import { ALIPAY_QR_VIEW_PATH } from "../handoff/alipay-qr-request.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 import { closeDatabase, closeHttpServer, createCleanup, CleanupError } from "../lifecycle/close.js";
@@ -631,6 +632,7 @@ export async function bootstrapCloudRuntime(
     };
   }
   let collectionStore: AlipayCollectionStore | undefined;
+  let alipayQr: ReturnType<typeof createAlipayQrView>;
   const authVerifier = createA2aAuthVerifier({
     mode: config.a2aAuth.mode,
     ...(bearerToken !== undefined ? { bearerToken } : {}),
@@ -720,7 +722,8 @@ export async function bootstrapCloudRuntime(
     dataDir: config.dataDir,
     authVerifier,
     ...(config.a2aAuth.mode === "signature" && new URL(config.publicOrigin).protocol === "https:" ? {
-      alipayCollection: { origin: config.publicOrigin, current: () => collectionStore?.current() },
+      alipayCollection: { origin: config.publicOrigin, current: () => collectionStore?.current(),
+        requestQr: (agreementId) => alipayQr?.issue(agreementId) ?? { status: "unavailable" } },
     } : {}),
     ...(a2aSigningIdentity !== undefined ? { signingIdentity: a2aSigningIdentity } : {}),
     ...(fileProductSource !== undefined ? { productSource: {
@@ -1127,6 +1130,10 @@ export async function bootstrapCloudRuntime(
     const reconciliationStore = new WorkbenchReconciliationStore({ db: managementDb });
     const clockSafety = new ClockSafetyStore({ db: managementDb, alerts: reconciliationStore });
     const workbenchCursorKey = loadOrCreateFeedCursorKey(config.dataDir);
+    if (collectionStore !== undefined && !config.a2aKillSwitch) {
+      alipayQr = createAlipayQrView({ origin: config.publicOrigin, key: workbenchCursorKey,
+        current: () => collectionStore?.current() });
+    }
     const feedStore = new MerchantFeedStore({
       db: managementDb,
       cursorKey: workbenchCursorKey,
@@ -1284,7 +1291,13 @@ export async function bootstrapCloudRuntime(
       lookup: core.resolveAlipayCollection,
       current: () => collectionStore?.current(),
     });
-    alipayLandingHandler = alipay?.landing;
+    if (alipay !== undefined) {
+      alipayLandingHandler = (request, response) => {
+        const pathname = new URL(request.url ?? "/", "http://buyer.internal").pathname;
+        if (pathname === ALIPAY_QR_VIEW_PATH && alipayQr !== undefined) alipayQr.page(request, response);
+        else alipay.landing(request, response);
+      };
+    }
     buyerHandler = (request, response) => {
       const pathname = new URL(request.url ?? "/", "http://buyer.internal").pathname;
       if (pathname === ALIPAY_PRIVATE_PATH && alipay !== undefined) alipay.privateDetails(request, response);

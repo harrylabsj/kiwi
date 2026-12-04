@@ -3,9 +3,12 @@
  */
 
 import { NONCE_RETRY_AFTER_SECONDS } from "../trust/identity/nonce.js";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CloudRequestListener } from "./http-router.js";
 import { DEFAULT_COVERED_COMPONENTS, parseSignatureInput } from "../trust/identity/index.js";
+import { assertSafeTargetUrl } from "../a2a/client/url-policy.js";
+import { ALIPAY_QR_VIEW_PATH, type AlipayQrView } from "../handoff/alipay-qr-request.js";
 
 export const ALIPAY_PRIVATE_PATH = "/buyer/v1/collection/alipay";
 export const ALIPAY_LANDING_PREFIX = "/collect/alipay/";
@@ -131,4 +134,80 @@ export function createAlipayCollectionHttp(options: Options): { landing: CloudRe
     });
   };
   return { landing, privateDetails };
+}
+
+const QR_LINK_TTL_MS = 15 * 60 * 1000;
+const QR_TOKEN = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/;
+// A fragment keeps the token out of HTTP URLs and ordinary access logs.
+const QR_OPEN_SCRIPT = `const token = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+if (/^[A-Za-z0-9_.-]{1,512}$/.test(token)) {
+  const form = document.getElementById("qr-form");
+  form.elements.namedItem("token").value = token;
+  form.submit();
+}`;
+const QR_OPEN_HASH = createHash("sha256").update(QR_OPEN_SCRIPT).digest("base64");
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function createAlipayQrView(options: {
+  origin: string;
+  key: Buffer;
+  current: Options["current"];
+  now?: () => number;
+}): { issue: (agreementId: string) => AlipayQrView; page: CloudRequestListener } | undefined {
+  let origin: URL;
+  try { origin = assertSafeTargetUrl(options.origin, { allowLoopback: false }); }
+  catch { return undefined; }
+  if (origin.protocol !== "https:" || origin.href !== `${origin.origin}/`) return undefined;
+  const now = options.now ?? Date.now;
+  const sign = (payload: string) => createHmac("sha256", options.key)
+    .update(`kiwi-alipay-qr-v1\0${origin.origin}\0${payload}`).digest("base64url");
+  const issue = (agreementId: string): AlipayQrView => {
+    const config = options.current();
+    if (config?.enabled !== true || config.qrPngBase64 === undefined) return { status: "not_configured" };
+    const expiry = now() + QR_LINK_TTL_MS;
+    const payload = Buffer.from(JSON.stringify([agreementId, config.version, expiry])).toString("base64url");
+    return { status: "available", url: `${origin.origin}${ALIPAY_QR_VIEW_PATH}#${payload}.${sign(payload)}`,
+      expires_at: new Date(expiry).toISOString() };
+  };
+
+  const page: CloudRequestListener = (req, res) => {
+    const html = (status: number, content: string, policy: string) => {
+      res.writeHead(status, { ...PRIVATE_HEADERS, "content-type": "text/html; charset=utf-8",
+        "content-security-policy": `${PRIVATE_HEADERS["content-security-policy"]}; ${policy}` });
+      res.end(req.method === "HEAD" ? undefined :
+        `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>支付宝收款码</title><main>${content}</main></html>`);
+    };
+    if (req.method === "GET" || req.method === "HEAD") {
+      html(200, '<p>请使用买家收到的完整链接查看收款码。</p>' +
+        '<form id="qr-form" method="post"><input type="hidden" name="token"></form>' +
+        `<script>${QR_OPEN_SCRIPT}</script>`, `script-src 'sha256-${QR_OPEN_HASH}'; form-action 'self'`);
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { ...PRIVATE_HEADERS, allow: "GET, HEAD, POST" }).end();
+      return;
+    }
+    const unavailable = () => html(404, "<p>收款码链接不可用，请在原协议重新索取。</p>", "form-action 'none'");
+    void (async () => {
+      const raw = await readBinding(req);
+      const token = raw === undefined ? null : new URLSearchParams(raw.toString("utf8")).get("token");
+      const match = token !== null && token.length <= 512 ? QR_TOKEN.exec(token) : null;
+      if (match === null || !timingSafeEqual(Buffer.from(match[2]!), Buffer.from(sign(match[1]!)))) {
+        return unavailable();
+      }
+      const [agreementId, version, expiry] = JSON.parse(Buffer.from(match[1]!, "base64url").toString("utf8")) as [string, string, number];
+      const config = options.current();
+      if (!(expiry > now()) || config?.enabled !== true || config.version !== version || config.qrPngBase64 === undefined) {
+        return unavailable();
+      }
+      html(200, `<h1>商家提供的支付宝收款码</h1><p>收款方：${escapeHtml(config.recipient)}</p><p>协议号：${escapeHtml(agreementId)}</p>` +
+        `<img width="280" alt="支付宝收款码" src="data:image/png;base64,${escapeHtml(config.qrPngBase64)}">` +
+        "<p>付款前请与商家核对收款方和应付金额，随后在支付宝自行付款。</p>", "img-src data:; form-action 'none'");
+    })().catch(() => { if (!res.headersSent) unavailable(); else res.destroy(); });
+  };
+  return { issue, page };
 }

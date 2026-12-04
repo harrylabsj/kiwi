@@ -95,6 +95,7 @@ Buyer 只经 catalog 发现商家，再通过 A2A 直连 merchant；不要检查
 ## 授权与错误处理
 
 - `kiwi_accept_agreement` 和 `kiwi_handoff` 默认需要用户授权；不得让模型自行批准。
+- 买家在协议达成后询问如何付款或索取收款码时，先用已达成协议的 ID 调用 `kiwi_request_collection_qr`。原生会话可用 `request_collection_qr` 并传原任务 ID。有可用链接时优先提供，确认买家自行在支付宝核对并付款。
 - `authorization_denied`、`approval_denied` 是硬拒绝，不要自动重试。
 - `task_not_found`、`task_expired` 需要重新查询或重新询价。
 - `merchant_inquiry_unavailable` 表示该商家仅有第 0 版公开资料、未开通实时询价；

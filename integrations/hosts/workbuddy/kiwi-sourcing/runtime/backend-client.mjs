@@ -3,7 +3,7 @@ import {createInterface} from 'node:readline';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,realpathSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {dirname,join,delimiter,isAbsolute} from 'node:path';
-import {checkToolContract} from './tool-contract.mjs';
+import {COLLECTION_QR_TOOL,checkToolContract} from './tool-contract.mjs';
 import {selectEnvironment} from './environment-policy.mjs';
 
 const PROTOCOL='2025-06-18';
@@ -35,7 +35,7 @@ function writeLine(stream,line){return new Promise((resolve,reject)=>{
   try{if(stream.write(line+'\n')){cleanup();resolve()}else stream.once('drain',()=>{cleanup();resolve()})}catch(e){cleanup();reject(e)}
 })}
 
-export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendHome=sessionDirectory,dataDirectory,buyerEntry,baseline,profile='legacy13',clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
+export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendHome=sessionDirectory,dataDirectory,buyerEntry,baseline,profile='legacy13',collectionQr=false,clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
   if(![nodeBinary,sessionDirectory,sourceRoot,backendHome].every(value=>isAbsolute(value??''))||!Array.isArray(baseline)||typeof onMessage!=='function'||!environment||typeof environment!=='object')throw new Error('BACKEND_ARGUMENT_INVALID');
   if(signal?.aborted)throw new Error('BACKEND_CANCELLED');
   if(realpathSync(sourceRoot)!==sourceRoot)throw new Error('BACKEND_SOURCE_ROOT_INVALID');
@@ -46,6 +46,7 @@ export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendH
   // 其次用户 HOME；准备缓存目录随版本变化，只能作为最后兜底。
   const buyerIdDirectory=isAbsolute(dataDirectory??'')?join(dataDirectory,'identity'):(isAbsolute(environment.HOME??'')?join(environment.HOME,'.kiwi'):sessionDirectory);
   const env={...selectEnvironment(environment,'backend'),KIWI_BUYER_TOOL_PROFILE:profile,HOME:backendHome,TMPDIR:backendHome,PATH:[dirname(nodeBinary),'/usr/bin','/bin'].join(delimiter),PYTHONDONTWRITEBYTECODE:'1'};
+  if (collectionQr) env.KIWI_MCP_COLLECTION_QR = '1';
   // Pass attribution explicitly, never from the inherited environment. Older Core builds ignore it.
   if(buyerEntry!==undefined)env.KIWI_CATALOG_BUYER_ENTRY=buyerEntry;
   const child=spawn(nodeBinary,[cli,'mcp','serve','--principal','workbuddy:local','--agent','buyer-agent:workbuddy','--buyer-id',catalogBuyerId(buyerIdDirectory),'--a2a-timeout-ms','15000'],{env,stdio:['pipe','pipe','pipe']});
@@ -97,6 +98,8 @@ export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendH
     const listed=await request('tools/list',{});
     if(listed.error||!Array.isArray(listed.result?.tools))throw new Error('BACKEND_TOOL_LIST_INVALID');
     checkToolContract(baseline,listed.result.tools,profile);
-    return {send:sendToChild,done,stop,toolCount:listed.result.tools.length,protocolVersion:initialized.result.protocolVersion};
+    const supportsCollectionQr = listed.result.tools.some(tool => tool.name === COLLECTION_QR_TOOL);
+    return {send:sendToChild,done,stop,toolCount:listed.result.tools.length - Number(supportsCollectionQr),
+      collectionQr:supportsCollectionQr,protocolVersion:initialized.result.protocolVersion};
   }catch(error){stop();throw error}
 }

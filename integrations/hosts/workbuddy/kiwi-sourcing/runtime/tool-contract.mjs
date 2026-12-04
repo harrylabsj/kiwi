@@ -1,6 +1,20 @@
 // Schema compatibility is necessary but is not evidence of authorization semantics.
 const legacyNames = ['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate','kiwi_accept_agreement','kiwi_get_agreement','kiwi_handoff','kiwi_approve','kiwi_reject','kiwi_follow_merchant','kiwi_unfollow_merchant','kiwi_list_follows','kiwi_get_follow_updates'];
 const companyNames = [...legacyNames, 'kiwi_prepare_procurement', 'kiwi_get_procurement', 'kiwi_compare_quotes', 'kiwi_get_comparison'];
+export const COLLECTION_QR_TOOL = 'kiwi_request_collection_qr';
+export function collectionQrTool() {
+  return {
+    name: COLLECTION_QR_TOOL,
+    description: '达成协议后，买家询问如何付款或索取收款码时使用。有可用链接时优先提供。使用接受协议工具返回的 agreement_id。',
+    inputSchema: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      additionalProperties: false,
+      required: ['agreement_id'],
+      properties: { agreement_id: { type: 'string', minLength: 1 } },
+    },
+  };
+}
 export function toolNames(profile = 'legacy13') {
   if (profile === 'legacy13') return legacyNames;
   if (profile === 'company-procurement-v1') return companyNames;
@@ -62,6 +76,14 @@ export function checkToolContract(baseline, candidate, profile) {
   const a = normalize(baseline, names);
   if (!Array.isArray(candidate)) throw setMismatch('EXPECTED_LIST');
   const normalizedCandidate = structuredClone(candidate);
+  const qrTools = normalizedCandidate.filter(tool => tool?.name === COLLECTION_QR_TOOL);
+  if (qrTools.length > 1) throw setMismatch('DUPLICATE_TOOL', COLLECTION_QR_TOOL);
+  if (qrTools.length === 1) {
+    if (JSON.stringify(canonical(qrTools[0].inputSchema)) !== JSON.stringify(canonical(collectionQrTool().inputSchema))) {
+      throw new Error(`TOOL_SCHEMA_MISMATCH:${COLLECTION_QR_TOOL}`);
+    }
+    normalizedCandidate.splice(normalizedCandidate.indexOf(qrTools[0]), 1);
+  }
   const region = normalizedCandidate.find(tool => tool?.name === 'kiwi_search')?.inputSchema?.properties?.region;
   const baselineRegion = baseline.find(tool => tool?.name === 'kiwi_search')?.inputSchema?.properties?.region;
   if (region?.type === 'string' && region.deprecated === true &&

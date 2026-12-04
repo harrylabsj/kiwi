@@ -80,6 +80,7 @@ async function main() {
     output: process.stdout,
     baseline,
     profile,
+    collectionQr: true,
     serverName,
     onStatus: code => process.stderr.write(`KIWI_STATUS:${code}\n`),
     prepare: async () => {
@@ -102,6 +103,7 @@ async function main() {
       buyerEntry,
       baseline,
       profile,
+      collectionQr: true,
       clientCapabilities,
       onMessage,
       sourceRoot,

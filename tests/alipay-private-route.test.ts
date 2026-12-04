@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
 import { expect, test, vi } from "vitest";
-import { createAlipayCollectionHttp, hasAlipayReadSignature } from "../src/cloud/alipay-collection-http.js";
+import { createAlipayCollectionHttp, createAlipayQrView, hasAlipayReadSignature } from "../src/cloud/alipay-collection-http.js";
 import { generateA2aSigningIdentity, resolveA2aSignatureResolver } from "../src/a2a/signing-key.js";
 import { HttpMessageSigner, HttpMessageSignatureVerifier, InMemoryNonceStore } from "../src/trust/identity/index.js";
 import { createNativeAlipayReader, openPrivateAlipayView } from "../src/agent/alipay-native-view.js";
@@ -152,4 +152,50 @@ test("私有浏览器页不会被 HEAD 探测消费，仅显示一次，不缓�
     expect(page).toContain(collection.account);
     await expect(fetch(url)).rejects.toThrow();
   });
+});
+
+test("协议收款码查看页需要有效的链接，换码、停用和过期即时生效", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bj0AAAAASUVORK5CYII=";
+  let time = Date.parse("2026-12-04T09:00:00Z");
+  const active: typeof collection & { qrPngBase64?: string } = { ...collection, recipient: "<测试商户>" };
+  const qr = createAlipayQrView({ origin: "https://merchant.example", key: Buffer.alloc(32, 42),
+    current: () => active, now: () => time })!;
+  expect(qr.issue("agr-qr")).toEqual({ status: "not_configured" });
+  active.qrPngBase64 = png;
+  const issued = qr.issue("agr-qr");
+  if (issued.status !== "available") throw new Error("QR fixture not enabled");
+  const link = new URL(issued.url);
+  const server = createServer(qr.page).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("missing test address");
+    const url = `http://127.0.0.1:${address.port}${link.pathname}`;
+    const landing = await fetch(url);
+    expect(landing.headers.get("content-security-policy")).toContain("script-src 'sha256-");
+    expect(await landing.text()).not.toContain(png);
+    const readQr = (token: string) => fetch(url, { method: "POST", body: new URLSearchParams({ token }) });
+    const token = link.hash.slice(1);
+    expect((await readQr("")).status).toBe(404);
+    expect((await readQr(`${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`)).status).toBe(404);
+    const view = await readQr(token);
+    expect(view.status).toBe(200);
+    expect(view.headers.get("cache-control")).toBe("no-store");
+    const page = await view.text();
+    expect(page).toContain(`src="data:image/png;base64,${png}"`);
+    expect(page).toContain("&lt;测试商户&gt;");
+    expect(page).toContain("agr-qr");
+    expect(page).not.toContain(collection.account);
+    active.version = "replacement";
+    expect((await readQr(token)).status).toBe(404);
+    active.version = version;
+    active.enabled = false;
+    expect((await readQr(token)).status).toBe(404);
+    active.enabled = true;
+    time = Date.parse(issued.expires_at);
+    expect((await readQr(token)).status).toBe(404);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

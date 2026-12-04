@@ -55,6 +55,7 @@ import { McpError } from "./errors.js";
 import type { MerchantReplyExtensions } from "./a2a-merchant-extensions.js";
 import type { BuyerFollowupView } from "./a2a-buyer-followups.js";
 import { assertGenericA2AAcceptTerms, assertGenericA2AAgreement, assertNoAlipayAccept } from "./a2a-accept-terms.js";
+import { parseAlipayQrAgreement, type AlipayQrAgreement, type AlipayQrView } from "../handoff/alipay-qr-request.js";
 import {
   failedSearchDiagnostics,
   legacySearchDiagnostics,
@@ -328,6 +329,7 @@ export interface Negotiator {
     summary?: string;
     context?: ProtocolTaskContext;
   }): Promise<{ agreement: Record<string, unknown>; receiptBinding?: string }>;
+  requestAlipayQr?(endpoint: string, agreement: AlipayQrAgreement): Promise<AlipayQrView>;
 }
 
 export interface KiwiBuyerServiceOptions {
@@ -1998,6 +2000,20 @@ export class KiwiBuyerService {
       throw new McpError("agreement_not_found", `agreement ${agreementId} not found`);
     }
     return { agreement: this.parsePayload(stored.payload) };
+  }
+
+  async requestAgreementAlipayQr(agreementId: string): Promise<AlipayQrView> {
+    const { agreement } = this.getAgreement(agreementId);
+    const binding = parseAlipayQrAgreement(agreement.merchant_agreement);
+    const candidate = typeof agreement.task_id === "string" && this.taskFor(agreement.task_id) !== undefined
+      ? this.store.listCandidates(agreement.task_id).find((item) => item.candidate_id === agreement.accepted_candidate_id)
+      : undefined;
+    const endpoint = asRecord(candidate?.provenance).a2a_endpoint;
+    if (binding === undefined || typeof endpoint !== "string" || this.negotiator?.requestAlipayQr === undefined) {
+      return { status: "unavailable" };
+    }
+    try { return await this.negotiator.requestAlipayQr(endpoint, binding); }
+    catch { return { status: "unavailable" }; }
   }
 
   // ---- Northbound：kiwi_handoff ---------------------------------------------

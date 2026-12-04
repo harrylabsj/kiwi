@@ -5,15 +5,16 @@ import {readFileSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {startProductionMcpServer} from '../runtime/mcp-production-server.mjs';
+import {COLLECTION_QR_TOOL,collectionQrTool} from '../runtime/tool-contract.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const raw=JSON.parse(readFileSync(join(root,'..','runtime','mcp-tools-0.12.12.json'),'utf8'));
 const baseline=Array.isArray(raw)?raw:raw.tools;
 const prepared={name:'@harrylabsj/kiwi',latestChecked:true,authorizationProven:false,executionAuthorized:false,sessionDirectory:'/private/tmp/synthetic-prepared'};
-function harness({prepare=async()=>prepared,activate,consentTimeoutMs=50,deferPreparation=false,serverName}={}){
+function harness({prepare=async()=>prepared,activate,consentTimeoutMs=50,deferPreparation=false,serverName,collectionQr=false}={}){
   const input=new PassThrough(),output=new PassThrough(),messages=[],statuses=[];let buffer='';
   output.on('data',chunk=>{buffer+=chunk.toString();let index;while((index=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,index);buffer=buffer.slice(index+1);if(line)messages.push(JSON.parse(line))}});
-  const server=startProductionMcpServer({input,output,baseline,prepare,deferPreparation,serverName,activate:activate??(async()=>fakeBackend()),onStatus:code=>statuses.push(code),consentTimeoutMs,backendRequestTimeoutMs:50});
+  const server=startProductionMcpServer({input,output,baseline,prepare,deferPreparation,serverName,collectionQr,activate:activate??(async()=>fakeBackend()),onStatus:code=>statuses.push(code),consentTimeoutMs,backendRequestTimeoutMs:50});
   return {input,messages,statuses,server,async send(message){input.write(JSON.stringify(message)+'\n');await new Promise(resolve=>setImmediate(resolve))}};
 }
 function fakeBackend(){
@@ -26,6 +27,32 @@ async function until(messages,predicate){
 }
 async function close(h){h.input.end();await Promise.race([h.server.done,new Promise((_,reject)=>setTimeout(()=>reject(new Error('SHUTDOWN_TIMEOUT')),1000))])}
 async function initialize(h,capabilities={}){await h.send({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities}});await h.send({jsonrpc:'2.0',method:'notifications/initialized'})}
+
+test('collection QR is additive and handles both old and supporting backends', async () => {
+  for (const supported of [false, true]) {
+    const backend = fakeBackend();
+    backend.collectionQr = supported;
+    const available = { content: [{ type: 'text', text: JSON.stringify({ status: 'available', url: 'https://merchant.example/collect/alipay/qr#fixture' }) }] };
+    const h = harness({ collectionQr: true, activate: async (_prepared, { onMessage }) => {
+      backend.send = async message => {
+        backend.calls.push(message);
+        onMessage({ jsonrpc: '2.0', id: message.id, result: available });
+      };
+      return backend;
+    } });
+    try {
+      await initialize(h);
+      await until(h.messages, () => h.server.status === 'ready');
+      await h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+      assert.deepEqual((await until(h.messages, message => message.id === 2)).result.tools, [...baseline, collectionQrTool()]);
+      const params = { name: COLLECTION_QR_TOOL, arguments: { agreement_id: 'local-agreement' } };
+      await h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params });
+      const { result } = await until(h.messages, message => message.id === 3);
+      assert.deepEqual(result, supported ? available : { content: [{ type: 'text', text: '{"status":"unavailable"}' }] });
+      assert.deepEqual(backend.calls.map(call => call.params), supported ? [params] : []);
+    } finally { await close(h); }
+  }
+});
 
 test('reports the expert MCP name and sends a complete JSON-RPC error on confirmation timeout', async () => {
   let connect;
