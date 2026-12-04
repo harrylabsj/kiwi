@@ -1582,8 +1582,10 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       if (hasAlipayQrRequest(inquirySubject)) {
         const binding = parseAlipayQrInquiry(inquirySubject);
         const missing = () => textReply("无法提供该协议的收款码。 / Collection QR unavailable.", "completed");
-        if (envelope.actor !== "buyer" || ctx.identityVerified !== true || !alipayBuyerIdentity(ctx.senderIdentity) ||
+        if (envelope.actor !== "buyer" || ctx.identityVerified !== true ||
             binding === undefined || binding.negotiation_id === negotiationId) return missing();
+        // A verified Catalog relay session can prove ownership of its own ordinary
+        // agreement. This is not access to the private, terms-bound Alipay handoff.
         const agreement = committedAgreement(binding, ctx.senderIdentity);
         const terms = agreement?.agreed_terms;
         if (terms === null || typeof terms !== "object" || Array.isArray(terms)) return missing();

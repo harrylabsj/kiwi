@@ -26,7 +26,9 @@ export function parseAlipayQrAgreement(value: unknown): AlipayQrAgreement | unde
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const { agreement_id, negotiation_id, accepted_offer_id, terms_digest } = value as Record<string, unknown>;
   const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
-  if (!id(agreement_id) || !id(negotiation_id) || !id(accepted_offer_id) ||
+  // BuyerProtocolRecovery uses `neg_${contentDigest(...)}` for durable RFQ IDs.
+  if (typeof negotiation_id !== "string" || (!id(negotiation_id) && !/^neg_sha256:[a-f0-9]{64}$/.test(negotiation_id))) return undefined;
+  if (!id(agreement_id) || !id(accepted_offer_id) ||
       typeof terms_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(terms_digest)) return undefined;
   return { agreement_id, negotiation_id, accepted_offer_id, terms_digest };
 }
