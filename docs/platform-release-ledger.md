@@ -1,6 +1,6 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署均为 2026-12-03（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-12-04（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
 ## npm 与 PyPI
 
@@ -13,6 +13,19 @@
 | PyPI | `shopping-cli` | 3.2.12 | 2026-11-25 回读 PyPI latest=3.2.12（发布链路见当日晚间其他会话记录，本台账只确认 registry 状态）。[PyPI 版本页](https://pypi.org/project/shopping-cli/3.2.12/)。 |
 
 上表确认指定版本曾可查，不代表当前 `latest` 或生产运行版本。`kiwi-catalog-admin` 是私有 Git 发行渠道，不是公开 registry 制品；`0.2.33` 的代码已合入，私有 tag 待单独发行。
+
+## 2026-12-04 kiwi 0.12.45 发布与生产部署
+
+- 发布：portfolio run [47343841748](https://github.com/harrylabsj/kiwi/actions/runs/47343841748)（`publish=true`，channels=`npm,merchant-cloud`，ref `ef1a9100`，经 `kiwi-release` 审批）；npm `@harrylabsj/kiwi` 与 `@harrylabsj/kiwi-merchant-cloud` 的 `latest` 均为 **0.12.45**，`verify-registry` 回读通过。
+- 内容：协议达成后优先返回商家收款码（`f7a81a76`）、签名中继协议下收款码边界与访问修复（`d8b2f78e`、`69f09ad4`）、专家包校验收款码工具（`e1f6044c`）、开通顾问改用随包部署工具（`db7c9ffc`）。
+- 验收：对线上 Veyquo 跑通 search → quote（14907 CNY × 2）→ clarification → preaccept → agreement（`agreement-01a24135-2a4e-7072-be64-7b2e8601e19b`）→ handoff；回执版本 0.12.45，`verify-release-acceptance` 通过。
+- 部署（kiwi-hk）：
+  - 部署前快照 `/home/kiwi-merchant-v2/backups/pre-0.12.45-final-20261204-221418.tgz`（data + config，3.6MB）；
+  - 运行时 `releases/kiwi-0.12.45-20261204-221418`，drop-in `10-kiwi-runtime-0.12.45.conf`，旧 `10-kiwi-runtime-0.12.44.conf` 改名 `.disabled-20261204-221418` 保留回滚；
+  - 工作台 `releases/kiwi-0.12.45-workbench-20261204-221418`，drop-in `10-kiwi-workbench-0.12.45.conf`，旧配置同样保留；
+  - 网关 `/opt/kiwi-gateway/app` 重建为新目录后原子切换（tarball 解包 + `npm install --omit=dev`），旧版保留 `app.prev-20261204-221418`；
+  - catalog 0.5.32 / admin 0.2.32 / shopping-api 3.2.13 未动。
+- 验证：五个服务 active；网关 `/health` 200、OAuth metadata 200、`https://veyquo.com/merchant/` 200；网关/运行时/工作台近 2 分钟 0 错误；部署后端到端复验 agreement `01a2416a-5ae0-7124-88e0-3751be15f58f`（未下单/未付款/未锁库存，复验回执不写回 `build-inputs/`）。
 
 ## 2026-12-03 kiwi 0.12.44 发布与生产部署
 
