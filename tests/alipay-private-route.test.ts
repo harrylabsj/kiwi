@@ -160,9 +160,9 @@ test("协议收款码查看页需要有效的链接，换码、停用和过期�
   const active: typeof collection & { qrPngBase64?: string } = { ...collection, recipient: "<测试商户>" };
   const qr = createAlipayQrView({ origin: "https://merchant.example", key: Buffer.alloc(32, 42),
     current: () => active, now: () => time })!;
-  expect(qr.issue("agr-qr")).toEqual({ status: "not_configured" });
+  expect(await qr.issue("agr-qr")).toEqual({ status: "not_configured" });
   active.qrPngBase64 = png;
-  const issued = qr.issue("agr-qr");
+  const issued = await qr.issue("agr-qr");
   if (issued.status !== "available") throw new Error("QR fixture not enabled");
   const link = new URL(issued.url);
   const server = createServer(qr.page).listen(0, "127.0.0.1");
@@ -172,11 +172,14 @@ test("协议收款码查看页需要有效的链接，换码、停用和过期�
     if (address === null || typeof address === "string") throw new Error("missing test address");
     const url = `http://127.0.0.1:${address.port}${link.pathname}`;
     const landing = await fetch(url);
+    expect(landing.headers.get("kiwi-collection-qr-view")).toBe("1");
     expect(landing.headers.get("content-security-policy")).toContain("script-src 'sha256-");
     expect(await landing.text()).not.toContain(png);
     const readQr = (token: string) => fetch(url, { method: "POST", body: new URLSearchParams({ token }) });
     const token = link.hash.slice(1);
-    expect((await readQr("")).status).toBe(404);
+    const empty = await readQr("");
+    expect(empty.status).toBe(404);
+    expect(empty.headers.get("kiwi-collection-qr-view")).toBe("1");
     expect((await readQr(`${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`)).status).toBe(404);
     const view = await readQr(token);
     expect(view.status).toBe(200);
@@ -197,5 +200,37 @@ test("协议收款码查看页需要有效的链接，换码、停用和过期�
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("WorkBuddy only advertises a QR link when the anonymous landing and form reach Kiwi", async () => {
+  const origin = "https://shop-fixture.app.workbuddy.host";
+  const active = { ...collection, qrPngBase64: "png-fixture" };
+  const kiwiHeaders = { "kiwi-collection-qr-view": "1" };
+  const probeFetch = vi.fn<typeof fetch>();
+  const qr = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => active, probeFetch })!;
+  const denied = { status: "unavailable" };
+  probeFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  expect(await qr.issue("agr-qr")).toEqual(denied);
+  expect(probeFetch).toHaveBeenCalledTimes(1);
+
+  for (const response of [new Response(null, { status: 403 }), new Response(null, { status: 404 })]) {
+    probeFetch.mockResolvedValueOnce(new Response(null, { status: 200, headers: kiwiHeaders }))
+      .mockResolvedValueOnce(response);
+    expect(await qr.issue("agr-qr")).toEqual(denied);
+  }
+  probeFetch.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "/login" } }));
+  expect(await qr.issue("agr-qr")).toEqual(denied);
+  probeFetch.mockResolvedValueOnce(new Response(null, { status: 200, headers: kiwiHeaders }))
+    .mockResolvedValueOnce(new Response(null, { status: 404, headers: kiwiHeaders }));
+  expect(await qr.issue("agr-qr")).toMatchObject({ status: "available", url: expect.stringContaining(`${origin}/collect/alipay/qr#`) });
+  expect(probeFetch.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual(
+    ["GET", "GET", "POST", "GET", "POST", "GET", "GET", "POST"].map((method) => [`${origin}/collect/alipay/qr`, method]),
+  );
+  for (const [, init] of probeFetch.mock.calls) {
+    expect(init).toMatchObject({ credentials: "omit", redirect: "error" });
+    const headers = new Headers(init?.headers);
+    expect(headers.has("cookie") || headers.has("authorization")).toBe(false);
+    expect(init?.body).toBe(init?.method === "POST" ? "token=" : undefined);
   }
 });

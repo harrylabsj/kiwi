@@ -9,6 +9,8 @@ import type { CloudRequestListener } from "./http-router.js";
 import { DEFAULT_COVERED_COMPONENTS, parseSignatureInput } from "../trust/identity/index.js";
 import { assertSafeTargetUrl } from "../a2a/client/url-policy.js";
 import { ALIPAY_QR_VIEW_PATH, type AlipayQrView } from "../handoff/alipay-qr-request.js";
+import { createPinnedFetch } from "../merchant-gateway/pinned-fetch.js";
+import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 
 export const ALIPAY_PRIVATE_PATH = "/buyer/v1/collection/alipay";
 export const ALIPAY_LANDING_PREFIX = "/collect/alipay/";
@@ -138,6 +140,25 @@ export function createAlipayCollectionHttp(options: Options): { landing: CloudRe
 
 const QR_LINK_TTL_MS = 15 * 60 * 1000;
 const QR_TOKEN = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/;
+const QR_VIEW_HEADER = "kiwi-collection-qr-view";
+const QR_VIEW_VERSION = "1";
+
+/** The A2A relay can have gateway access that the buyer's browser does not. */
+async function canOpenWorkbuddyQrPage(url: string, fetchPage: typeof fetch): Promise<boolean> {
+  try {
+    const init = { redirect: "error" as const, credentials: "omit" as const, signal: AbortSignal.timeout(2_000) };
+    const landing = await fetchPage(url, { ...init, method: "GET" });
+    if (landing.status !== 200 || landing.headers.get(QR_VIEW_HEADER) !== QR_VIEW_VERSION) return false;
+    // Exercise the form route too. An empty token is refused by Kiwi and carries
+    // no agreement, share code, or QR data. A gateway-generated 404 is not proof.
+    const submit = await fetchPage(url, { ...init, method: "POST", body: "token=",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(url).origin } });
+    return submit.status === 404 && submit.headers.get(QR_VIEW_HEADER) === QR_VIEW_VERSION;
+  } catch {
+    return false;
+  }
+}
+
 // A fragment keeps the token out of HTTP URLs and ordinary access logs.
 const QR_OPEN_SCRIPT = `const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
@@ -157,26 +178,39 @@ export function createAlipayQrView(options: {
   key: Buffer;
   current: Options["current"];
   now?: () => number;
-}): { issue: (agreementId: string) => AlipayQrView; page: CloudRequestListener } | undefined {
+  probeFetch?: typeof fetch;
+}): { issue: (agreementId: string) => Promise<AlipayQrView>; page: CloudRequestListener } | undefined {
   let origin: URL;
   try { origin = assertSafeTargetUrl(options.origin, { allowLoopback: false }); }
   catch { return undefined; }
   if (origin.protocol !== "https:" || origin.href !== `${origin.origin}/`) return undefined;
+  const viewUrl = `${origin.origin}${ALIPAY_QR_VIEW_PATH}`;
+  const probe = isWorkbuddyAppOrigin(origin)
+    ? options.probeFetch ?? createPinnedFetch({ maxResponseBytes: 8 * 1024 })
+    : undefined;
   const now = options.now ?? Date.now;
   const sign = (payload: string) => createHmac("sha256", options.key)
     .update(`kiwi-alipay-qr-v1\0${origin.origin}\0${payload}`).digest("base64url");
-  const issue = (agreementId: string): AlipayQrView => {
+  const issue = async (agreementId: string): Promise<AlipayQrView> => {
     const config = options.current();
     if (config?.enabled !== true || config.qrPngBase64 === undefined) return { status: "not_configured" };
+    if (probe !== undefined) {
+      if (!(await canOpenWorkbuddyQrPage(viewUrl, probe))) return { status: "unavailable" };
+      const latest = options.current();
+      if (latest?.enabled !== true || latest.version !== config.version || latest.qrPngBase64 === undefined) {
+        return { status: "unavailable" };
+      }
+    }
     const expiry = now() + QR_LINK_TTL_MS;
     const payload = Buffer.from(JSON.stringify([agreementId, config.version, expiry])).toString("base64url");
-    return { status: "available", url: `${origin.origin}${ALIPAY_QR_VIEW_PATH}#${payload}.${sign(payload)}`,
+    return { status: "available", url: `${viewUrl}#${payload}.${sign(payload)}`,
       expires_at: new Date(expiry).toISOString() };
   };
 
   const page: CloudRequestListener = (req, res) => {
     const html = (status: number, content: string, policy: string) => {
       res.writeHead(status, { ...PRIVATE_HEADERS, "content-type": "text/html; charset=utf-8",
+        [QR_VIEW_HEADER]: QR_VIEW_VERSION,
         "content-security-policy": `${PRIVATE_HEADERS["content-security-policy"]}; ${policy}` });
       res.end(req.method === "HEAD" ? undefined :
         `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>支付宝收款码</title><main>${content}</main></html>`);

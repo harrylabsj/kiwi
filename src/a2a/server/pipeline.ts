@@ -52,10 +52,11 @@ import {
   protocolError,
   rateLimited,
   schemaInvalid,
+  type ServerProtocolError,
 } from "./errors.js";
 import { A2AServerThrottle, domainFromUcpProfile, type ThrottleRequest } from "./throttle.js";
 import { hasBuyerFollowupQuery } from "../../merchant-core/support/buyer-followups.js";
-import { hasAlipayQrRequest } from "../../handoff/alipay-qr-request.js";
+import { hasAlipayQrRequest, parseAlipayQrInquiry } from "../../handoff/alipay-qr-request.js";
 import { isQuoteHistoryRecall, parseHistoryQueryExtension } from "../../merchant-core/customer-memory/quote-history.js";
 import type { TrustLevel } from "../../trust/identity/trust-policy.js";
 import { isAnonymousIdentity } from "./identity.js";
@@ -147,6 +148,8 @@ export interface SendMessageCaller {
 export interface SendMessageInput {
   message: unknown;
   contextId?: unknown;
+  /** Internal dispatch context; never populated from client params. */
+  pausedNewInquiry?: ServerProtocolError | undefined;
 }
 
 export interface SendMessageResult {
@@ -456,6 +459,10 @@ export class InboundPipeline {
 
       const inquirySubject = (envelope.payload as { subject?: unknown }).subject;
       const privateAgreementRead = envelope.action === "inquiry" && hasAlipayQrRequest(inquirySubject);
+      if (input.pausedNewInquiry !== undefined) {
+        const binding = privateAgreementRead && envelope.actor === "buyer" ? parseAlipayQrInquiry(inquirySubject) : undefined;
+        if (binding === undefined || binding.negotiation_id === envelope.negotiation_id) throw input.pausedNewInquiry;
+      }
       const privateHistoryRead = envelope.action === "inquiry" &&
         (privateAgreementRead || hasBuyerFollowupQuery(inquirySubject) ||
           parseHistoryQueryExtension(inquirySubject) !== undefined ||

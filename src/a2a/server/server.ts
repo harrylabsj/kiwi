@@ -580,11 +580,17 @@ export class A2AServer {
             const continuing =
               contextId !== undefined && this.pipeline.findTaskByContextId(contextId) !== undefined;
             if (!continuing) {
-              throw new ServerProtocolError({
+              const unavailable = new ServerProtocolError({
                 code: JSONRPC_CODES.UNAVAILABLE,
                 message: `service is not accepting new inquiries (state: ${availability.state})`,
                 data: { state: availability.state, reason: availability.reason },
               });
+              if (availability.state !== "PAUSED" || caller.identityVerified !== true || isOpenInquiryIdentity(caller.identity)) {
+                throw unavailable;
+              }
+              // A signed read of a committed agreement is not a new sales inquiry.
+              // The KNP pipeline must validate and classify it before routing it.
+              return this.handleMessageSendV1(params, caller, ucpAgentProfile, unavailable);
             }
           }
           return this.handleMessageSendV1(params, caller, ucpAgentProfile);
@@ -649,6 +655,7 @@ export class A2AServer {
     params: unknown,
     caller: Caller,
     ucpAgentProfile?: string,
+    pausedNewInquiry?: ServerProtocolError,
   ): Promise<unknown> {
     const p = requireParamsObject(params);
     const rawMessage = p.message as
@@ -681,6 +688,7 @@ export class A2AServer {
     // merchant 已终态化的 taskId 是既有设计（interop 双边流），不受 A2A 通用
     // 消息语义约束。
     if (!hasKnp) {
+      if (pausedNewInquiry !== undefined) throw pausedNewInquiry;
       if (typeof rawMessage.taskId === "string" && rawMessage.taskId.length > 0) {
         const existing = await this.pipeline.getTask(rawMessage.taskId, {
           identity: caller.identity,
@@ -738,6 +746,7 @@ export class A2AServer {
       { ...p, message: decoded },
       caller,
       ucpAgentProfile,
+      pausedNewInquiry,
     );
     return this.upperTaskState(result);
   }
@@ -813,6 +822,7 @@ export class A2AServer {
     params: unknown,
     caller: Caller,
     ucpAgentProfile?: string,
+    pausedNewInquiry?: ServerProtocolError,
   ): Promise<unknown> {
     const p = requireParamsObject(params);
     if (p.message === undefined) {
@@ -822,7 +832,7 @@ export class A2AServer {
       });
     }
     const result = await this.pipeline.sendMessage(
-      { message: p.message, contextId: p.contextId },
+      { message: p.message, contextId: p.contextId, pausedNewInquiry },
       {
         senderIdentity: caller.identity,
         remoteAddress: caller.remoteAddress,

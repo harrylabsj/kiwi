@@ -21,6 +21,9 @@ test('launcher receives the standalone skill asset ID', async () => {
 });
 
 test('rejects unapproved tool names',async()=>{await assert.rejects(()=>invoke({tool:'kiwi_approve',args:{},launcher:'/missing'}),/INVALID_TOOL_REQUEST/)});
+test('does not query the procurement expert agreement store from the standalone skill', async () => {
+  await assert.rejects(() => invoke({tool:'kiwi_request_collection_qr',args:{agreement_id:'expert-agreement'},launcher:'/missing'}), /INVALID_TOOL_REQUEST/);
+});
 test('does not retry when a business request may have been sent',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'kiwi-skill-'));
  try{

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const SEARCH_TIMEOUT_MS = 15_000;
 const FULL_TIMEOUT_MS = 600_000;
-const allowedTools = new Set(['kiwi_search', 'kiwi_request_quotes', 'kiwi_get_task', 'kiwi_negotiate', 'kiwi_request_collection_qr']);
+const allowedTools = new Set(['kiwi_search', 'kiwi_request_quotes', 'kiwi_get_task', 'kiwi_negotiate']);
 const launcherHoldCodes = new Set([
   'PLATFORM_UNSUPPORTED', 'NODE_VERSION_UNSUPPORTED', 'NODE_RUNTIME_UNVERIFIED',
   'RUNTIME_DEPENDENCY_MISSING', 'NPM_12_UNAVAILABLE', 'PLUGIN_DATA_UNAVAILABLE',

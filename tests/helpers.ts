@@ -266,6 +266,7 @@ export async function startTestA2aStack(
     negotiationApprovals?: import("../src/a2a/server/negotiation-approvals.js").NegotiationApprovalStore;
     alipayCollection?: NonNullable<Parameters<typeof import("../src/a2a/server/merchant-handler.js").createMerchantHandler>[0]["alipayCollection"]>;
     publicMerchantOrigin?: string;
+    serviceAvailability?: import("../src/a2a/server/types.js").ServiceAvailability;
     /**
      * A659：merchant 栈时钟注入。缺省保持固定 NOW（既有套件零影响）；
      * 需要与 buyer 侧默认真实时钟端到端一致的套件（a2a-buyer-core/a373）
@@ -378,6 +379,7 @@ export async function startTestA2aStack(
     idempotency,
     handler,
     now: stackNow,
+    ...(options.serviceAvailability !== undefined ? { serviceAvailability: options.serviceAvailability } : {}),
     ...(options.authVerifier !== undefined
       ? { authVerifier: options.authVerifier as never }
       : {}),
