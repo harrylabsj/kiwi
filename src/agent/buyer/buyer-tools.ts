@@ -1901,7 +1901,7 @@ export function buildBuyerTools(deps: BuyerToolDeps): Tool[] {
   const requestCollectionQr: Tool = {
     name: "request_collection_qr",
     label: "索取商家收款码",
-    description: "买家在双方达成协议后询问如何付款或索取收款码时使用。有可用收款码时优先提供链接。",
+    description: "买家在双方达成协议后询问如何付款或索取收款码时使用。普通协议优先提供可用的收款码链接；已绑定支付宝条款的协议返回原交接指引。",
     parameters: { type: "object", additionalProperties: false, required: ["task_id"],
       properties: { task_id: { type: "string" } } },
     execute: async (_id, params) => {
@@ -1911,6 +1911,16 @@ export function buildBuyerTools(deps: BuyerToolDeps): Tool[] {
         const task = store.getTask(taskId);
         if (task?.status !== "selected_nonbinding") return unavailable();
         const agreement = agreementFromTask(store.taskEvents(taskId));
+        const collection = resolveAlipayCollection(agreement, Date.parse(now()));
+        if (collection.kind !== "ordinary") {
+          if (collection.kind === "expired") return textResult("原协议的支付宝收款指引已过期，请与商家重新确认。", { status: "expired" });
+          if (collection.kind === "invalid") return textResult("支付宝收款指引未绑定同源的签名磋商与已接受协议。", { status: "invalid" });
+          if (deps.alipayCollectionAvailable !== true || deps.handoff === undefined || deps.registerPending === undefined) {
+            return textResult(ALIPAY_PRIVATE_DISPLAY_REQUIRED, { status: "authorization_denied" });
+          }
+          return textResult("该协议已绑定支付宝收款条款，请用 handoff_agreement 处理原协议，由买家本人批准交接后按指引在终端输入 /alipay 查看；已有交接记录可直接使用原指引。",
+            { status: "handoff_required", task_id: taskId });
+        }
         const binding = parseAlipayQrAgreement(agreement);
         const endpoint = agreement?.accepted_channel_url;
         const signer = resolveOutboundSigner(deps.outboundSigner);

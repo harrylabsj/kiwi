@@ -585,7 +585,7 @@ export class A2AServer {
                 message: `service is not accepting new inquiries (state: ${availability.state})`,
                 data: { state: availability.state, reason: availability.reason },
               });
-              if (availability.state !== "PAUSED" || caller.identityVerified !== true || isOpenInquiryIdentity(caller.identity)) {
+              if (availability.state !== "PAUSED" || caller.identityVerified !== true) {
                 throw unavailable;
               }
               // A signed read of a committed agreement is not a new sales inquiry.

@@ -278,6 +278,31 @@ async function seedCollection(buyer: E2eHarness, channelUrl = "https://1.1.1.1/a
   return taskId;
 }
 
+it("points the buyer to the handoff for collection-bound agreements without fetching a generic QR", async () => {
+  const native = setupBuyer("", { alipayCollectionAvailable: true });
+  const generic = setupBuyer("");
+  const pinnedFetch = vi.fn();
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.spyOn(pinnedTransport, "createPinnedFetch").mockReturnValue(pinnedFetch);
+  const cases = [
+    { buyer: native, task_id: await seedCollection(native), status: "handoff_required", text: /handoff_agreement.*本人批准.*\/alipay/ },
+    { buyer: native, task_id: await seedCollection(native, undefined, T0), status: "expired", text: /已过期/ },
+    { buyer: native, task_id: await seedCollection(native, "https://1.1.1.1:8443/a2a"), status: "invalid", text: /未绑定/ },
+    { buyer: generic, task_id: await seedCollection(generic), status: "authorization_denied", text: /私有显示/ },
+  ];
+  for (const { buyer, task_id, status, text } of cases) {
+    const result = await buyer.getTool("request_collection_qr").execute("read-qr", { task_id });
+    expect(result.details).toMatchObject({ status });
+    expect(toolText(result)).toMatch(text);
+    expect(toolText(result)).not.toContain(COLLECTION_URL);
+  }
+  expect(native.pendingHooks.size + generic.pendingHooks.size).toBe(0);
+  expect(native.ledger.events("n")).toHaveLength(0);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(pinnedFetch).not.toHaveBeenCalled();
+});
+
 it("requires explicit human approval and shows only bound masked collection facts even in autopilot", async () => {
   const buyer = setupBuyer("", { alipayCollectionAvailable: true });
   const task_id = await seedCollection(buyer);

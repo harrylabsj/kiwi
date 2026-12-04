@@ -16,6 +16,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentDigest } from "../src/negotiation/jcs.js";
+import { createOpenInquiryTransport } from "../src/a2a/client/open-inquiry-transport.js";
+import { createA2aAuthVerifier } from "../src/a2a/node.js";
+import { OpenInquirySessionSigner } from "../src/a2a/open-inquiry-session.js";
+import { A2ANegotiator } from "../src/buyer-core/a2a-negotiator.js";
+import { A2AQuoteFetcher } from "../src/buyer-core/a2a-quote-fetcher.js";
+import { createAlipayQrView } from "../src/cloud/alipay-collection-http.js";
+import { parseAlipayQrAgreement } from "../src/handoff/alipay-qr-request.js";
+import { InMemoryNonceStore } from "../src/trust/identity/nonce.js";
 const recoveryDirs:string[]=[];
 function protocolOptions(){const dir=mkdtempSync(path.join(tmpdir(),"a373-a2a-reg-"));recoveryDirs.push(dir);return {protocolStateDir:dir,localBuyerAgentId:"buyer-a2a-test"};}
 afterEach(()=>{for(const dir of recoveryDirs.splice(0))rmSync(dir,{recursive:true,force:true});});
@@ -34,6 +42,81 @@ const INTENT = {
     projected_fields: ["items", "constraints"],
   },
 };
+
+describe("Catalog relay collection QR", () => {
+  it("reaches the QR page admission check for the same session that accepted the ordinary agreement", async () => {
+    const origin = "https://shop-fixture.app.workbuddy.host";
+    const endpoint = `${origin}/a2a`;
+    const protocol = protocolOptions();
+    const capture: CapturedInbound[] = [];
+    const probes: string[] = [];
+    let paused = false;
+    let relayEnabled = true;
+    const collection = { enabled: true, version: "v1", recipient: "Fixture", qrPngBase64: "fixture" };
+    const qr = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => collection,
+      probeFetch: async (url, init) => {
+        expect(String(url)).toBe(`${origin}/collect/alipay/qr`);
+        const method = init?.method ?? "GET";
+        probes.push(method);
+        return new Response(null, { status: method === "GET" ? 200 : 404, headers: { "kiwi-collection-qr-view": "1" } });
+      },
+    })!;
+    const stack = await startTestA2aStack({
+      publicMerchantOrigin: origin, a2aPath: "/a2a", capture, now: () => new Date().toISOString(),
+      authVerifier: createA2aAuthVerifier({ mode: "signature", signingKeyDir: protocol.protocolStateDir,
+        signingKeyId: origin, advertisedBase: origin, authoritySource: "declared", openInquiryNonceStore: new InMemoryNonceStore(),
+        openInquiryEnabled: () => relayEnabled }),
+      serviceAvailability: { check: () => paused ? { accepting: false, state: "PAUSED", reason: "fixture" } : { accepting: true } },
+      productSource: { async getProduct() {
+        return { price: 189, currency: "CNY", unit: "台", stock: 120, source_evidence: { system: "fixture" } };
+      } },
+      alipayCollection: { origin, current: () => collection, requestQr: qr.issue },
+    });
+    try {
+      const relay = createOpenInquiryTransport({ catalogOrigin: "https://catalog.example", catalogAgentId: "cagt_fixture",
+        merchantEndpoint: endpoint, fetchImpl: async (url, init) => {
+          expect(String(url)).toBe("https://catalog.example/v1/agents/cagt_fixture/public-inquiry");
+          return fetch(`${stack.merchantUrl}/a2a`, init);
+        },
+      });
+      const resolverFor = (signer: OpenInquirySessionSigner) => {
+        const access = { sendUrlFor: (url: string) => url, openInquiry: { endpoint, signer, fetchImpl: relay } };
+        return { forMerchant: async () => access, forEndpoint: async () => access };
+      };
+      const owner = new OpenInquirySessionSigner();
+      const merchantAccess = resolverFor(owner);
+      const quotes = new A2AQuoteFetcher({ ...protocol, merchantAccess, relayWired: true, pollIntervalMs: 25 });
+      const negotiator = new A2ANegotiator({ merchantAccess, relayWired: true });
+      const [candidate] = await quotes.requestQuotes({ ...INTENT, constraints: { currency: "CNY" } }, [{
+        merchant_id: "merchant-001", name: "Fixture", verified: true, capabilities: [], catalog_agent_id: "cagt_fixture",
+      }], protocolContext());
+      expect(candidate).toMatchObject({ status: "succeeded" });
+      const { agreement } = await negotiator.acceptNonbinding({ taskId: "task-a2a-001", candidate: { ...candidate } });
+      const binding = parseAlipayQrAgreement(agreement)!;
+      expect(binding).toBeDefined();
+      const other = new A2ANegotiator({ merchantAccess: resolverFor(new OpenInquirySessionSigner()), relayWired: true });
+      expect(await other.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
+      expect(probes).toEqual([]);
+      expect(await negotiator.requestAlipayQr(endpoint, binding)).toMatchObject({ status: "available" });
+      paused = true;
+      expect(await negotiator.requestAlipayQr(endpoint, binding)).toMatchObject({ status: "available" });
+      expect(await other.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
+      const inboundBefore = capture.length;
+      const [blocked] = await quotes.requestQuotes({ ...INTENT, constraints: { currency: "CNY" } }, [{
+        merchant_id: "merchant-001", name: "Fixture", verified: true, capabilities: [], catalog_agent_id: "cagt_fixture",
+      }], { ...protocolContext(), taskId: "task-a2a-paused" });
+      expect(blocked?.status).toBe("failed");
+      expect(capture).toHaveLength(inboundBefore);
+      relayEnabled = false;
+      await expect(negotiator.requestAlipayQr(endpoint, binding)).rejects.toThrow();
+      expect(capture).toHaveLength(inboundBefore);
+      expect(probes).toEqual(["GET", "POST", "GET", "POST"]);
+      expect(capture.filter(({ action }) => action === "accept_nonbinding").map(({ senderIdentity }) => senderIdentity)).toEqual([owner.keyid]);
+    } finally {
+      await stack.stop();
+    }
+  });
+});
 
 describe("KiwiCatalogMerchantIndex（listings 感知发现）", () => {
   it("商品查询经 /v1/listings/search 返回商家 + matching_skus + agent_card_url", async () => {

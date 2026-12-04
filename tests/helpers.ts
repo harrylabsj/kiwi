@@ -266,6 +266,7 @@ export async function startTestA2aStack(
     negotiationApprovals?: import("../src/a2a/server/negotiation-approvals.js").NegotiationApprovalStore;
     alipayCollection?: NonNullable<Parameters<typeof import("../src/a2a/server/merchant-handler.js").createMerchantHandler>[0]["alipayCollection"]>;
     publicMerchantOrigin?: string;
+    a2aPath?: string;
     serviceAvailability?: import("../src/a2a/server/types.js").ServiceAvailability;
     /**
      * A659：merchant 栈时钟注入。缺省保持固定 NOW（既有套件零影响）；
@@ -374,6 +375,7 @@ export async function startTestA2aStack(
       providerOrganization: "Kiwi Test Org",
       version: "0.5.0",
       baseUrl: holder.baseUrl,
+      ...(options.a2aPath !== undefined ? { a2aPath: options.a2aPath } : {}),
     }),
     ledger,
     idempotency,
