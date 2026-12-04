@@ -44,6 +44,8 @@ npm run verify:development
 2. 在该干净提交上运行完整 `npm run verify`。
 3. 按既有发布流程构建、冷安装并核验候选制品；发布前仍需现有的端到端验收与审批。
 
+涉及 WorkBuddy 开通顾问或部署工具时，发布前执行 `node --test integrations/hosts/workbuddy/test/existing-app-upgrade.test.mjs`（也包含在 `verify:workbuddy-assets` 和完整 `verify` 中）。该检查从资产清单选择最高版本的顾问候选，构建并解压 ZIP，在隔离的临时工作区用包内工具实际准备升级、核对版本和回滚；它不连接 WorkBuddy 平台，也不能替代平台上的真实安装、升级和验收。若发布的不是清单中最高版本，还必须针对所选 ZIP 单独验证。
+
 候选验证失败时，回到开发阶段完成相关修复；不要为每次失败建立新的版本号或多份并行来源契约。只有候选范围确实改变时，才重新冻结一次。
 
 ## 边界
