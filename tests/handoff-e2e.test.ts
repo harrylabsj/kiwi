@@ -378,8 +378,11 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
   const qrView = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => collection })!;
   const issueQr = vi.fn(qrView.issue);
   const requests: CapturedInbound[] = [];
+  let serviceState: "PAUSED" | "WITHDRAWN" | undefined;
   const stack = await startTestA2aStack({
     capture: requests,
+    serviceAvailability: { check: () => serviceState === undefined ? { accepting: true }
+      : { accepting: false, state: serviceState, reason: "fixture" } },
     now: () => new Date().toISOString(),
     publicMerchantOrigin: origin,
     authVerifier: { name: verifier.name, verify: (ctx) => verifier.verify({
@@ -410,11 +413,12 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
   return { buyer, merchantApprovals, requests, issueQr, collection,
     negotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(signer), fetchImpl: proxyFetch }),
     otherNegotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(otherSigner), fetchImpl: proxyFetch }),
+    setServiceState: (state: typeof serviceState) => { serviceState = state; },
     advanceApprovals: (ms: number) => { approvalTime += ms; } };
 }
 
 it("serves the merchant QR on request after an ordinary signed agreement without handoff", async () => {
-  const { buyer, merchantApprovals, negotiator, otherNegotiator, issueQr, collection } = await startSignedAlipayStack();
+  const { buyer, merchantApprovals, negotiator, otherNegotiator, issueQr, collection, requests, setServiceState } = await startSignedAlipayStack();
   const taskId = await createReadyTask(buyer.store, {
     intent: { category: "sku-001", quantity: 2, target_unit_price: 750 },
     constraints: { max_total_price: 1620 },
@@ -436,6 +440,14 @@ it("serves the merchant QR on request after an ordinary signed agreement without
     agreement_id: String(snapshot.agreement_id), negotiation_id: String(snapshot.negotiation_id),
     accepted_offer_id: String(snapshot.accepted_offer_id), terms_digest: String(snapshot.terms_digest),
   };
+  setServiceState("WITHDRAWN");
+  await expect(negotiator.requestAlipayQr(endpoint, binding)).rejects.toThrow("not accepting new inquiries");
+  setServiceState("PAUSED");
+  const newTask = await createReadyTask(buyer.store);
+  const inboundBefore = requests.length;
+  await negotiate.execute("paused-rfq", { task_id: newTask });
+  expect(requests).toHaveLength(inboundBefore);
+  expect(buyer.store.getTask(newTask)?.status).not.toBe("selected_nonbinding");
   expect(await otherNegotiator.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
   expect(await negotiator.requestAlipayQr(endpoint, { ...binding, agreement_id: "different" })).toEqual({ status: "unavailable" });
   expect(issueQr).not.toHaveBeenCalled();
@@ -469,7 +481,7 @@ it("serves the merchant QR on request after an ordinary signed agreement without
 });
 
 it("resumes a signed native task after merchant approval and hands off exactly the accepted collection", async () => {
-    const { buyer, merchantApprovals, requests } = await startSignedAlipayStack();
+    const { buyer, merchantApprovals, requests, negotiator, collection, issueQr } = await startSignedAlipayStack();
     const task_id = await createReadyTask(buyer.store, {
       intent: { category: "sku-001", quantity: 2, target_unit_price: 750 },
       constraints: { max_total_price: 1630.01 },
@@ -512,6 +524,18 @@ it("resumes a signed native task after merchant approval and hands off exactly t
     });
     expect(toolText(repeated)).toContain(`/alipay ${delivered?.handoff_id} ${pending.negotiation_id}`);
     expect(buyer.ledger.events(binding.link.negotiationId)).toEqual(events);
+    const snapshot = buyer.store.taskEvents(task_id).find(event => event.payload.agreement_id && event.payload.terms_digest)!.payload;
+    expect(snapshot.agreed_terms).toHaveProperty("kiwi_alipay_collection");
+    const qrBinding = {
+      agreement_id: String(snapshot.agreement_id), negotiation_id: String(snapshot.negotiation_id),
+      accepted_offer_id: String(snapshot.accepted_offer_id), terms_digest: String(snapshot.terms_digest),
+    };
+    const endpoint = "https://1.1.1.1/";
+    expect(await negotiator.requestAlipayQr(endpoint, qrBinding)).toEqual({ status: "unavailable" });
+    collection.version = "replacement";
+    collection.recipient = "新收款方";
+    expect(await negotiator.requestAlipayQr(endpoint, qrBinding)).toEqual({ status: "unavailable" });
+    expect(issueQr).not.toHaveBeenCalled();
     const create = events.find((event) => event.event_kind === "handoff_candidate_created");
     expect(create?.outcome).toMatchObject({ kind: "ok", result: { candidate: {
       creates_order: false, authorizes_payment: false, reserves_inventory: false,

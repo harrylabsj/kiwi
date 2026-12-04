@@ -64,7 +64,7 @@ import { calculateWorkbenchQuote } from "../../merchant/quote-calculator.js";
 import { isOpenInquiryIdentity } from "../open-inquiry-identity.js";
 import { assertSafeTargetUrl } from "../client/url-policy.js";
 import { parseAlipayCollectionLink, parseAlipayCollectionTerms } from "../../handoff/alipay-collection.js";
-import { ALIPAY_QR_REQUEST, hasAlipayQrRequest, parseAlipayQrAgreement, type AlipayQrAgreement, type AlipayQrView } from "../../handoff/alipay-qr-request.js";
+import { ALIPAY_QR_REQUEST, hasAlipayQrRequest, parseAlipayQrInquiry, type AlipayQrAgreement, type AlipayQrView } from "../../handoff/alipay-qr-request.js";
 import type {
   CustomerIdentityWriter,
   IdentityRegistrationRequest,
@@ -322,7 +322,7 @@ export interface MerchantHandlerOptions {
   alipayCollection?: {
     origin: string;
     current: () => { version: string; enabled: boolean; recipient: string } | undefined;
-    requestQr?: (agreementId: string) => AlipayQrView;
+    requestQr?: (agreementId: string) => AlipayQrView | Promise<AlipayQrView>;
   };
   /** 协商顾问（C）：只生成面向买家的措辞，价格仍由确定性引擎计算。
    *  缺省关闭；输出经 safeAdvisorMessage 校验，越界即回退固定文案。 */
@@ -1580,14 +1580,18 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       const inReplyTo = envelope.message_id;
       const inquirySubject = envelope.action === "inquiry" ? (envelope.payload as { subject?: unknown }).subject : undefined;
       if (hasAlipayQrRequest(inquirySubject)) {
-        const query = (inquirySubject as Record<string, unknown>)[ALIPAY_QR_REQUEST];
-        const binding = parseAlipayQrAgreement(query);
+        const binding = parseAlipayQrInquiry(inquirySubject);
         const missing = () => textReply("无法提供该协议的收款码。 / Collection QR unavailable.", "completed");
-        if (envelope.actor !== "buyer" || ctx.identityVerified !== true || binding === undefined ||
-            (query as { version?: unknown }).version !== 1 || binding.negotiation_id === negotiationId ||
-            committedAgreement(binding, ctx.senderIdentity) === undefined) return missing();
+        if (envelope.actor !== "buyer" || ctx.identityVerified !== true || !alipayBuyerIdentity(ctx.senderIdentity) ||
+            binding === undefined || binding.negotiation_id === negotiationId) return missing();
+        const agreement = committedAgreement(binding, ctx.senderIdentity);
+        const terms = agreement?.agreed_terms;
+        if (terms === null || typeof terms !== "object" || Array.isArray(terms)) return missing();
+        // An agreement with explicit Alipay terms must use the version-, amount-,
+        // and expiry-bound handoff; a generic link to the current QR cannot replace it.
+        if (Object.hasOwn(terms, "kiwi_alipay_collection")) return missing();
         try {
-          const view = options.alipayCollection?.requestQr?.(binding.agreement_id);
+          const view = await options.alipayCollection?.requestQr?.(binding.agreement_id);
           if (view === undefined || view.status === "unavailable") return missing();
           return { ...textReply("支付宝收款码查询结果。 / Alipay collection QR result.", "completed"),
             artifactParts: [{ kind: "data", data: { type: ALIPAY_QR_REQUEST, version: 1,

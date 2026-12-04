@@ -30,7 +30,7 @@ author: harrylabsj
 
 ## 技能内置 Kiwi 的调用方法
 
-仅在任务需要 Kiwi 时使用技能自带的入口。在 WorkBuddy 中以买家的固定工作区为当前目录，运行 `node "<技能目录的绝对路径>/scripts/kiwi-tool.mjs" --workspace "<固定工作区的绝对路径>"`。标准输入传一个 JSON 对象，例如 `{"tool":"kiwi_search","arguments":{"query":"保温杯"}}`。从标准输出读取 MCP 结果，检查 `isError`、`structuredContent` 和 `content`。命令失败时也读取标准错误中的 `KIWI_SKILL_HOLD` 原因。可用工具为 `kiwi_search`、`kiwi_request_quotes`、`kiwi_get_task`、`kiwi_negotiate`、`kiwi_request_collection_qr`。
+仅在任务需要 Kiwi 时使用技能自带的入口。在 WorkBuddy 中以买家的固定工作区为当前目录，运行 `node "<技能目录的绝对路径>/scripts/kiwi-tool.mjs" --workspace "<固定工作区的绝对路径>"`。标准输入传一个 JSON 对象，例如 `{"tool":"kiwi_search","arguments":{"query":"保温杯"}}`。从标准输出读取 MCP 结果，检查 `isError`、`structuredContent` 和 `content`。命令失败时也读取标准错误中的 `KIWI_SKILL_HOLD` 原因。可用工具为 `kiwi_search`、`kiwi_request_quotes`、`kiwi_get_task`、`kiwi_negotiate`。
 
 每个系统用户只能对应一个买家，不同买家必须使用不同系统用户；该技能的买家状态保存在固定工作区内，与专家的本地数据分开；要找回任务，后续必须使用同一固定工作区。不要自动迁移或复制已有买家数据。
 

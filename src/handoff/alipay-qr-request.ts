@@ -31,6 +31,13 @@ export function parseAlipayQrAgreement(value: unknown): AlipayQrAgreement | unde
   return { agreement_id, negotiation_id, accepted_offer_id, terms_digest };
 }
 
+export function parseAlipayQrInquiry(subject: unknown): AlipayQrAgreement | undefined {
+  if (!hasAlipayQrRequest(subject)) return undefined;
+  const query = (subject as Record<string, unknown>)[ALIPAY_QR_REQUEST];
+  if (query === null || typeof query !== "object" || (query as { version?: unknown }).version !== 1) return undefined;
+  return parseAlipayQrAgreement(query);
+}
+
 export async function requestAlipayQr(
   client: Pick<A2AClient, "sendMessage">,
   endpoint: string,
