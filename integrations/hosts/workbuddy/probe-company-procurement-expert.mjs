@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { COLLECTION_QR_TOOL, collectionQrTool } from './kiwi-sourcing/runtime/tool-contract.mjs';
 
 // Exercise the same entry point and unprivileged MCP calls that a host sees.
 export async function probeCompanyProcurementExpert(extracted, home) {
@@ -63,7 +64,8 @@ export async function probeCompanyProcurementExpert(extracted, home) {
     // No read-only call to wait for startup before the first case write.
     send('tools/call', { name: 'kiwi_prepare_procurement', arguments: create }, 3);
     const { tools } = await receive(2);
-    assert.equal(tools.length, 17);
+    assert.equal(tools.length, 18);
+    assert.deepEqual(tools.find(tool => tool.name === COLLECTION_QR_TOOL), collectionQrTool('zh'));
     for (const [name, selector] of [
       ['kiwi_prepare_procurement', 'operation'], ['kiwi_get_procurement', 'operation'],
       ['kiwi_compare_quotes', 'operation'], ['kiwi_negotiate', 'action'],

@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
 import { probeMcpIdentity } from './kiwi-sourcing/runtime/mcp-identity-probe.mjs';
 import { probeMcpSchema } from './kiwi-sourcing/runtime/mcp-schema-probe.mjs';
-import { toolNames, enableTargetedNegotiation } from './kiwi-sourcing/runtime/tool-contract.mjs';
+import { COLLECTION_QR_TOOL, toolNames, enableTargetedNegotiation } from './kiwi-sourcing/runtime/tool-contract.mjs';
 import { probeCompanyProcurementExpert } from './probe-company-procurement-expert.mjs';
 import { stageEmbeddedBuyer } from './stage-embedded-buyer.mjs';
 
@@ -81,7 +81,7 @@ export function validateExpertAvatar(avatar) {
 }
 
 export function validateExpertToolReferences(instructions, requiredTools, profile = 'legacy13') {
-  const names = new Set(toolNames(profile));
+  const names = new Set([...toolNames(profile), COLLECTION_QR_TOOL]);
   const usedTools = new Set(instructions.match(/\bkiwi_[a-z_]+\b/g));
   for (const name of usedTools) assert(names.has(name), `Unknown tool: ${name}`);
   for (const name of requiredTools ?? names) assert(usedTools.has(name), `Missing workflow for tool: ${name}`);
@@ -147,7 +147,8 @@ export async function packageEmbeddedExpert({bundle, files, output, profile = 'l
         if (sources.has(`runtime/${file}`)) writeFileSync(join(stage, 'runtime', file), JSON.stringify(baseline));
         enableTargetedNegotiation(baseline, locale);
       }
-      assert.equal((await probeMcpSchema({...probe, baseline, locale, profile})).toolCount, toolNames(profile).length);
+      const schema = await probeMcpSchema({...probe, baseline, locale, profile, collectionQr: true});
+      assert.equal(schema.toolCount, baseline.length + 1);
     }
     assert.equal((await probeMcpIdentity({...probe, profile})).identity, 'supported');
 

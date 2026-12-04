@@ -81,6 +81,7 @@ async function main() {
     baseline,
     profile,
     collectionQr: true,
+    locale,
     serverName,
     onStatus: code => process.stderr.write(`KIWI_STATUS:${code}\n`),
     prepare: async () => {
