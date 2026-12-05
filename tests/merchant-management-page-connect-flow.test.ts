@@ -357,6 +357,7 @@ describe("merchant workbench one-click connect flow (stageAccessAndBegin)", () =
       access: { status: "pending", statusReason: "local_staged", consentGranted: true },
     });
     await page.eventually(() => (page.elements["catalog-pairing"]?.innerHTML ?? "").includes("PAIR-123"));
+    expect(page.elements["catalog-pairing"]?.innerHTML).toContain("2026-11-24 16:10:00（北京时间）");
     expect(page.elements["catalog-pairing"]?.innerHTML).toContain("前往Kiwi网关确认发布");
     expect(page.elements["view"]?.innerHTML).not.toContain('onclick="connectCatalog()"');
   });

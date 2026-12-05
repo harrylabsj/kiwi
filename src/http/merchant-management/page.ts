@@ -398,6 +398,22 @@ function esc(s) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
 }
+// Workbench display uses Beijing time (UTC+08:00), not the browser's local zone.
+var BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+function beijingLocalIso(value) {
+  if (typeof value !== "string") return "";
+  var source = value.trim();
+  // Report dates denote UTC midnight. Other timestamps must supply a timezone.
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(source)) source += "T00:00:00Z";
+  if (!/(?:Z|[+-][0-9]{2}:?[0-9]{2})$/i.test(source)) return "";
+  var shifted = new Date(Date.parse(source) + BEIJING_OFFSET_MS);
+  return Number.isFinite(shifted.getTime()) ? shifted.toISOString().slice(0, -1) : "";
+}
+function beijingTime(value, fallback) {
+  if (value == null || value === "") return fallback || "—";
+  var local = beijingLocalIso(value);
+  return local ? local.slice(0, 19).replace("T", " ") + "（北京时间）" : "时间或时区不明";
+}
 function marketplaceLink(it) {
   var value = it.platform_product_url;
   if (typeof value !== "string") return "-";
@@ -827,7 +843,7 @@ function showCatalogPairing(sequence) {
     var url = new URL(p.verification_uri);
     if (url.protocol !== "https:" || url.username || url.password) throw new Error("invalid link");
     box.innerHTML = '<p>请在Kiwi网关核对配对码 <strong>' + esc(p.user_code) + '</strong></p>' +
-      '<p class="muted">有效期至 ' + esc(new Date(p.expires_at).toLocaleString()) + '。请勿转发配对码。</p>' +
+      '<p class="muted">有效期至 ' + beijingTime(p.expires_at) + '。请勿转发配对码。</p>' +
       '<p><a class="act primary" target="_blank" rel="noopener noreferrer" href="' + esc(url.href) + '">前往Kiwi网关确认发布</a></p>';
   }).catch(function () {
     var box = $("catalog-pairing");
@@ -885,8 +901,8 @@ var productFields = [
   ["title", "名称", "text", true], ["category", "类目（发布必填）", "text"], ["currency", "币种", "text", true],
   ["unit", "计价单位", "text", true], ["price", "单价（按所选币种）", "number", true],
   ["moq", "起订量", "integer"], ["stock", "库存", "integer"],
-  ["supply_note", "供货说明", "text"], ["updated_at", "更新时间（ISO）", "text", true],
-  ["valid_until", "数据有效期（ISO）", "text", true], ["status", "状态", "status", true],
+  ["supply_note", "供货说明", "text"], ["updated_at", "更新时间（北京时间）", "datetime-local", true],
+  ["valid_until", "数据有效期（北京时间）", "datetime-local", true], ["status", "状态", "status", true],
   ["trade_platform", "交易平台", "platform"], ["platform_product_id", "平台商品ID", "text"],
   ["test", "测试商品", "boolean"]
 ];
@@ -918,13 +934,13 @@ function fileProductRow(it, index, canPublish, published, known) {
   var platform = it.trade_platform_label || ({jd:"京东",taobao:"淘宝",tmall:"天猫"})[it.trade_platform] || it.trade_platform;
   if (canPublish) row += '<td>' + esc(productStatusLabel(it)) + '</td><td class="pub-state">' + esc(publicationStateLabel(published[it.sku], known, productPendingPublication[it.sku])) + '</td>' +
     '<td>' + productValue(it.category || (productPublication.categories || {})[it.sku]) + '</td>';
-  row += '<td>' + price + '</td><td>' + productValue(it.min_order_qty) + '</td><td>' + productValue(it.valid_until) + '</td>';
+  row += '<td>' + price + '</td><td>' + productValue(it.min_order_qty) + '</td><td>' + beijingTime(it.valid_until, "未填写") + '</td>';
   if (!canPublish) row += '<td>' + esc(productStatusLabel(it)) + '</td>';
   var stock = productStock(it.stock);
   row += '<td>' + productValue(platform) + '</td><td>' + productValue(it.platform_product_id) + '</td><td>' +
     (it.platform_product_url ? marketplaceLink(it) : '未填写') + '</td><td>' +
     (stock == null ? '未知' : stock === 0 ? '0' : esc(stock) + ' ' + productValue(it.price_unit)) + '</td><td>' +
-    productValue(it.supply_note) + '</td><td>' + productValue(it.updated_at) + '</td><td>' + (it.test ? '是' : '否') + '</td><td>' +
+    productValue(it.supply_note) + '</td><td>' + beijingTime(it.updated_at, "未填写") + '</td><td>' + (it.test ? '是' : '否') + '</td><td>' +
     productDetailCells(it.public_details) + '</td><td>' +
     ((ROLE === 'owner' || ROLE === 'operator') ? '<button type="button" class="act" onclick="editProduct(' + index + ')">修改</button>' : '只读') + '</td></tr>';
   return row;
@@ -934,7 +950,12 @@ function renderProductEditor() {
   var frozen = productEdit.commit != null;
   var fields = productFields.map(function (field) {
     var key = field[0], type = field[2], value = key === 'stock' ? productStock(record.stock) : record[key];
-    var common = ' id="product-edit-' + key + '"' + (frozen ? ' disabled' : '') + (field[3] ? ' required' : '');
+    var unknownTime = false;
+    if (type === 'datetime-local') {
+      value = beijingLocalIso(value);
+      unknownTime = !value && Boolean(record[key]);
+    }
+    var common = ' id="product-edit-' + key + '"' + (frozen ? ' disabled' : '') + (field[3] && !unknownTime ? ' required' : '');
     var platforms = productEdit.platforms || [];
     var platformOptions = '<option value="">未填写</option>' + platforms.map(function (platform) {
       return '<option value="' + esc(platform.id) + '"' + (value === platform.id ? ' selected' : '') + '>' + esc(platform.label) + '</option>';
@@ -944,8 +965,9 @@ function renderProductEditor() {
     }
     var input = type === 'platform' ? '<select' + common + '>' + platformOptions + '</select>' : type === 'status' ? '<select' + common + '><option value="active"' + (value === 'active' ? ' selected' : '') + '>在售</option><option value="paused"' + (value === 'paused' ? ' selected' : '') + '>暂停</option></select>'
       : type === 'boolean' ? '<input type="checkbox"' + common + (value ? ' checked' : '') + '>'
-      : '<input type="' + (type === 'integer' ? 'number' : type) + '"' + common + (type === 'number' ? ' min="0" step="0.01"' : type === 'integer' ? ' min="' + (key === 'moq' ? '1' : '0') + '" step="1"' : '') + ' value="' + esc(value == null ? '' : value) + '">';
-    return '<label>' + esc(field[1]) + input + '</label>';
+      : '<input type="' + (type === 'integer' ? 'number' : type) + '"' + common + (type === 'number' ? ' min="0" step="0.01"' : type === 'integer' ? ' min="' + (key === 'moq' ? '1' : '0') + '" step="1"' : type === 'datetime-local' ? ' step="0.001"' : '') + ' value="' + esc(value == null ? '' : value) + '">';
+    return '<label>' + esc(field[1]) + input +
+      (unknownTime ? '<span class="muted">原时间或时区不明，留空保留原值。</span>' : '') + '</label>';
   }).join('');
   var labels = ${JSON.stringify({ overview: "商品简介", ...PUBLIC_DETAIL_LABELS })};
   fields += Object.keys(labels).map(function (key) {
@@ -987,8 +1009,9 @@ async function saveProduct() {
         if (key === 'title' && valueText === record.title) return;
         var raw = valueText.trim();
         if (type === 'boolean') { record[key] = input.checked; return; }
-        if (key === 'stock' && input.validity && input.validity.badInput) throw new Error(field[1] + '格式不正确');
+        if ((key === 'stock' || type === 'datetime-local') && input.validity && input.validity.badInput) throw new Error(field[1] + '格式不正确');
         if (raw === '') {
+          if (type === 'datetime-local' && record[key] && !beijingLocalIso(record[key])) return;
           // 库存留空表示未知（删除该字段），不按 0 保存——0 会让报价门禁恒拒绝。
           if (field[3]) throw new Error(field[1] + '不能为空');
           else delete record[key];
@@ -998,6 +1021,12 @@ async function saveProduct() {
           var value = Number(raw);
           if (!Number.isFinite(value) || value < 0 || (type === 'integer' && !Number.isSafeInteger(value)) || (key === 'moq' && value < 1)) throw new Error(field[1] + '格式不正确');
           record[key] = value;
+        } else if (type === 'datetime-local') {
+          var millis = Date.parse(raw + '+08:00');
+          if (!Number.isFinite(millis)) throw new Error(field[1] + '格式不正确');
+          var utc = new Date(millis).toISOString();
+          // Keep the stored spelling and precision of an unchanged timestamp.
+          if (beijingLocalIso(utc) !== beijingLocalIso(record[key])) record[key] = utc;
         } else record[key] = raw;
       });
       var details = {}; var labels = ${JSON.stringify({ overview: "商品简介", ...PUBLIC_DETAIL_LABELS })};
@@ -1181,7 +1210,7 @@ function renderAlipayApprovals(items, version) {
     var heading = item.sku + " · " + item.quantity + (item.unit ? " " + item.unit : "");
     return '<form class="collection-form card" data-alipay-approval="' + esc(item.approval_id) + '" data-version="' + esc(version) + '" data-buyer-offer="' + esc(item.buyer_offer_minor) + '">' +
       '<h3>' + esc(heading) + '</h3><p>磋商：' + esc(item.negotiation_id) + ' · 买家还价单价：' + esc(item.buyer_offer_minor) + ' 分</p>' +
-      (item.expires_at ? '<p>待批截止：' + esc(item.expires_at) + '</p>' : '') +
+      (item.expires_at ? '<p>待批截止：' + beijingTime(item.expires_at) + '</p>' : '') +
       '<label>批准单价（人民币分）<input name="approved_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
       '<label>最终应付总额（人民币分，包括适用的运费、税费及其他费用）<input name="alipay_total_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
       '<label><input name="confirm_final_total" type="checkbox" required> 我已核对该商品、数量及费用，并确认这是买家应付的完整人民币总额。</label>' +
@@ -1414,7 +1443,7 @@ var views = {
           : '<span class="pill bad">未就绪</span> ' + esc(failed.join("、"))) + "</td></tr>" +
         "<tr><th>能力</th><td>管理页 " + (s.capabilities.management_page ? "✓" : "✗") +
         "；对话工具 " + (s.capabilities.dialog_tools ? "✓" : "未启用") + "</td></tr>" +
-        '</table><p class="muted">更新于 ' + esc(s.observed_at) + "</p>";
+        '</table><p class="muted">更新于 ' + beijingTime(s.observed_at) + "</p>";
       if (s.merchant_name_needs_update) {
         html += '<p class="muted">发布名片前，请先设置用于公开资料的商家显示名。</p>';
       }
@@ -1479,7 +1508,7 @@ var views = {
     return call("GET", "/approvals").then(function (p) {
       var rows = (p.items || []).map(function (it) {
         return "<tr><td>" + esc(it.candidate_id) + "</td><td>" + esc(it.summary) + "</td><td>" +
-          '<span class="pill warn">' + esc(it.status) + "</span></td><td>" + esc(it.expires_at) + "</td>" +
+          '<span class="pill warn">' + esc(it.status) + "</span></td><td>" + beijingTime(it.expires_at) + "</td>" +
           '<td><pre class="digest">' + esc(it.arguments_hash) + "</pre></td>" +
           '<td><button class="act primary" onclick="decide(\\'' + esc(it.candidate_id) + '\\',true)">批准</button> ' +
           '<button class="act danger" onclick="decide(\\'' + esc(it.candidate_id) + '\\',false)">拒绝</button></td></tr>';
@@ -1499,7 +1528,7 @@ var views = {
         return '<button class="act' + (NEG_STATUS === f[0] ? " primary" : "") + '" onclick="setNegStatus(\\'' + f[0] + '\\')">' + f[1] + "</button>";
       }).join(" ");
       var rows = (page.items || []).map(function (it) {
-        return "<tr><td>" + esc(it.recorded_at) + "</td><td>" + esc(it.negotiation_id) + "</td>" +
+        return "<tr><td>" + beijingTime(it.recorded_at) + "</td><td>" + esc(it.negotiation_id) + "</td>" +
           "<td>" + phasePill(it.phase, it.agreement) + "</td><td>" + esc(it.sku || "-") + "</td>" +
           "<td>" + esc(it.quantity == null ? "-" : it.quantity) + "</td>" +
           "<td>" + esc(it.price_minor == null ? "-" : it.price_minor) + "</td>" +
@@ -1518,7 +1547,7 @@ var views = {
     });
   },
   reports: function () {
-    var periods = [["day", "今日"], ["week", "本周"], ["month", "本月"]].map(function (p) {
+    var periods = [["day", "按日"], ["week", "按周"], ["month", "按月"]].map(function (p) {
       return '<button class="act' + (REP_PERIOD === p[0] ? " primary" : "") + '" onclick="setRepPeriod(\\'' + p[0] + '\\')">' + p[1] + "</button>";
     }).join(" ");
     return call("GET", "/reports?period=" + encodeURIComponent(REP_PERIOD)).then(function (r) {
@@ -1555,10 +1584,12 @@ var views = {
           '<div class="trendbar"><div class="trendfill" style="width:' + w + '%"></div></div>' +
           "<span>" + esc(p.contact_events) + "</span></div>";
       }).join("");
+      var windowRange = function (window) {
+        return beijingTime(window && window.since) + " 至 " + beijingTime(window && window.until_exclusive);
+      };
       return '<div class="card"><h2>运营报告</h2><div class="row" style="margin-bottom:8px">' + periods + "</div>" +
-        '<p class="muted">窗口 ' + esc(r.window && r.window.since) + " 至 " + esc(r.window && r.window.until_exclusive) +
-        "（UTC）；对比上一周期 " + esc(r.previous_window && r.previous_window.since) + " 至 " +
-        esc(r.previous_window && r.previous_window.until_exclusive) + "。</p>" +
+        '<p class="muted">统计窗口：' + windowRange(r.window) + "；对比上一周期：" + windowRange(r.previous_window) + "。</p>" +
+        '<p class="muted">统计日从北京时间 08:00 起算，窗口含起始时间、不含结束时间。</p>' +
         "<table><tr><th>指标</th><th>本周期</th><th>上一周期</th><th>变化</th></tr>" + rows + "</table>" +
         '<p class="muted">「进入人工处理」= 磋商进入澄清等待或生成人工交接候选；非绑定协议按账本 AGREEMENT_REACHED 事实统计。</p></div>' +
         '<div class="card"><h2>SKU 热度 Top 10</h2>' +
@@ -1650,7 +1681,7 @@ var views = {
       var rows = plans.map(function (plan) {
         return "<tr><td>" + esc(plan.sku) + "</td><td>" + esc(plan.source) + " / " + esc(plan.source_account_id) + "</td><td>" +
           '<span class="pill ' + (plan.status === "ACTIVE" ? "ok" : "warn") + '">' + esc(plan.status) + "</span></td><td>" +
-          esc(plan.effective_from) + " ~ " + esc(plan.effective_to || "长期") + "</td><td>" +
+          beijingTime(plan.effective_from) + " ~ " + (plan.effective_to ? beijingTime(plan.effective_to) : "长期") + "</td><td>" +
           esc(plan.authorization && plan.authorization.owner || "-") + "</td><td>" + esc(plan.revision) + "</td></tr>";
       }).join("");
       return '<div class="card"><h2>商品经营（' + plans.length + '）</h2>' +
@@ -1670,11 +1701,11 @@ var views = {
       var oppRows = opportunities.map(function (o) {
         return "<tr><td>" + esc(o.opportunity_id) + "</td><td>" + esc(o.status) + "</td><td>" +
           esc(o.owner) + "</td><td>" + esc(o.next_action || "—") + "</td><td>" +
-          esc(o.next_action_due_at || "—") + "</td><td>" + esc(o.waiting_reason || "—") + "</td></tr>";
+          beijingTime(o.next_action_due_at) + "</td><td>" + esc(o.waiting_reason || "—") + "</td></tr>";
       }).join("");
       var fuRows = followups.map(function (f) {
         return "<tr><td>" + esc(f.task_id) + "</td><td>" + esc(f.action_type) + "</td><td>" +
-          esc(f.status) + "</td><td>" + esc(f.due_at || "—") + "</td><td>" +
+          esc(f.status) + "</td><td>" + beijingTime(f.due_at) + "</td><td>" +
           esc(f.attempts + " / " + f.max_attempts) + "</td></tr>";
       }).join("");
       return '<div class="card"><h2>待处理机会（' + opportunities.length + '）</h2>' +
@@ -1693,7 +1724,7 @@ var views = {
         return "<tr><td>" + esc(o.record_id) + "</td><td>" + esc(o.source_namespace) + " / " + esc(o.external_order_id) + "</td><td>" +
           '<span class="pill ' + (o.evidence_source === "external_verified" ? "ok" : "warn") + '">' + esc(o.evidence_source) + "</span></td><td>" +
           esc(o.payment_status || "—") + "</td><td>" + esc(o.fulfillment_status || "—") + "</td><td>" +
-          esc(o.observed_at || "—") + "</td></tr>";
+          beijingTime(o.observed_at) + "</td></tr>";
       }).join("");
       return '<div class="card"><h2>经营结果（' + orders.length + '）</h2>' +
         '<p class="muted">订单存在、证据来源、归因与贡献分开呈现；人工申报不会自动升级为外部已核实。</p>' +
@@ -1773,7 +1804,7 @@ function negotiationDetail(id) {
         : e.direction === "merchant" ? '<span class="pill">商家</span>'
         : '<span class="muted">系统</span>';
       var rule = e.rule_summary ? esc(e.rule_summary) : '<span class="muted">' + UNAVAILABLE_LABEL + "</span>";
-      return "<tr><td>" + esc(e.at) + "</td><td>" + who + "</td><td>" + esc(e.action) + "</td>" +
+      return "<tr><td>" + beijingTime(e.at) + "</td><td>" + who + "</td><td>" + esc(e.action) + "</td>" +
         "<td>" + esc(e.summary) + "</td><td>" + rule + "</td>" +
         "<td>" + (e.manual_review ? '<span class="pill warn">转人工</span>' : "—") + "</td></tr>";
     }).join("");
@@ -1784,7 +1815,7 @@ function negotiationDetail(id) {
       "<tr><th>数量</th><td>" + esc(d.quantity == null ? "-" : d.quantity) + "</td></tr>" +
       "<tr><th>最新单价（最小币单位）</th><td>" + esc(d.price_minor == null ? "-" : d.price_minor) + "</td></tr>" +
       "<tr><th>买家（协议身份）</th><td>" + esc(d.buyer_ref) + "</td></tr>" +
-      "<tr><th>最近活动</th><td>" + esc(d.recorded_at) + "</td></tr></table>" +
+      "<tr><th>最近活动</th><td>" + beijingTime(d.recorded_at) + "</td></tr></table>" +
       (entries
         ? "<table style=\\"margin-top:10px\\"><tr><th>时间</th><th>方向</th><th>动作</th><th>内容</th><th>规则依据</th><th>人工</th></tr>" + entries + "</table>"
         : '<p class="muted">账本中没有消息事件。</p>') +
@@ -2438,6 +2469,12 @@ function mountWeixin(sequence) {
     }
     renderDigest(conversation.rule_proposal, operationsAvailable);
   }
+  function digestSchedule(stamp) {
+    // A recurring rule in a different timezone may shift with DST. Show its concrete next run instead.
+    return stamp.timezone === "Asia/Shanghai"
+      ? "周一至周五 " + stamp.local_time + "（北京时间）"
+      : "按规则时区运行（" + stamp.timezone + "）";
+  }
   function renderDigest(proposal, available) {
     var target = $("weixin-digest-proposal");
     if (!target) return;
@@ -2446,10 +2483,9 @@ function mountWeixin(sequence) {
       latestProposal = key;
       target.textContent = "";
       if (proposal) {
-        var stamp = proposal.prepare.trigger_spec;
         var detail = document.createElement("p");
-        detail.textContent = "待回复询价日报 · 周一至周五 " + stamp.local_time + "（" + stamp.timezone +
-          "） · 经营投影 · 仅工作台 · 起草时预计下次 " + proposal.next_due_at;
+        detail.textContent = "待回复询价日报 · " + digestSchedule(proposal.prepare.trigger_spec) +
+          " · 经营投影 · 仅工作台 · 起草时预计下次 " + beijingTime(proposal.next_due_at);
         target.appendChild(detail);
         if (available) {
           var button = document.createElement("button");
@@ -2482,8 +2518,8 @@ function mountWeixin(sequence) {
       rules.slice(0, 20).forEach(function (rule) {
         var paused = rule.state === "PAUSED";
         var row = document.createElement("p");
-        row.textContent = rule.trigger_spec.local_time + "（" + rule.timezone + "） · " +
-          (paused ? "已暂停" : "下次：" + (rule.next_due_at || "无")) + " ";
+        row.textContent = digestSchedule(rule.trigger_spec) + " · " +
+          (paused ? "已暂停" : "下次：" + beijingTime(rule.next_due_at, "无")) + " ";
         var action = document.createElement("button");
         action.type = "button"; action.className = "act"; action.textContent = paused ? "恢复" : "暂停";
         action.onclick = function () {
@@ -2504,7 +2540,7 @@ function mountWeixin(sequence) {
           .forEach(function (artifact) {
             var advice = artifact.payload.advice || {};
             var row = document.createElement("p");
-            row.textContent = artifact.created_at + " · " + (advice.summary || artifact.payload.summary || "已记录经营任务结果") + " · " + artifact.receipt_ref;
+            row.textContent = beijingTime(artifact.created_at) + " · " + (advice.summary || artifact.payload.summary || "已记录经营任务结果") + " · " + artifact.receipt_ref;
             results.appendChild(row);
           });
       });

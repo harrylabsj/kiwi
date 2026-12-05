@@ -108,6 +108,7 @@ type MountOptions = {
   saveFailsOnce?: boolean;
   saveStatus?: string;
   saveConflictOnce?: boolean;
+  existingUpdatedAt?: string;
   platforms?: Array<{ id: string; label: string }>;
   published?: Array<{ sku: string; listing_id?: string; publication_state: string }>;
   missingCategories?: string[];
@@ -138,7 +139,7 @@ async function mount(options: MountOptions = {}) {
     if (path.startsWith("/merchant/api/v1/products/edit-state?")) {
       return Response.json({ base_digest: "sha256:edit-base", platforms: options.platforms ?? [{ id: "custom", label: "配置的平台" }], table: {
         schema_version: "0.1.2", runtime_owner_id: "runtime-owner", source: "merchant_upload", generated_at: "2026-11-27T00:00:00Z",
-        products: [{ sku: "SKU-1", title: "原名称", price: 19.7, currency: "CNY", unit: "件", stock: 5, updated_at: "2026-11-27T00:00:00Z", valid_until: "2099-01-01T00:00:00Z", status: "active", public_details: { overview: "原简介", capacity: "450 mL" } }],
+        products: [{ sku: "SKU-1", title: "原名称", price: 19.7, currency: "CNY", unit: "件", stock: 5, updated_at: options.existingUpdatedAt ?? "2026-11-27T00:00:00Z", valid_until: "2099-01-01T00:00:00Z", status: "active", public_details: { overview: "原简介", capacity: "450 mL" } }],
       } });
     }
     if (path === "/merchant/api/v1/products/import-drafts" && init?.method === "POST") {
@@ -290,7 +291,9 @@ async function startProductEdit(mounted: Awaited<ReturnType<typeof mount>>) {
   const fields = runInContext("productFields", context) as Array<[string, string, string]>;
   for (const [key, , type] of fields) {
     elements[`product-edit-${key}`] ??= el();
-    elements[`product-edit-${key}`]!.value = type === "boolean" ? "" : String(record[key] ?? "");
+    elements[`product-edit-${key}`]!.value = type === "boolean" ? "" : type === "datetime-local"
+      ? elements["view"]!.innerHTML.match(new RegExp(`id="product-edit-${key}"[^>]* value="([^"]*)"`))?.[1] ?? ""
+      : String(record[key] ?? "");
   }
   elements["product-detail-overview"] ??= el(); elements["product-detail-overview"]!.value = "原简介";
   elements["product-detail-capacity"] ??= el(); elements["product-detail-capacity"]!.value = "450 mL";
@@ -326,6 +329,34 @@ describe("商品直接编辑与发布", () => {
       .toContain('id="product-edit-stock" min="0" step="1" value=""');
     await runInContext('cancelProductEdit()', m.context);
     expect(m.posts).toEqual([]); expect(runInContext('productEdit',m.context)).toBeNull();
+  });
+  it("商品时间按北京时间回显，保存的新时间仍为 UTC 且不改未修改的时间", async () => {
+    const m = await mount({ productPages: [{ items: [{
+      sku: "SKU-1", title: "陶瓷杯", updated_at: "2026-11-27T00:00:00Z", valid_until: "2099-01-01T00:00:00Z",
+    }] }] });
+    const html = await runInContext("views.products()", m.context) as string;
+    expect(html).toContain("2026-11-27 08:00:00（北京时间）");
+    expect(html).toContain("2099-01-01 08:00:00（北京时间）");
+    await startProductEdit(m);
+    expect(m.elements["view"]!.innerHTML).toContain("数据有效期（北京时间）");
+    expect(m.elements["product-edit-valid_until"]!.value).toBe("2099-01-01T08:00:00.000");
+    // Browsers may omit zero seconds / milliseconds from the datetime-local value.
+    m.elements["product-edit-updated_at"]!.value = "2026-11-27T08:00";
+    m.elements["product-edit-valid_until"]!.value = "2099-01-02T01:30:01.25";
+    await runInContext("saveProduct()", m.context);
+    expect(m.posts[0]?.body["table"]).toMatchObject({ products: [{
+      updated_at: "2026-11-27T00:00:00Z", valid_until: "2099-01-01T17:30:01.250Z",
+    }] });
+  });
+  it("旧商品时间未带时区时不猜测，也不阻止修改其他字段", async () => {
+    const existingUpdatedAt = "2026-11-27T00:00:00";
+    const m = await mount({ existingUpdatedAt });
+    await startProductEdit(m);
+    expect(m.elements["view"]!.innerHTML).toContain("原时间或时区不明，留空保留原值。");
+    expect(m.elements["product-edit-updated_at"]!.value).toBe("");
+    m.elements["product-edit-price"]!.value = "20";
+    await runInContext("saveProduct()", m.context);
+    expect(m.posts[0]?.body["table"]).toMatchObject({ products: [{ updated_at: existingUpdatedAt, price: 20 }] });
   });
   it("名称和价格为空阻止保存，库存留空保留未知语义；保存不自动发布", async () => {
     const m = await mount(); await startProductEdit(m);
