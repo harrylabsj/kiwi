@@ -2,6 +2,7 @@
 /** Approved current-source whole-package npm shipping; not the historical packed Linux runtime. */
 import { assertAuditReport, classifyAudit } from "./lib/shipping-audit.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -286,6 +287,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.slice(2).length) {
     if (process.argv.length !== 3 || process.argv[2] !== "--freeze-source")
       throw new Error("SHIPPING_ARGUMENT_INVALID");
+    // Fail closed before writing the source contract if protocol acceptance fails.
+    execFileSync(process.execPath, [path.join(ROOT, "node_modules/vitest/vitest.mjs"), "run",
+      "tests/handoff-e2e.test.ts", "tests/open-inquiry-relay-denial.test.ts",
+      "tests/alipay-private-route.test.ts"], { cwd: ROOT, stdio: "inherit" });
     // Explicit pre-review source contract generation. Must subsequently be reviewed and committed by the release owner.
     writeFileSync(path.join(ROOT, CONTRACT), JSON.stringify(sourceContract(ROOT), null, 2) + "\n");
     console.log(
