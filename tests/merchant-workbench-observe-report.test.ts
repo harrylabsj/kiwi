@@ -540,11 +540,10 @@ describe("WP11 会话旁观 API", () => {
     expect(offerEntry?.summary).not.toContain("单价");
   });
 
-  it("页面壳对新动态字段统一走 esc() 转义（XSS 静态防线）", () => {
+  it("页面壳对旁观和报告的原始文本字段统一走 esc() 转义（XSS 静态防线）", () => {
     const html = renderMerchantManagementPage();
     for (const required of [
       "esc(it.negotiation_id)",
-      "esc(it.recorded_at)",
       "esc(e.summary)",
       "esc(e.action)",
       "esc(d.buyer_ref)",
