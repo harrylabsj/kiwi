@@ -31,6 +31,7 @@ import type { McpCallToolResult, KiwiToolDefinition } from "./types.js";
 import { McpError } from "../buyer-core/errors.js";
 import { KiwiBuyerService } from "../buyer-core/service.js";
 import { DESTINATION_TYPES } from "../handoff/destination.js";
+import { describeAlipayQrFailure } from "../handoff/alipay-qr-request.js";
 import { tr } from "../i18n.js";
 
 function counterTarget(value: unknown): { currency: string; amount_minor: number } | undefined {
@@ -555,8 +556,8 @@ export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProf
   if (options.collectionQr) selected.push({
     name: "kiwi_request_collection_qr",
     description: tr(
-      "When the buyer asks how to pay or requests a QR after reaching an agreement, check the merchant's Alipay QR before using checkout handoff. Present the link first if available. Use the agreement_id returned by kiwi_accept_agreement.",
-      "达成协议后，买家问如何付款或索取收款码时，先查询商家支付宝收款码，有可用链接时优先提供。使用 kiwi_accept_agreement 返回的 agreement_id。",
+      "When the buyer asks how to pay after reaching an agreement, check for an Alipay QR first. Use the agreement_id from kiwi_accept_agreement. Present available links first and report the returned failure reason as-is.",
+      "达成协议后，买家问如何付款或索取收款码时，先用 kiwi_accept_agreement 返回的 agreement_id 查询。优先提供可用链接，查询失败时按返回的原因说明。",
     ),
     inputSchema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -564,7 +565,10 @@ export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProf
       properties: { agreement_id: { type: "string", minLength: 1 } },
     },
     async handle(args) {
-      try { return ok(JSON.stringify(await service.requestAgreementAlipayQr(requiredString(args, "agreement_id")))); }
+      try {
+        const view = await service.requestAgreementAlipayQr(requiredString(args, "agreement_id"));
+        return ok(JSON.stringify(view.status === "available" ? view : { ...view, message: describeAlipayQrFailure(view.status) }));
+      }
       catch (error) { return err(error); }
     },
   });

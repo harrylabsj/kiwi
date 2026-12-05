@@ -1,11 +1,15 @@
 /** Copyright 2026 harrylabsj; SPDX-License-Identifier: Apache-2.0 */
 import type { A2AClient } from "../a2a/client/client.js";
+import { A2AClientError } from "../a2a/client/error.js";
 import { assertSafeTargetUrl } from "../a2a/client/url-policy.js";
+import { tr } from "../i18n.js";
 import { finalizeEnvelope } from "../negotiation/domain/envelope.js";
 import { newExchangeId, newMessageId, newNegotiationId } from "../negotiation/domain/identifiers.js";
 
 export const ALIPAY_QR_REQUEST = "kiwi_alipay_collection_qr";
 export const ALIPAY_QR_VIEW_PATH = "/collect/alipay/qr";
+// Leave time for the Catalog's 24-second upstream deadline to return its status.
+export const ALIPAY_QR_TRANSPORT_TIMEOUT_MS = 28_000;
 
 export interface AlipayQrAgreement {
   negotiation_id: string;
@@ -14,9 +18,24 @@ export interface AlipayQrAgreement {
   terms_digest: string;
 }
 
+export type AlipayQrFailure = "not_configured" | "page_unreachable" | "transport_timeout" | "unavailable";
+
 export type AlipayQrView =
   | { status: "available"; url: string; expires_at: string }
-  | { status: "not_configured" | "unavailable" };
+  | { status: AlipayQrFailure };
+
+export function describeAlipayQrFailure(status: AlipayQrFailure): string {
+  switch (status) {
+    case "not_configured":
+      return tr("The merchant has not enabled an Alipay collection QR.", "商家当前未启用支付宝收款码。");
+    case "page_unreachable":
+      return tr("The merchant's collection QR page could not be reached or verified.", "商家的收款码查看页无法访问或未通过验证。");
+    case "transport_timeout":
+      return tr("The merchant did not respond before the collection QR request timed out.", "查询收款码的传输超时，未收到商家结果。");
+    case "unavailable":
+      return tr("The collection QR query returned no usable result.", "本次未取得可用的收款码查询结果。");
+  }
+}
 
 export function hasAlipayQrRequest(subject: unknown): boolean {
   return subject !== null && typeof subject === "object" && Object.hasOwn(subject, ALIPAY_QR_REQUEST);
@@ -52,8 +71,17 @@ export async function requestAlipayQr(
     actor: "buyer", action: "inquiry", created_at: now(),
     payload: { type: "inquiry", subject: { [ALIPAY_QR_REQUEST]: { version: 1, ...agreement } } },
   });
-  const task = await client.sendMessage({ role: "user", messageId: envelope.message_id,
-    parts: [{ kind: "data", data: { knp_envelope: envelope } }] });
+  let task;
+  try {
+    task = await client.sendMessage({ role: "user", messageId: envelope.message_id,
+      parts: [{ kind: "data", data: { knp_envelope: envelope } }] });
+  } catch (error) {
+    if (error instanceof A2AClientError &&
+        (error.kind === "timeout" || error.httpStatus === 504 || error.httpStatus === 408)) {
+      return { status: "transport_timeout" };
+    }
+    throw error;
+  }
   const parts = task.artifacts?.flatMap((artifact) => artifact.parts)
     .filter((part) => part.kind === "data" && part.data.type === ALIPAY_QR_REQUEST);
   const part = parts?.[0];
@@ -61,6 +89,7 @@ export async function requestAlipayQr(
   const data = part.data;
   if (data.version !== 1 || data.agreement_id !== agreement.agreement_id) return { status: "unavailable" };
   if (data.status === "not_configured") return { status: "not_configured" };
+  if (data.status === "page_unreachable") return { status: "page_unreachable" };
   if (data.status !== "available" || typeof data.url !== "string" || typeof data.expires_at !== "string" ||
       !(Date.parse(data.expires_at) > Date.parse(now()))) return { status: "unavailable" };
   try {

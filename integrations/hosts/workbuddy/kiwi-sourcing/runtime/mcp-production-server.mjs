@@ -4,6 +4,7 @@ import {PREPARE_ERROR_MESSAGES} from './prepare-error-codes.mjs';
 
 import {COLLECTION_QR_TOOL,collectionQrTool,toolNames} from './tool-contract.mjs';
 const PROTOCOL='2025-06-18';
+const COLLECTION_QR_TOOL_TIMEOUT_MS = 40_000;
 const READ_ONLY_TOOLS=new Set(['kiwi_search','kiwi_get_task','kiwi_get_agreement','kiwi_list_follows','kiwi_get_follow_updates','kiwi_get_procurement','kiwi_get_comparison',COLLECTION_QR_TOOL]);
 const LOCAL_CASE_OPERATIONS = new Set(['register_group', 'create', 'revise', 'record_external_decision', 'set_state']);
 function canWaitForBackend(profile, name, args) {
@@ -95,6 +96,11 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
     const readOnly = READ_ONLY_TOOLS.has(pending.message.params.name);
     if (readOnly && pending.backendId !== undefined) {
       void sendBackend({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:pending.backendId}}).catch(()=>{});
+    }
+    if (pending.message.params.name === COLLECTION_QR_TOOL) {
+      answerTool(pending.id,{content:[{type:'text',text:JSON.stringify({status:'transport_timeout',
+        message:locale==='zh'?'查询收款码超时，未收到商家结果。':'Collection QR lookup timed out.'})}]});
+      return;
     }
     answerTool(pending.id,readOnly ? unavailable('Read timed out; retry the query.') : interrupted(pending));
     if (!readOnly) fail('TOOL_OUTCOME_UNCERTAIN');
@@ -203,8 +209,9 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
       if(deferPreparation&&!runTask&&!stopped)runTask=run();
       const callKey=`${typeof message.id}:${String(message.id)}`;if(activeToolCalls.has(callKey)){fail('DUPLICATE_REQUEST_ID');return}
       timedOutClientIds.delete(callKey);settledToolCalls.delete(callKey);
-      const pending={id:message.id,message,timer:null,sent:false,deadline:Date.now()+toolTimeoutMs};
-      pending.timer=setTimeout(()=>expireCall(callKey,pending),toolTimeoutMs);pending.timer.unref?.();activeToolCalls.set(callKey,pending);
+      const callTimeoutMs=name===COLLECTION_QR_TOOL?Math.max(toolTimeoutMs,COLLECTION_QR_TOOL_TIMEOUT_MS):toolTimeoutMs;
+      const pending={id:message.id,message,timer:null,sent:false,deadline:Date.now()+callTimeoutMs};
+      pending.timer=setTimeout(()=>expireCall(callKey,pending),callTimeoutMs);pending.timer.unref?.();activeToolCalls.set(callKey,pending);
       if(phase==='preparing'){
         if(canWaitForBackend(profile,name,args)&&prepareWaitTimeoutMs>0&&queuedToolCalls.size<32){
           clearTimeout(pending.timer);pending.timer=setTimeout(()=>{

@@ -209,7 +209,7 @@ test("WorkBuddy only advertises a QR link when the anonymous landing and form re
   const kiwiHeaders = { "kiwi-collection-qr-view": "1" };
   const probeFetch = vi.fn<typeof fetch>();
   const qr = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => active, probeFetch })!;
-  const denied = { status: "unavailable" };
+  const denied = { status: "page_unreachable" };
   probeFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
   expect(await qr.issue("agr-qr")).toEqual(denied);
   expect(probeFetch).toHaveBeenCalledTimes(1);
@@ -233,4 +233,36 @@ test("WorkBuddy only advertises a QR link when the anonymous landing and form re
     expect(headers.has("cookie") || headers.has("authorization")).toBe(false);
     expect(init?.body).toBe(init?.method === "POST" ? "token=" : undefined);
   }
+});
+
+test("WorkBuddy QR probe allows a cold start and shares one bounded deadline between GET and POST", async () => {
+  vi.useFakeTimers();
+  try {
+    const origin = "https://shop-fixture.app.workbuddy.host";
+    const active = { ...collection, qrPngBase64: "png-fixture" };
+    let delay = 3_000;
+    const probeFetch = vi.fn<typeof fetch>((_input, init) => new Promise((resolve, reject) => {
+      const signal = init?.signal;
+      const finish = () => {
+        signal?.removeEventListener("abort", abort);
+        resolve(new Response(null, {
+          status: init?.method === "GET" ? 200 : 404, headers: { "kiwi-collection-qr-view": "1" },
+        }));
+      };
+      const timer = setTimeout(finish, delay);
+      const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+      signal?.addEventListener("abort", abort, { once: true });
+    }));
+    const qr = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => active, probeFetch })!;
+
+    const allowed = qr.issue("agr-qr");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(await allowed).toMatchObject({ status: "available" });
+
+    delay = 6_000;
+    const late = qr.issue("agr-qr");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await late).toEqual({ status: "page_unreachable" });
+    expect(probeFetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST", "GET", "POST"]);
+  } finally { vi.useRealTimers(); }
 });

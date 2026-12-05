@@ -11,6 +11,7 @@ import { assertSafeTargetUrl } from "../a2a/client/url-policy.js";
 import { ALIPAY_QR_VIEW_PATH, type AlipayQrView } from "../handoff/alipay-qr-request.js";
 import { createPinnedFetch } from "../merchant-gateway/pinned-fetch.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
+import { createRequestBudget } from "../net/request-budget.js";
 
 export const ALIPAY_PRIVATE_PATH = "/buyer/v1/collection/alipay";
 export const ALIPAY_LANDING_PREFIX = "/collect/alipay/";
@@ -139,14 +140,18 @@ export function createAlipayCollectionHttp(options: Options): { landing: CloudRe
 }
 
 const QR_LINK_TTL_MS = 15 * 60 * 1000;
+// WorkBuddy can cold-start the public origin. Both GET and POST share this
+// deadline, which remains shorter than Catalog's upstream deadline.
+const QR_PAGE_PROBE_TIMEOUT_MS = 10_000;
 const QR_TOKEN = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/;
 const QR_VIEW_HEADER = "kiwi-collection-qr-view";
 const QR_VIEW_VERSION = "1";
 
 /** The A2A relay can have gateway access that the buyer's browser does not. */
 async function canOpenWorkbuddyQrPage(url: string, fetchPage: typeof fetch): Promise<boolean> {
+  const budget = createRequestBudget(QR_PAGE_PROBE_TIMEOUT_MS);
   try {
-    const init = { redirect: "error" as const, credentials: "omit" as const, signal: AbortSignal.timeout(2_000) };
+    const init = { redirect: "error" as const, credentials: "omit" as const, signal: budget.controller.signal };
     const landing = await fetchPage(url, { ...init, method: "GET" });
     if (landing.status !== 200 || landing.headers.get(QR_VIEW_HEADER) !== QR_VIEW_VERSION) return false;
     // Exercise the form route too. An empty token is refused by Kiwi and carries
@@ -156,6 +161,8 @@ async function canOpenWorkbuddyQrPage(url: string, fetchPage: typeof fetch): Pro
     return submit.status === 404 && submit.headers.get(QR_VIEW_HEADER) === QR_VIEW_VERSION;
   } catch {
     return false;
+  } finally {
+    budget.dispose();
   }
 }
 
@@ -195,11 +202,10 @@ export function createAlipayQrView(options: {
     const config = options.current();
     if (config?.enabled !== true || config.qrPngBase64 === undefined) return { status: "not_configured" };
     if (probe !== undefined) {
-      if (!(await canOpenWorkbuddyQrPage(viewUrl, probe))) return { status: "unavailable" };
+      if (!(await canOpenWorkbuddyQrPage(viewUrl, probe))) return { status: "page_unreachable" };
       const latest = options.current();
-      if (latest?.enabled !== true || latest.version !== config.version || latest.qrPngBase64 === undefined) {
-        return { status: "unavailable" };
-      }
+      if (latest?.enabled !== true || latest.qrPngBase64 === undefined) return { status: "not_configured" };
+      if (latest.version !== config.version) return { status: "unavailable" };
     }
     const expiry = now() + QR_LINK_TTL_MS;
     const payload = Buffer.from(JSON.stringify([agreementId, config.version, expiry])).toString("base64url");
