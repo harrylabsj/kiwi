@@ -55,7 +55,9 @@ import {
 } from "../../handoff/alipay-collection.js";
 import { resolveOutboundSigner, type A2AOutboundSignerLike } from "../../a2a/signing-key.js";
 import { A2AClient } from "../../a2a/client/client.js";
-import { parseAlipayQrAgreement, requestAlipayQr } from "../../handoff/alipay-qr-request.js";
+import {
+  ALIPAY_QR_TRANSPORT_TIMEOUT_MS, describeAlipayQrFailure, parseAlipayQrAgreement, requestAlipayQr,
+} from "../../handoff/alipay-qr-request.js";
 import { CatalogSourceError } from "../../discovery/catalog-source/errors.js";
 import { CommerceError } from "../../commerce/data-source.js";
 import type { ExecuteHandoffResult } from "../../handoff/index.js";
@@ -1925,12 +1927,11 @@ export function buildBuyerTools(deps: BuyerToolDeps): Tool[] {
         const endpoint = agreement?.accepted_channel_url;
         const signer = resolveOutboundSigner(deps.outboundSigner);
         if (binding === undefined || endpoint === undefined || signer === undefined) return unavailable();
-        const client = new A2AClient({ url: endpoint, signer });
+        const client = new A2AClient({ url: endpoint, signer, timeoutMs: ALIPAY_QR_TRANSPORT_TIMEOUT_MS });
         const qr = await requestAlipayQr(client, endpoint, binding, now);
         if (qr.status === "available") return textResult(`[查看商家支付宝收款码](${qr.url})`, qr);
-        if (qr.status === "not_configured") return textResult("商家当前没有启用支付宝收款码。", qr);
+        return textResult(describeAlipayQrFailure(qr.status), qr);
       } catch { return unavailable(); }
-      return unavailable();
     },
   };
 

@@ -17,12 +17,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { contentDigest } from "../src/negotiation/jcs.js";
 import { createOpenInquiryTransport } from "../src/a2a/client/open-inquiry-transport.js";
+import { A2AClientError } from "../src/a2a/client/error.js";
 import { createA2aAuthVerifier } from "../src/a2a/node.js";
 import { OpenInquirySessionSigner } from "../src/a2a/open-inquiry-session.js";
 import { A2ANegotiator } from "../src/buyer-core/a2a-negotiator.js";
 import { A2AQuoteFetcher } from "../src/buyer-core/a2a-quote-fetcher.js";
 import { createAlipayQrView } from "../src/cloud/alipay-collection-http.js";
-import { parseAlipayQrAgreement } from "../src/handoff/alipay-qr-request.js";
+import { parseAlipayQrAgreement, requestAlipayQr } from "../src/handoff/alipay-qr-request.js";
 import { InMemoryNonceStore } from "../src/trust/identity/nonce.js";
 const recoveryDirs:string[]=[];
 function protocolOptions(){const dir=mkdtempSync(path.join(tmpdir(),"a373-a2a-reg-"));recoveryDirs.push(dir);return {protocolStateDir:dir,localBuyerAgentId:"buyer-a2a-test"};}
@@ -44,6 +45,17 @@ const INTENT = {
 };
 
 describe("Catalog relay collection QR", () => {
+  it.each([
+    new A2AClientError("timeout", "local deadline exceeded"),
+    new A2AClientError("jsonrpc_error", "upstream deadline exceeded", { httpStatus: 504 }),
+  ])("returns a typed transport timeout for %s", async (cause) => {
+    const lookup = { negotiation_id: "neg_fixture", agreement_id: "agr_fixture",
+      accepted_offer_id: "off_fixture", terms_digest: contentDigest({ items: [] }) };
+    const client = { sendMessage: async () => { throw cause; } };
+    expect(await requestAlipayQr(client, "https://merchant.example/a2a", lookup))
+      .toEqual({ status: "transport_timeout" });
+  });
+
   it("reaches the QR page admission check for the same session that accepted the ordinary agreement", async () => {
     const origin = "https://shop-fixture.app.workbuddy.host";
     const endpoint = `${origin}/a2a`;
@@ -52,12 +64,14 @@ describe("Catalog relay collection QR", () => {
     const probes: string[] = [];
     let paused = false;
     let relayEnabled = true;
+    let pageReachable = true;
     const collection = { enabled: true, version: "v1", recipient: "Fixture", qrPngBase64: "fixture" };
     const qr = createAlipayQrView({ origin, key: Buffer.alloc(32, 42), current: () => collection,
       probeFetch: async (url, init) => {
         expect(String(url)).toBe(`${origin}/collect/alipay/qr`);
         const method = init?.method ?? "GET";
         probes.push(method);
+        if (!pageReachable) return new Response(null, { status: 403 });
         return new Response(null, { status: method === "GET" ? 200 : 404, headers: { "kiwi-collection-qr-view": "1" } });
       },
     })!;
@@ -98,6 +112,9 @@ describe("Catalog relay collection QR", () => {
       expect(await other.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
       expect(probes).toEqual([]);
       expect(await negotiator.requestAlipayQr(endpoint, binding)).toMatchObject({ status: "available" });
+      pageReachable = false;
+      expect(await negotiator.requestAlipayQr(endpoint, binding)).toEqual({ status: "page_unreachable" });
+      pageReachable = true;
       paused = true;
       expect(await negotiator.requestAlipayQr(endpoint, binding)).toMatchObject({ status: "available" });
       expect(await other.requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
@@ -110,7 +127,7 @@ describe("Catalog relay collection QR", () => {
       relayEnabled = false;
       await expect(negotiator.requestAlipayQr(endpoint, binding)).rejects.toThrow();
       expect(capture).toHaveLength(inboundBefore);
-      expect(probes).toEqual(["GET", "POST", "GET", "POST"]);
+      expect(probes).toEqual(["GET", "POST", "GET", "GET", "POST"]);
       expect(capture.filter(({ action }) => action === "accept_nonbinding").map(({ senderIdentity }) => senderIdentity)).toEqual([owner.keyid]);
     } finally {
       await stack.stop();

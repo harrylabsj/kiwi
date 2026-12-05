@@ -51,8 +51,11 @@ WorkBuddy 新发布的商家接待服务在商家确认连接并发布后默认�
 7. **不落库、不缓存**：成功响应以 `Cache-Control: no-store` 返回；目录不写 task/协商状态，
    也不保存请求或响应正文。
 8. **限流**：按客户端 IP 30 次/分钟（与公开读共用桶但独立前缀）；客户端自报 IP 不能选桶。
-9. **上游出站**：https-only、pinned DNS/TLS、禁止重定向、body ≤ 64 KiB、15 s 超时，
-   复用 `ProfileFetcher.post_signed_a2a` 的 SSRF 策略。
+9. **上游出站**：HTTPS、pinned DNS/TLS、禁止重定向、body ≤ 64 KiB，复用
+   `ProfileFetcher.post_signed_a2a` 的 SSRF 策略。普通请求总超时为 15 秒。签名的 KNP 收款码查询
+   （`inquiry.subject.kiwi_alipay_collection_qr` v1）总超时为 24 秒，给商家留出不带凭据检查
+   收款页 GET 和表单 POST 的时间。目录仅用该扩展选择超时预算，继续逐字节转发。收款码查询的上游
+   传输超时返回固定 HTTP 504 和 `no-store`。买家端为该 A2A 请求保留 28 秒。
 
 上述 1–9 由 `kiwi-catalog` 的 `tests/test_public_inquiry_{relay_hardening,transport,consent}.py`
 与 kiwi 的 `tests/three-party-open-inquiry.e2e.test.ts` 覆盖；改动任一条需要同 PR 更新本文与测试。

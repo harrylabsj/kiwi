@@ -6,8 +6,8 @@ export function collectionQrTool(locale = 'en') {
   return {
     name: COLLECTION_QR_TOOL,
     description: locale === 'zh'
-      ? '达成协议后，买家询问如何付款或索取收款码时使用。有可用链接时优先提供。使用接受协议工具返回的 agreement_id。'
-      : 'After reaching an agreement, check for a merchant collection QR when the buyer asks how to pay or requests a QR. Present the available link first. Use the agreement_id from acceptance.',
+      ? '达成协议后，买家询问如何付款或索取收款码时，使用接受协议工具返回的 agreement_id 查询。优先提供可用链接，查询失败时按返回原因说明。'
+      : 'After reaching an agreement, check for a merchant collection QR using the agreement_id from acceptance. Present an available link first and report the returned failure reason as-is.',
     inputSchema: {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
       type: 'object',

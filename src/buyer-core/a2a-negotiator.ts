@@ -27,7 +27,7 @@ import { asRecord } from "./procurement/requirements.js";
 import { thumbprintFromOpenInquiryIdentity } from "../commerce/receipt/receipts.js";
 import { McpError } from "./errors.js";
 import { readBuyerFollowup } from "./a2a-buyer-followups.js";
-import { requestAlipayQr, type AlipayQrAgreement, type AlipayQrView } from "../handoff/alipay-qr-request.js";
+import { ALIPAY_QR_TRANSPORT_TIMEOUT_MS, requestAlipayQr, type AlipayQrAgreement, type AlipayQrView } from "../handoff/alipay-qr-request.js";
 import { assertGenericA2AAcceptTerms, assertGenericA2AAgreement } from "./a2a-accept-terms.js";
 import {
   buildA2AClient,
@@ -281,7 +281,7 @@ export class A2ANegotiator implements Negotiator {
     if(options.protocolStateDir && options.localBuyerAgentId)this.recovery=new BuyerProtocolRecovery(options.protocolStateDir,options.localBuyerAgentId,options.now);
   }
 
-  private async clientFor(endpoint: string) {
+  private async clientFor(endpoint: string, timeoutMs = this.timeoutMs) {
     const resolved = await this.merchantAccess?.forEndpoint(endpoint) ?? null;
     // 显式 direct 标记 -> 标准无码传输；中继已接线时 legacy 分享码传输是
     // 终态禁止项，恢复/磋商也不能把旧缓存里的码带回去。
@@ -304,7 +304,7 @@ export class A2ANegotiator implements Negotiator {
       ...(access === null ? { bearerToken: this.bearerToken } : {}),
       ...(signer !== undefined ? { signer } : {}),
       ...(access !== null && !access.openInquiry ? { sendUrl: access.sendUrlFor(endpoint) } : {}),
-      allowPrivateRanges: this.allowPrivateRanges, skipDnsCheck: this.skipDnsCheck, timeoutMs: this.timeoutMs,
+      allowPrivateRanges: this.allowPrivateRanges, skipDnsCheck: this.skipDnsCheck, timeoutMs,
       ...(access?.openInquiry ? { fetchImpl: access.openInquiry.fetchImpl } : this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
     }) };
   }
@@ -320,7 +320,7 @@ export class A2ANegotiator implements Negotiator {
   }
 
   async requestAlipayQr(endpoint: string, agreement: AlipayQrAgreement): Promise<AlipayQrView> {
-    const { client, signer } = await this.clientFor(endpoint);
+    const { client, signer } = await this.clientFor(endpoint, Math.max(this.timeoutMs, ALIPAY_QR_TRANSPORT_TIMEOUT_MS));
     if (signer === undefined) return { status: "unavailable" };
     return requestAlipayQr(client, endpoint, agreement, this.now);
   }
