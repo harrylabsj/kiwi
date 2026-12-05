@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "kiwi-procurement-buyer-1-1-12": {
+    "kiwi-procurement-buyer-1-1-15": {
       "type": "stdio",
       "command": "node",
       "args": [
         "./runtime/embedded-expert-launcher.mjs",
-        "kiwi-procurement-buyer-1-1-12"
+        "kiwi-procurement-buyer-1-1-15"
       ],
       "runtime": {
         "type": "node",

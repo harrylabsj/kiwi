@@ -14,7 +14,7 @@
 
 ```sh
 node integrations/hosts/workbuddy/package.mjs --check
-node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurement-expert-1.1.12.zip
+node integrations/hosts/workbuddy/package.mjs --out /absolute/path/kiwi-procurement-expert-1.1.15.zip
 ```
 
 脚本校验两层职称/花名一致、技能路径/预加载一致、PNG 尺寸和大小、引用的工具仍在 MCP 源码中、示例满足 CommerceIntent 契约；只打包明确列出的专家文件，不带数据库、凭据、运行时或 macOS 元数据，不覆盖已有压缩包。
