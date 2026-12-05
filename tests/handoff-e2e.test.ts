@@ -46,6 +46,7 @@ import { uuidv7 } from "@earendil-works/pi-ai";
 import { contentDigest } from "../src/negotiation/jcs.js";
 import { NegotiationApprovalStore } from "../src/a2a/server/negotiation-approvals.js";
 import { createA2aOutboundSigner, generateA2aSigningIdentity } from "../src/a2a/signing-key.js";
+import { OpenInquirySessionSigner, resolveOpenInquirySessionKey } from "../src/a2a/open-inquiry-session.js";
 import { HttpMessageSignatureVerifier } from "../src/trust/identity/auth-verifier.js";
 import * as pinnedTransport from "../src/merchant-gateway/pinned-fetch.js";
 import { createFileProductSource, bindProductTableToCatalog } from "../src/cloud/product-source.js";
@@ -384,18 +385,21 @@ it("refuses native collection without private display, exact origin, current exp
   expect(capable.ledger.events("n")).toHaveLength(0);
 });
 
-async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvailable = true) {
+async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvailable = true, useRelayIdentity = false) {
   const origin = "https://1.1.1.1";
   let approvalTime = Date.now();
   const merchantApprovals = new NegotiationApprovalStore(trackedMkdtemp("kiwi-alipay-merchant-"),
     () => new Date(approvalTime).toISOString());
   const signer = generateA2aSigningIdentity("test-independent-buyer");
   const otherSigner = generateA2aSigningIdentity("test-other-buyer");
+  const relaySigner = new OpenInquirySessionSigner(signer.privateKeyPem);
+  const otherRelaySigner = new OpenInquirySessionSigner(otherSigner.privateKeyPem);
   const verifier = new HttpMessageSignatureVerifier({ resolver: (keyid) => {
     if (keyid === signer.keyid) return { ...signer,
       profile: { identity: "buyer:independent-test", role: "buyer", trustLevel: "T0" } };
     if (keyid === otherSigner.keyid) return { ...otherSigner,
       profile: { identity: "buyer:other-test", role: "buyer", trustLevel: "T0" } };
+    if (keyid === relaySigner.keyid || keyid === otherRelaySigner.keyid) return resolveOpenInquirySessionKey(keyid);
     return undefined;
   } });
   const collection = { enabled: true, version: COLLECTION_VERSION, recipient: "张三示例",
@@ -434,13 +438,63 @@ async function startSignedAlipayStack(vault?: PrivateVault, alipayCollectionAvai
   };
   vi.stubGlobal("fetch", proxyFetch);
   vi.spyOn(pinnedTransport, "createPinnedFetch").mockImplementation(() => proxyFetch);
-  const buyer = setupBuyer(stack.catalogUrl, { alipayCollectionAvailable, outboundSigner: createA2aOutboundSigner(signer), vault });
-  return { buyer, merchantApprovals, requests, issueQr, collection,
+  const buyer = setupBuyer(stack.catalogUrl, { alipayCollectionAvailable, outboundSigner: useRelayIdentity ? relaySigner : createA2aOutboundSigner(signer), vault });
+  return { buyer, merchantApprovals, requests, issueQr, collection, signer, otherSigner, relaySigner, otherRelaySigner, proxyFetch,
     negotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(signer), fetchImpl: proxyFetch }),
     otherNegotiator: new A2ANegotiator({ signer: createA2aOutboundSigner(otherSigner), fetchImpl: proxyFetch }),
     setServiceState: (state: typeof serviceState) => { serviceState = state; },
     advanceApprovals: (ms: number) => { approvalTime += ms; } };
 }
+
+describe("release protocol acceptance: direct and signed relay", () => {
+  it.each(["direct", "relay"] as const)("%s binds QR access to the accepted agreement and buyer", async (route) => {
+    const { buyer, merchantApprovals, issueQr, signer, otherSigner, relaySigner, otherRelaySigner, proxyFetch } = await startSignedAlipayStack(undefined, true, route === "relay");
+    const taskId = await createReadyTask(buyer.store, {
+      intent: { category: "sku-001", quantity: 2, target_unit_price: route === "relay" ? 850 : 750 },
+      constraints: { max_total_price: route === "relay" ? 1700 : 1620 },
+    });
+    const negotiate = buyer.getTool("negotiate_buyer_task");
+    const first = toolText(await negotiate.execute("pre-accept", { task_id: taskId }));
+    if (route === "direct") {
+      expect(first).toContain("merchant_approval_pending");
+      const pending = merchantApprovals.list("pending")[0]!;
+      merchantApprovals.approve({ approval_id: pending.approval_id, approved_minor: 81_000 });
+      expect(toolText(await negotiate.execute("accept", { task_id: taskId }))).toContain("selected_nonbinding");
+    } else expect(first).toContain("selected_nonbinding");
+    const snapshot = buyer.store.taskEvents(taskId).find(event => event.payload.agreement_id && event.payload.terms_digest)!.payload;
+    const binding = { agreement_id: String(snapshot.agreement_id), negotiation_id: String(snapshot.negotiation_id),
+      accepted_offer_id: String(snapshot.accepted_offer_id), terms_digest: String(snapshot.terms_digest) };
+    const endpoint = "https://1.1.1.1/";
+    const relayFetch = vi.fn<typeof fetch>(proxyFetch);
+    const directFetch = vi.fn<typeof fetch>(proxyFetch);
+    const makeNegotiator = (identity: typeof signer) => new A2ANegotiator({
+      signer: createA2aOutboundSigner(identity), fetchImpl: directFetch, relayWired: route === "relay",
+      ...(route === "relay" ? { merchantAccess: {
+        forMerchant: async () => null,
+        forEndpoint: async () => ({ sendUrlFor: (url: string) => url,
+          openInquiry: { endpoint, signer: identity === signer ? relaySigner : otherRelaySigner, fetchImpl: relayFetch } }),
+      } } : {}),
+    });
+    const requester = makeNegotiator(signer);
+    expect(await requester.requestAlipayQr(endpoint, { ...binding, agreement_id: "other" })).toEqual({ status: "unavailable" });
+    expect(await makeNegotiator(otherSigner).requestAlipayQr(endpoint, binding)).toEqual({ status: "unavailable" });
+    expect(issueQr).not.toHaveBeenCalled();
+    expect(await requester.requestAlipayQr(endpoint, binding)).toMatchObject({ status: "available", url: expect.stringContaining("/collect/alipay/qr#") });
+    expect(issueQr).toHaveBeenCalledOnce();
+    if (route === "relay") {
+      expect(relayFetch).toHaveBeenCalled();
+      expect(directFetch).not.toHaveBeenCalled();
+      const denied = new A2ANegotiator({ signer: createA2aOutboundSigner(signer), fetchImpl: directFetch, relayWired: true,
+        merchantAccess: { forMerchant: async () => null, forEndpoint: async () => ({ sendUrlFor: (url: string) => url, relayRequired: true }) } });
+      await expect(denied.requestAlipayQr(endpoint, binding)).rejects.toMatchObject({ code: "RELAY_REQUIRED" });
+      expect(directFetch).not.toHaveBeenCalled();
+    } else {
+      expect(directFetch).toHaveBeenCalled();
+      expect(relayFetch).not.toHaveBeenCalled();
+    }
+  });
+});
+
 
 it("serves the merchant QR on request after an ordinary signed agreement without handoff", async () => {
   const { buyer, merchantApprovals, negotiator, otherNegotiator, issueQr, collection, requests, setServiceState } = await startSignedAlipayStack();
