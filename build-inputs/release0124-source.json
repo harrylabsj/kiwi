@@ -1,7 +1,7 @@
 {
   "format": "kiwi-npm-shipping-source/1",
   "source_base": "e703bc0d67e24a98c417274e46f37d210eff86ac",
-  "reviewed_release": "0.12.45",
+  "reviewed_release": "0.12.46",
   "owner_runtime_default": "dual-off/private",
   "tool": {
     "node": "v22.22.3",
@@ -98,8 +98,8 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:e52e07cd2f169918b387eeedc7a5649b3a5c28f6309c72a1de485c5e4a3da8b2",
-    "lock_sha256": "sha256:84cb75fc0756b529a3e8675e331456f48f6fd94a34c620b93c5f2c7847017d15"
+    "package_sha256": "sha256:7f717f9241bc95b8d3191fc95450848ff133e84a1b5e14e2d2c0991642add786",
+    "lock_sha256": "sha256:3140cd5dcf28b43c1e65dd788ae377aadee53f45484096607f9ebaf08b4f2570"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -162,7 +162,7 @@
     },
     {
       "path": ".github/workflows/portfolio-release.yml",
-      "sha256": "sha256:09ba24bdf74e7dd4bc3bcf23f0fa5a9751e9c5631632c85bf79baea321c8fe0b"
+      "sha256": "sha256:4d5593ad1c11899c43291d7c8a69d41e70fbc37b83cc3c4068eb264a94672161"
     },
     {
       "path": ".github/workflows/release-rehearsal.yml",
@@ -258,11 +258,11 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:84cb75fc0756b529a3e8675e331456f48f6fd94a34c620b93c5f2c7847017d15"
+      "sha256": "sha256:3140cd5dcf28b43c1e65dd788ae377aadee53f45484096607f9ebaf08b4f2570"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:e52e07cd2f169918b387eeedc7a5649b3a5c28f6309c72a1de485c5e4a3da8b2"
+      "sha256": "sha256:7f717f9241bc95b8d3191fc95450848ff133e84a1b5e14e2d2c0991642add786"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
@@ -678,7 +678,7 @@
     },
     {
       "path": "docs/open-inquiry-transport-contract.md",
-      "sha256": "sha256:6a293a910429240ea3be2274c3a7c65f7aa5d1f1e41283c7359fdafcc15cce4b"
+      "sha256": "sha256:00c5d9ef3e9decb9dce66ab9aeed74d203a7fbf2fd335c1327790f56b05aa9e2"
     },
     {
       "path": "docs/operations/a2a-nonce-storage.md",
@@ -698,11 +698,11 @@
     },
     {
       "path": "docs/platform-release-ledger.md",
-      "sha256": "sha256:7b16b7107e4d8767a00c78f8f87cc03fb8db8b14ba06b675f15e4465e2d42813"
+      "sha256": "sha256:96ae2c7f733b1785edd0a8bfb917c35ddb0c63941046f6d04482be8cb0436dbb"
     },
     {
       "path": "docs/portfolio-release-management.md",
-      "sha256": "sha256:792932b92d0e4197cb72b179fe9c1440a005bb933bbd071094d8ff9df0504100"
+      "sha256": "sha256:de41f3125bc00be3ad6230944d16f2a329abb2aa6fbbe1ee9b1fdba37741e853"
     },
     {
       "path": "docs/protocol/kiwi-negotiation-protocol-1.0-rev1.4.md",
@@ -722,7 +722,7 @@
     },
     {
       "path": "docs/releasing/candidate-batching.md",
-      "sha256": "sha256:d76c860007cb5758bcab4cd46b960a2a18739ebaa5514e0b83c88c27f4f48a05"
+      "sha256": "sha256:aeb7375f8edc0610e15b5f107f5f78bb9a72acfb670794c6386215dfd75b5f1b"
     },
     {
       "path": "docs/releasing/npm0124-default-workflow.md",
@@ -3930,7 +3930,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-sourcing/runtime/mcp-production-server.mjs",
-      "sha256": "sha256:f7fed33c068e007005fef099f2914ae29167707d5cd8ebe08ad80b5d8b9f8e00"
+      "sha256": "sha256:3598ad71472494b47b5a76b53310d6e8ff120a55e12eb87680e565178b4f061b"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-sourcing/runtime/mcp-schema-probe.mjs",
@@ -3986,7 +3986,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-sourcing/runtime/tool-contract.mjs",
-      "sha256": "sha256:4f1b73791f9b7db0be1151a60b45fd3d61703e02e88312a866816ec48e7a756f"
+      "sha256": "sha256:64784a5cb0ce17578ba4c0e89827e5f88bf0e00c939d80af042c5dadcac7a2e0"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-sourcing/runtime/transaction.mjs",
@@ -4246,19 +4246,19 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:6543a546973f6e525d0c241a13be759b272b3087d5e05e36e3678859ee3a46fc"
+      "sha256": "sha256:3e0ccf2746a8f5d60e0c6136f323f65dfd36b0b02d3c748a7d66647cbe458297"
     },
     {
       "path": "package.json",
-      "sha256": "sha256:6a417dbb65ec5c4042069de422c9c03fb207fcd77002e164206cc097059d11e3"
+      "sha256": "sha256:fd47a495e30883ddfc8d219b86ae1f94447549bd710b7b8b5a56bff672a7acc6"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
-      "sha256": "sha256:132d43ecc94a03c8e1ce91edd32fb141a4b4b513ca09d75a9cae7477c41be986"
+      "sha256": "sha256:74bb39dddf1fd520e3f2c17db246a21223f998eb645250a7161a9420c79cc3c9"
     },
     {
       "path": "packages/merchant-cloud/package.json",
-      "sha256": "sha256:94d6337761b95174e7d215bcd0f499d8535890e374b28f726ba17b8b5ff0b4e6"
+      "sha256": "sha256:99fd5c00b9d5af62746178c9947d7b930570aadb39ebdf5c539bba93f50a0958"
     },
     {
       "path": "packages/merchant-cloud/prepare.mjs",
@@ -4266,11 +4266,11 @@
     },
     {
       "path": "portfolio-products.json",
-      "sha256": "sha256:e952f0c2d43c8199fc9c78c48006615824b8eafe1b125a4a6271aaafaea2822e"
+      "sha256": "sha256:54181d6c890a9973e6802abe286186c42923d4c1ee39029b7fd89732135967d4"
     },
     {
       "path": "portfolio.lock.json",
-      "sha256": "sha256:670d8f4fd4faa30584f7ad4779988c9822d2453d823e80c972d2ed224bac3bca"
+      "sha256": "sha256:df79f9a0b1cc0b8ad82e4cbae1f2d181df0baf6f10abd01ec92831096feb2d4e"
     },
     {
       "path": "scripts/a236-packed-merchant-assembly.mjs",
@@ -4438,7 +4438,7 @@
     },
     {
       "path": "scripts/lib/npm-shipping.mjs",
-      "sha256": "sha256:0b85d2b4ed4c982994412ae44018a86f755deeca1579bda82b0fd81c3c794442"
+      "sha256": "sha256:d25dfe394929411f92ad898f7dbf600d766fd6daa76deccdd9db20aa885e990f"
     },
     {
       "path": "scripts/lib/portfolio-lock-verify.d.mts",
@@ -4455,6 +4455,10 @@
     {
       "path": "scripts/lib/registry-verify.mjs",
       "sha256": "sha256:71aa17bddfc4c5542ff7d3d884180c47172578b378e305086afc9ee5e155aa69"
+    },
+    {
+      "path": "scripts/lib/release-acceptance.mjs",
+      "sha256": "sha256:f75efe0e7d1127c2de14307d973bc98b9ea095542581b040403c0a0a9f5789b8"
     },
     {
       "path": "scripts/lib/shipping-audit.d.mts",
@@ -4582,7 +4586,7 @@
     },
     {
       "path": "scripts/run-acceptance.mjs",
-      "sha256": "sha256:f27b4e0d80ccab4b46383542a4e931ea482820ab219fd3519602f6879ac69518"
+      "sha256": "sha256:762e9d8d03fcccf5a671a6ae87479f3173dadae3666b88cdd4ad6e0bc6878689"
     },
     {
       "path": "scripts/smoke-cloud-artifact.mjs",
@@ -4614,7 +4618,7 @@
     },
     {
       "path": "scripts/verify-cloud-package-candidate.mjs",
-      "sha256": "sha256:c8a5e146e5e3f771f480af359581e258a1fb56fdd5612037788b0741915fd1a8"
+      "sha256": "sha256:f1c029169c13164ec552a9dc9ff2b58821b404b02b3392e2a9cfcc95c1289f91"
     },
     {
       "path": "scripts/verify-contract-vectors.mjs",
@@ -4638,7 +4642,7 @@
     },
     {
       "path": "scripts/verify-npm-shipping-installed.mjs",
-      "sha256": "sha256:05abe434b7138a19b2d351b28385be84e8d703eca72ef88b685b5de3bd40eec3"
+      "sha256": "sha256:36cf0fd07ea93aa471e19d0bf94f5f4087c80834c87f81cb2a6d1573f6e8e35e"
     },
     {
       "path": "scripts/verify-npm-shipping-runtime.mjs",
@@ -4670,7 +4674,7 @@
     },
     {
       "path": "scripts/verify-release-acceptance.mjs",
-      "sha256": "sha256:5d1ff28a3a6cd3f8454963f79833d548fe04c37ec72ca3afa438633ace476e1c"
+      "sha256": "sha256:7c8971391c62f0884d5598d4df34534b9d7f4f8c081be2268f5e826423b9e181"
     },
     {
       "path": "scripts/verify-release-channels.mjs",
@@ -5134,7 +5138,7 @@
     },
     {
       "path": "src/agent/buyer/buyer-tools.ts",
-      "sha256": "sha256:7b7e30fe11b0eebd6fb03d470a639819bc779a182aba80fa79ab3d3248d4b8f0"
+      "sha256": "sha256:872aadb47fd0b4bce41acb17bad50a403fdfdcfdd68189600b2ceddc990d997c"
     },
     {
       "path": "src/agent/buyer/ranker.ts",
@@ -5390,7 +5394,7 @@
     },
     {
       "path": "src/buyer-core/a2a-negotiator.ts",
-      "sha256": "sha256:bbe1d04cc0742d385391ace6f93eb77e1390545f35b9883b8bec0275ab068de1"
+      "sha256": "sha256:6fd7a7d523e1470384a7f9902f2ba9a5374920e54955cbc022667c7e979e6de7"
     },
     {
       "path": "src/buyer-core/a2a-quote-fetcher.ts",
@@ -5518,7 +5522,7 @@
     },
     {
       "path": "src/cloud/alipay-collection-http.ts",
-      "sha256": "sha256:3a1b6e4b3b080c5bd3557d8eb64d6199423b3462127e3f766d5edeb0b6e9a41d"
+      "sha256": "sha256:7eb63ae453aade8082404698d8925f73a40a1e0b1a43fd306e917f553cfc087f"
     },
     {
       "path": "src/cloud/binding/audit.ts",
@@ -5934,7 +5938,7 @@
     },
     {
       "path": "src/handoff/alipay-qr-request.ts",
-      "sha256": "sha256:87487d19f611f1a2f5f880b7f3c9f133fb996197ca25acdb589cbfb8c5119be4"
+      "sha256": "sha256:326dae28b474e0a6918e5e29546dc7c6cd361fbb5c907569deecb0528ced5f27"
     },
     {
       "path": "src/handoff/authorization.ts",
@@ -6218,7 +6222,7 @@
     },
     {
       "path": "src/mcp/tools.ts",
-      "sha256": "sha256:04731623ce19798958acbf97a1f96dc539c4119ee392f08483b2e175896e5c8e"
+      "sha256": "sha256:67d069f120c0b28f781a8dc6d54da5107597d8fcc53dc458bccc10a7b4d4300f"
     },
     {
       "path": "src/mcp/types.ts",
@@ -7502,9 +7506,9 @@
     },
     {
       "path": "supply-chain.sbom.json",
-      "sha256": "sha256:4c3b15cb7a4be93ff93a6d79ba7c3c3fa30013ffa4c2111637b128f90ffd626f",
+      "sha256": "sha256:ea1517c1ed228924080aefff218d3b766abf6ceff63d2474ff6202bc480a2156",
       "digest_policy": "generated-SBOM-only-generated_at-excluded",
-      "raw_sha256": "sha256:d24f6d1738a891dc3749751c883e5cb5dfc5ca11203cc6ecefca58cae9ab6f72"
+      "raw_sha256": "sha256:46dfb8a3cf4a8eb5c29681e84f87d807e2c75df55801c63b801a486ab37c14e4"
     },
     {
       "path": "tests/a-handoff-intent-binding.test.ts",
@@ -7528,7 +7532,7 @@
     },
     {
       "path": "tests/a2a-buyer-core.test.ts",
-      "sha256": "sha256:a029912c13f2a7eadbf550784c14f3a79ff788ff8b47319b5ee4c3b2ea6c2265"
+      "sha256": "sha256:a5f43a5bd7ecb10159041a6c8adf78017f1e5be76338fc3aa6e1a13a2596369b"
     },
     {
       "path": "tests/a2a-client.test.ts",
@@ -7952,7 +7956,7 @@
     },
     {
       "path": "tests/alipay-private-route.test.ts",
-      "sha256": "sha256:3feb293dc807d0f31d836f71fc07ada5480937ba6b80f4609ed9c082f7e67dd0"
+      "sha256": "sha256:e341f6fd0ca25f8b27578b7475f168893508ed24dba521028382b098ef33db8e"
     },
     {
       "path": "tests/anonymous-identity.test.ts",
@@ -9432,7 +9436,7 @@
     },
     {
       "path": "tests/npm-shipping-contract.test.ts",
-      "sha256": "sha256:216357d633a523ed2ef2042aaeb1677a8af7156d1d8f38747d0edebd4a027b52"
+      "sha256": "sha256:8120643ab776e591230249f29cfe33804c8724d0c3ea0ae4011cbcc983c9d89d"
     },
     {
       "path": "tests/onboarding-local-fallback.test.ts",
@@ -9688,7 +9692,7 @@
     },
     {
       "path": "tests/release-acceptance-gate.test.ts",
-      "sha256": "sha256:f1ff4bf330d0c55497b13b384410a33ff78b8fde4ac7bf7f78dfe329f4fd803f"
+      "sha256": "sha256:a83c7022e9f38aeed0db3a06333acd7a41c15edd13fd577b53f2abf05122ee4e"
     },
     {
       "path": "tests/release-channel-gate.test.ts",
