@@ -40,7 +40,7 @@ npm run verify:development
 
 然后按顺序执行：
 
-1. 运行 `npm run release:freeze-source`，审阅生成的来源契约并提交它。
+1. 运行 `npm run release:freeze-source`；写入来源契约前自动运行直连和签名中继协议验收，包含协议及买家绑定、拒绝回退、收款码隐私和失效检查。任一测试失败即停止，来源契约不会被改写。审阅生成的来源契约并提交它。
 2. 在该干净提交上运行完整 `npm run verify`。
 3. 按既有发布流程构建、冷安装并核验候选制品，完成发布审批。
 
