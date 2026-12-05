@@ -1,49 +1,74 @@
 #!/usr/bin/env node
-// 跑一遍**真实**端到端链路并把验收回执写进 build-inputs/release-acceptance.json。
-//
-//   KIWI_ACCEPTANCE_MERCHANT_ID=mkt_xxx \
-//   KIWI_ACCEPTANCE_SKU=VQ-101 \
-//   KIWI_ACCEPTANCE_QUERY=保温杯 \
-//   KIWI_ACCEPTANCE_UNIT=个 \
-//   KIWI_A2A_SIGNING_KEY_DIR=~/.kiwi/mcp/buyer-signing \
-//   node scripts/run-acceptance.mjs [--quantity 1] [--catalog https://catalog.kiwi.harrylabsj.com]
-//
-// 链路：kiwi_search → kiwi_request_quotes → kiwi_accept_agreement（含审批）→
-// kiwi_handoff（含审批）。走的是**公开工具面**（MCP stdio），与宿主（Hermes /
-// WorkBuddy）实际调用的完全同一套；任何一步失败就不写回执，发布门禁随后 fail-closed。
-
-import { spawn } from "node:child_process";
+// 正式制品发布并部署后，从已发布包运行线上 Veyquo 非约束验收。
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { findNegotiationExtensions, parseAgentCard } from "../dist/discovery/agent-card/index.js";
-import { jsonRpcEndpoints } from "../dist/discovery/catalog-source/cloud-card.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { ACCEPTANCE_SCHEMA, PRODUCTION_FIXTURE } from "./lib/release-acceptance.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const args = process.argv.slice(2);
-const arg = (name) => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
+const { values } = parseArgs({
+  options: {
+    "kiwi-root": { type: "string" },
+    "deployed-at": { type: "string" },
+    output: { type: "string" },
+    quantity: { type: "string" },
+  },
+});
 
-const merchantId = process.env.KIWI_ACCEPTANCE_MERCHANT_ID ?? "";
-const sku = process.env.KIWI_ACCEPTANCE_SKU ?? "";
+const { catalog: catalogUrl, merchantId, sku, marker } = PRODUCTION_FIXTURE;
 const query = process.env.KIWI_ACCEPTANCE_QUERY ?? "商品";
-const unit = process.env.KIWI_ACCEPTANCE_UNIT ?? "piece";
-const quantity = Number(arg("--quantity") ?? process.env.KIWI_ACCEPTANCE_QUANTITY ?? "2");
-const catalogUrl = arg("--catalog") ?? process.env.KIWI_ACCEPTANCE_CATALOG_URL ?? "https://catalog.kiwi.harrylabsj.com";
+const unit = process.env.KIWI_ACCEPTANCE_UNIT ?? "个";
+const quantity = Number(values.quantity ?? process.env.KIWI_ACCEPTANCE_QUANTITY ?? "2");
 const signingKeyDir = process.env.KIWI_A2A_SIGNING_KEY_DIR ?? "";
 const timeoutMs = Number(process.env.KIWI_ACCEPTANCE_TIMEOUT_MS ?? "240000");
 
-const testMarker = `【测试，请勿履约】linkluck 验收询价：SKU ${sku}，${quantity} ${unit}；仅用于非约束报价、协议与交接，不下单、不付款、不锁库存。`;
+const testMarker = `${marker}Veyquo 上线验收询价：SKU ${sku}，${quantity} ${unit}；仅用于非约束报价、协议与交接，不下单、不付款、不锁库存。`;
+let stage = "preflight";
+let child;
 const fail = (message) => {
-  console.error(`ACCEPTANCE_FAILED ${message}`);
+  child?.kill("SIGTERM");
+  console.error(`ACCEPTANCE_FAILED stage=${stage} ${message}`);
   process.exit(1);
 };
-if (merchantId === "" || sku === "") {
-  fail("需要 KIWI_ACCEPTANCE_MERCHANT_ID 与 KIWI_ACCEPTANCE_SKU（真实商家与 SKU，不允许编造）");
+if (!values["kiwi-root"] || !values["deployed-at"] || !values.output) {
+  fail("需要 --kiwi-root <已验证的 npm 安装目录> --deployed-at <UTC 部署完成时间> --output <新回执路径>");
 }
+const out = path.resolve(values.output);
+if (existsSync(out) || !statSync(path.dirname(out), { throwIfNoEntry: false })?.isDirectory()) {
+  fail("回执应写到已存在目录内的全新文件");
+}
+if (!signingKeyDir || !statSync(signingKeyDir, { throwIfNoEntry: false })?.isDirectory()) {
+  fail("需要 KIWI_A2A_SIGNING_KEY_DIR 指向受控签名买家目录");
+}
+if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+  fail("数量和超时必须为正整数");
+}
+const startedAt = new Date();
+const deployedAt = new Date(values["deployed-at"]);
+if (!Number.isFinite(deployedAt.getTime()) || deployedAt > startedAt) {
+  fail("--deployed-at 应为已完成的服务器部署时间");
+}
+
+const kiwiRoot = path.resolve(values["kiwi-root"]);
+const release = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+let installedKiwi;
+try {
+  installedKiwi = JSON.parse(readFileSync(path.join(kiwiRoot, "package.json"), "utf8"));
+} catch {
+  fail("无法读取已验证 npm 安装的 package.json");
+}
+if (installedKiwi.name !== release.name || installedKiwi.version !== release.version) {
+  fail(`npm 安装必须是本次发布的 ${release.name}@${release.version}`);
+}
+const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+const loadKiwiModule = (relative) => import(pathToFileURL(path.join(kiwiRoot, "dist", relative)).href);
+const [{ findNegotiationExtensions, parseAgentCard }, { jsonRpcEndpoints }] = await Promise.all([
+  loadKiwiModule("discovery/agent-card/index.js"),
+  loadKiwiModule("discovery/catalog-source/cloud-card.js"),
+]).catch(() => fail("无法加载已发布 Kiwi 的 MCP 依赖"));
 
 function validateQuotedTerms(offer, expected) {
   const terms = offer?.payload?.terms;
@@ -137,13 +162,17 @@ async function verifyCatalogCardBinding(found, catalogUrl, expectedMerchantId, e
   return { catalog_agent_id: catalogAgentId, card_url: cardUrl.toString(), extension: "/a2a/extensions/negotiation/1.0", jsonrpc_endpoints: endpoints };
 }
 
-const child = spawn(
+stage = "initialize";
+child = spawn(
   process.execPath,
-  [path.join(root, "dist/cli.js"), "mcp", "serve", "--catalog-url", catalogUrl,
+  [path.join(kiwiRoot, "dist/cli.js"), "mcp", "serve", "--catalog-url", catalogUrl,
     "--rfq-public-message", testMarker,
-    ...(signingKeyDir !== "" ? ["--a2a-signing-key-dir", signingKeyDir] : [])],
+    "--a2a-signing-key-dir", signingKeyDir],
   { stdio: ["pipe", "pipe", "inherit"] },
 );
+child.once("error", () => fail("已发布 Kiwi MCP 无法启动"));
+child.once("exit", (code) => fail(`已发布 Kiwi MCP 提前退出（${String(code)}）`));
+child.stdin.once("error", () => fail("已发布 Kiwi MCP 的输入流已关闭"));
 let buffer = "";
 let seq = 0;
 const pending = new Map();
@@ -175,7 +204,6 @@ const call = async (name, params) => {
   return { text, json: (() => { try { return JSON.parse(text); } catch { return undefined; } })() };
 };
 const deadline = setTimeout(() => {
-  child.kill("SIGTERM");
   fail(`链路超时 ${timeoutMs}ms`);
 }, timeoutMs);
 
@@ -189,6 +217,7 @@ await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clien
 child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 
 // 1) 发现
+stage = "search";
 const search = await call("kiwi_search", { query, limit: 5 });
 const merchants = search.json?.merchants ?? [];
 const found = merchants.find((entry) => entry.merchant_id === merchantId);
@@ -204,10 +233,12 @@ record("search", true, `命中 ${found.name ?? merchantId}，listing ${listing?.
 });
 
 // 2a) Bind the exact merchant/SKU to the Catalog-hosted official card before any RFQ.
+stage = "catalog_card";
 const catalogCard = await verifyCatalogCardBinding(found, catalogUrl, merchantId, sku, timeoutMs);
 record("catalog_card", true, `Catalog agent-card ${catalogCard.catalog_agent_id}：JSONRPC 1.0 + negotiation/1.0`, catalogCard);
 
 // 2) 询价
+stage = "quote";
 const rfq = await call("kiwi_request_quotes", {
   merchant_ids: [merchantId],
   intent: {
@@ -239,6 +270,7 @@ record("quote", true, `报价 ${quoted.unit_price_minor} ${quoted.currency} × $
 });
 
 // 2b) 一轮非约束磋商：明确测试/不履约，不改变商业承诺。
+stage = "negotiation";
 const negotiation = await call("kiwi_negotiate", {
   task_id: task.task_id,
   action: "clarification",
@@ -252,10 +284,12 @@ if (step?.action !== "clarification" || typeof step.reply !== "string" || step.r
 record("negotiation", true, "一轮 clarification 已获商家回复", { action: step.action });
 
 // Re-read the task after negotiation; accept must bind the current offer, not a stale snapshot.
+stage = "preaccept";
 const afterNegotiation = await call("kiwi_get_task", { task_id: task.task_id });
 const currentCandidate = (afterNegotiation.json?.task?.candidates ?? []).find(
   (entry) => entry.status === "succeeded" && entry.candidate_id === candidate.candidate_id,
-) ?? (afterNegotiation.json?.task?.candidates ?? []).find((entry) => entry.status === "succeeded");
+);
+if (currentCandidate === undefined) fail("磋商之后未找到原商家的有效报价");
 
 // 2c) Pre-accept evidence. KNP exposes no merchant-side "nonbinding" flag on an
 // offer; the strongest available evidence is the advertised negotiation
@@ -266,11 +300,12 @@ const currentCandidate = (afterNegotiation.json?.task?.candidates ?? []).find(
 // Catalog card was verified before the first outbound RFQ; repeat the evidence
 // record at the accept boundary. A catalog extension is a declaration, not
 // merchant consent to this test and not proof of zero side effects.
-const replyForEvidence = (() => { try { return JSON.parse(currentCandidate?.provenance?.reply_text ?? "{}"); } catch { return {}; } })();
+const replyForEvidence = (() => { try { return JSON.parse(currentCandidate.provenance?.reply_text ?? "{}"); } catch { return {}; } })();
 if (!["offer", "conditional_offer"].includes(replyForEvidence.action)) {
   record("preaccept", false, "商家最新回复不是 offer-like，不能进入非约束接受");
   fail("pre-accept nonbinding evidence missing: offer-like reply");
 }
+const currentQuote = validateQuotedTerms(replyForEvidence, { sku, quantity, unit });
 const preacceptEvidence = {
   negotiation_capability: catalogCard.extension,
   catalog_agent_id: catalogCard.catalog_agent_id,
@@ -282,10 +317,7 @@ const preacceptEvidence = {
 record("preaccept", true, "Catalog card + offer/conditional_offer 回复 + accept_nonbinding；商家未提供接受前 nonbinding 字段", preacceptEvidence);
 
 // 3) 接受（非约束性协议，带审批）
-if (currentCandidate === undefined) {
-  record("agreement", false, "negotiation 后没有 succeeded candidate");
-  fail("agreement candidate missing after negotiation");
-}
+stage = "agreement";
 const acceptedCandidate = currentCandidate;
 let accept = await call("kiwi_accept_agreement", { task_id: task.task_id, candidate_id: acceptedCandidate.candidate_id });
 const approvalId = accept.json?.approval_required?.approval_id;
@@ -312,45 +344,57 @@ if (agreedTerms === null || typeof agreedTerms !== "object" || Array.isArray(agr
   record("agreement", false, "协议缺少 agreed_terms，不能确认接受的就是目标报价");
   fail("agreement terms missing");
 }
+stage = "agreement_terms";
 const agreedQuote = validateQuotedTerms({ payload: { terms: agreedTerms } }, { sku, quantity, unit });
+if (agreedQuote.unit_price_minor !== currentQuote.unit_price_minor || agreedQuote.currency !== currentQuote.currency) {
+  fail("协议单价或币种与接受时的报价不一致");
+}
 record("agreement_terms", true, "协议条款与目标 SKU/数量/单位/价格一致", agreedQuote);
 record("agreement", true, `非约束性协议 ${agreementId}（不下单/不锁库/不付款）`, {
   agreement_id: agreementId,
-  binding_effect: String(agreement?.binding_effect ?? ""),
+  binding_effect: String(agreement.binding_effect ?? ""),
+  creates_order: agreement.creates_order,
+  reserves_inventory: agreement.reserves_inventory,
+  authorizes_payment: agreement.authorizes_payment,
 });
 
 // 4) 交接（成交入口）
-const destination = terms.handoff_destination;
+stage = "handoff";
+const destination = agreedTerms.handoff_destination ?? replyForEvidence.payload.terms.handoff_destination;
 let handoff = await call("kiwi_handoff", {
-  agreement_id: String(agreementId ?? ""),
+  agreement_id: agreementId,
   destination_type: "external_checkout_url",
   ...(typeof destination === "string" && destination !== "" ? { url: destination } : {}),
 });
-let handoffApproval = handoff.json?.approval_required?.approval_id;
+const handoffApproval = handoff.json?.approval_required?.approval_id;
 if (handoffApproval !== undefined) {
   await call("kiwi_approve", { approval_id: handoffApproval });
   handoff = await call("kiwi_handoff", {
-    agreement_id: String(agreementId ?? ""),
+    agreement_id: agreementId,
     destination_type: "external_checkout_url",
     approval_id: handoffApproval,
     ...(typeof destination === "string" && destination !== "" ? { url: destination } : {}),
   });
 }
 const handoffRef = handoff.json?.handoff_ref;
-if (handoffRef?.destination_type !== "external_checkout_url" || typeof handoffRef?.url !== "string") {
+if (handoffRef?.destination_type !== "external_checkout_url" || typeof handoffRef.url !== "string" || handoffRef.url.trim() === "") {
   record("handoff", false, handoff.text.slice(0, 200));
   fail("handoff failed");
 }
-record("handoff", true, `成交入口 ${handoffRef.url}`, {
+record("handoff", true, "返回商家交接入口", {
   destination_type: handoffRef.destination_type,
   url: handoffRef.url,
 });
 
 clearTimeout(deadline);
+child.removeAllListeners("exit");
 child.kill("SIGTERM");
 
 const receipt = {
-  schema: "kiwi.release-acceptance/1",
+  schema: ACCEPTANCE_SCHEMA,
+  source_commit: sourceCommit,
+  deployed_at: deployedAt.toISOString(),
+  started_at: startedAt.toISOString(),
   recorded_at: new Date().toISOString(),
   catalog_url: catalogUrl,
   merchant_id: merchantId,
@@ -366,11 +410,15 @@ const receipt = {
   quoted_currency: quoted.currency,
   test_marker: testMarker,
   preaccept_evidence: preacceptEvidence,
-  kiwi_version: JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version,
+  kiwi_version: installedKiwi.version,
   shopping_cli_commit: JSON.parse(readFileSync(path.join(root, "portfolio.lock.json"), "utf8")).repositories?.["shopping-cli"]?.commit,
-  signed_buyer: signingKeyDir !== "",
+  signed_buyer: true,
   chain,
 };
-const out = path.join(root, "build-inputs/release-acceptance.json");
-writeFileSync(out, `${JSON.stringify(receipt, null, 2)}\n`);
+stage = "write_receipt";
+try {
+  writeFileSync(out, `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+} catch {
+  fail("无法写入新的验收回执");
+}
 console.log(`acceptance receipt written: ${path.relative(root, out)}`);

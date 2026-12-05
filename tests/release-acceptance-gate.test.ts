@@ -15,8 +15,7 @@
  */
 
 /**
- * 发布前提：端到端验收回执必须存在、新鲜、四段链路全 ok，且版本与本仓一致。
- * 门禁是 fail-closed 的——缺回执、过期、某段失败、版本漂移都必须拒绝发布。
+ * 正式制品部署后的线上验收，需核验本次发布的 Veyquo 回执。
  */
 
 import { execFileSync } from "node:child_process";
@@ -27,6 +26,7 @@ import { describe, expect, it } from "vitest";
 
 const root = process.cwd();
 const script = path.join(root, "scripts/verify-release-acceptance.mjs");
+const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
 const version = (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version: string }).version;
 const shoppingPin = (
   JSON.parse(readFileSync(path.join(root, "portfolio.lock.json"), "utf8")) as {
@@ -41,14 +41,26 @@ const GOOD_HANDOFF = {
 
 function receipt(overrides: Record<string, unknown> = {}, chainOverrides: Record<string, unknown> = {}) {
   return {
-    schema: "kiwi.release-acceptance/1",
+    schema: "kiwi.release-acceptance/2",
+    source_commit: commit,
+    deployed_at: new Date(Date.now() - 120_000).toISOString(),
+    started_at: new Date(Date.now() - 60_000).toISOString(),
+    catalog_url: "https://catalog.kiwi.harrylabsj.com",
+    merchant_id: "mkt_veyquo_A0UPvj7XuYk",
+    sku: "VQ-001",
+    test_marker: "【测试，请勿履约】Veyquo",
+    signed_buyer: true,
     recorded_at: new Date().toISOString(),
     kiwi_version: version,
     shopping_cli_commit: shoppingPin,
     chain: {
       search: { ok: true, detail: "hit" },
       quote: { ok: true, detail: "quoted" },
-      agreement: { ok: true, detail: "non-binding" },
+      catalog_card: { ok: true },
+      negotiation: { ok: true },
+      preaccept: { ok: true },
+      agreement_terms: { ok: true },
+      agreement: { ok: true, creates_order: false, reserves_inventory: false, authorizes_payment: false },
       handoff: { ok: true, detail: "url", ...GOOD_HANDOFF },
       ...chainOverrides,
     },
@@ -81,8 +93,12 @@ describe("release acceptance gate", () => {
   });
 
   it("rejects a stale receipt", () => {
-    const old = new Date(Date.now() - 8 * 24 * 3_600_000).toISOString();
-    const result = run(receipt({ recorded_at: old }));
+    const old = Date.now() - 8 * 24 * 3_600_000;
+    const result = run(receipt({
+      deployed_at: new Date(old - 120_000).toISOString(),
+      started_at: new Date(old - 60_000).toISOString(),
+      recorded_at: new Date(old).toISOString(),
+    }));
     expect(result.ok).toBe(false);
     expect(result.output).toContain("回执已过期");
   });
@@ -96,13 +112,35 @@ describe("release acceptance gate", () => {
   it("rejects a handoff without a trade entry url", () => {
     const result = run(receipt({}, { handoff: { ok: true, destination_type: "external_checkout_url", url: "" } }));
     expect(result.ok).toBe(false);
-    expect(result.output).toContain("没有 url");
+    expect(result.output).toContain("包含 url");
   });
 
   it("rejects a receipt recorded for another kiwi version", () => {
     const result = run(receipt({ kiwi_version: "0.0.1" }));
     expect(result.ok).toBe(false);
     expect(result.output).toContain("与当前仓库");
+  });
+
+  it("rejects acceptance started before deployment", () => {
+    const result = run(receipt({
+      deployed_at: new Date(Date.now() - 30_000).toISOString(),
+    }));
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("已完成的服务器部署之后");
+  });
+
+  it("rejects a receipt for another source commit", () => {
+    expect(run(receipt({ source_commit: "a".repeat(40) })).output).toContain("发布 commit 不一致");
+  });
+
+  it("rejects a receipt for a different merchant fixture", () => {
+    expect(run(receipt({ sku: "VQ-002" })).output).toContain("Veyquo VQ-001");
+  });
+
+  it("rejects acceptance without proof of a non-binding agreement", () => {
+    const result = run(receipt({}, { agreement: { ok: true, authorizes_payment: true } }));
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("不授权付款");
   });
 
   it("rejects a missing receipt", () => {

@@ -2,24 +2,25 @@
 
 > **最新平台版本快照：**请先查看 [平台发布版本台账](platform-release-ledger.md)。下方表格与历史发布段落保留当时基线，不能当作当前 registry 或 WorkBuddy 实时状态。
 
-## 发布前提：端到端验收回执
+## 发布、部署与线上验收
 
-上线发布（`publish=true`）前必须有**新鲜的端到端验收回执** `build-inputs/release-acceptance.json`，
-门禁是 `scripts/verify-release-acceptance.mjs`（在发布工作流里 fail-closed）。
+1. 按下文发布步骤完成签名候选校验、受保护环境审批、npm/PyPI 正式发布和 registry 字节核验。此时台账状态为 **已发布，待部署验收**。
+2. 用核验过的正式制品部署本次涉及的服务器和商家实例，检查实际运行版本和健康状态。在台账保存发布 run、已部署版本、部署核验依据和 UTC 完成时间。Catalog 和 LinkLuck 一起发布时，使用两端均检查通过后的完成时间。
+3. 在本次发布的完整 commit 上，从同一个已核验的正式 Kiwi npm 包安装买家客户端，使用既有 Veyquo 测试商品 `VQ-001` 跑一次生产端到端。脚本通过公开 MCP 走搜索、询价、澄清、非约束协议和交接，询价带“【测试，请勿履约】”标记，协议必须明确不下单、不锁库存、不授权付款。
 
-流程：
+```sh
+KIWI_ACCEPTANCE_QUERY="$VEYQUO_TEST_QUERY" \
+KIWI_A2A_SIGNING_KEY_DIR="$BUYER_SIGNING_KEY_DIR" \
+node scripts/run-acceptance.mjs \
+  --kiwi-root "$PUBLISHED_KIWI_PACKAGE_DIR" \
+  --deployed-at "$DEPLOYED_AT_UTC" \
+  --output "$POST_DEPLOY_RECEIPT"
+node scripts/verify-release-acceptance.mjs --file "$POST_DEPLOY_RECEIPT"
+```
 
-1. 抬版本 → 构建候选 → 把候选部署到验收用商家实例（真实目录 + 真实商家，不是 mock）；
-2. 跑 `node scripts/run-acceptance.mjs`（需要 `KIWI_ACCEPTANCE_MERCHANT_ID` / `KIWI_ACCEPTANCE_SKU` /
-   `KIWI_ACCEPTANCE_UNIT`，签名买家再给 `KIWI_A2A_SIGNING_KEY_DIR`）：它走公开工具面
-   `kiwi_search → kiwi_request_quotes → kiwi_accept_agreement（含审批）→ kiwi_handoff（含审批）`，
-   任一步失败就不写回执；
-3. 审查并提交回执（受冻源契约覆盖），重新冻结；
-4. 再走发布工作流——回执缺失、超过 7 天（`--max-age-hours`）、任一段 `ok:false`、
-   或 `kiwi_version` / `shopping-cli` pin 与仓库不一致，都会拒绝发布。
+`PUBLISHED_KIWI_PACKAGE_DIR` 指向已核验安装中的 `node_modules/@harrylabsj/kiwi`，`DEPLOYED_AT_UTC` 填写实际部署完成时间（ISO 8601 UTC），`POST_DEPLOY_RECEIPT` 使用受控目录内的全新文件路径。验收机使用已登记的签名测试买家。回执单独归档，台账登记核验结果和回执引用。只有新回执通过完整性、部署时序、发布 commit 和版本核验，才将该版本记为 **线上验收通过**。历史的 `build-inputs/release-acceptance.json` 保留作发布记录。
 
-为什么要回执而不是在 CI 里现跑：链路要打到公网的真实目录与真实商家，CI 不能依赖外部生产环境
-的可用性；回执把"真的跑通过"固化成可审计的提交，门禁本身保持离线、确定、fail-closed。
+线上验收失败时，台账保持 **已发布，线上验收失败**，保存失败阶段和部署、传输或业务诊断依据，并停止依赖此次验收的后续分发。定位问题、修复并验证后，使用下一个可用补丁版本走发布、部署和新回执流程；已经发布的版本号不可覆盖。受影响的线上服务按各自的回滚预案处理。
 
 本文件定义 Kiwi 十一种产品形态的统一发布台账、制品来源、质量门与平台审批边界。版本号继续由各产品维护；`portfolio-products.json` 是产品清单，`portfolio.lock.json` 是三仓契约组合锁，`portfolio-release.yml` 是 npm/PyPI 与候选制品的中心构建入口。
 
@@ -76,7 +77,8 @@ npm Trusted Publisher 配置只能在 package 已存在后添加。因此 `@harr
 3. Catalog 或 shopping-cli 有契约变动时，先用 `verify-portfolio-lock-candidate.mjs` 核对两个消费者的完整 commit SHA、契约来源 commit 和 bundle digest，再更新 `portfolio.lock.json`。该锁保持最近审阅过的组合，不自动跟随各仓 `main`。
 4. 合并所有候选代码后，以中心 `main` commit 的完整 40 位 SHA 触发 Portfolio workflow，先用 `publish=false` 进行签名 dry-run，检查产品快照、所有制品哈希、契约锁、外部包版本与回滚清单。
 5. 人工完成 WorkBuddy/ Hermes/私有 Git 渠道各自的发布审批，并把新资产 ID、版本、审核回执和时间写回台账。没有平台证据时只记为候选或待审核。
-6. 只有 npm/PyPI 候选、契约组合和受保护环境审批都就绪后，才由授权发布者以同一完整 SHA 触发 `publish=true`。发布后核对 registry 下载、provenance、release manifest 和平台状态，再更新下一次 release 的版本矩阵。
+6. 只有 npm/PyPI 候选、契约组合和受保护环境审批都就绪后，才由授权发布者以同一完整 SHA 触发 `publish=true`。发布后核对 registry 下载、provenance 和 release manifest，再部署已核验的制品。
+7. 按[发布、部署与线上验收](#发布部署与线上验收)完成 Veyquo 回执核验并更新台账。
 
 ## 发布边界
 

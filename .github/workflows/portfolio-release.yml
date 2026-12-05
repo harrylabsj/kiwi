@@ -320,14 +320,6 @@ jobs:
 
       # Finish root-source npm validation before consumer installs create local files.
       # Portfolio metadata is copied only later, after the last source guard.
-      # 发布前提：端到端验收回执（build-inputs/release-acceptance.json）。
-      # 回执由 scripts/run-acceptance.mjs 在受控环境跑完真实链路后写入并随提交受冻源
-      # 契约覆盖；这里只做离线核验。缺失/过期/某段失败/版本漂移一律 fail-closed。
-      # 只在真正发布时强制；dry-run 必须能构建候选，否则无法先产出候选去跑验收（自举）。
-      - name: Verify end-to-end acceptance receipt (fail closed)
-        if: inputs.publish == true
-        run: node scripts/verify-release-acceptance.mjs
-
       - name: Build and verify npm candidates before consumer installs
         run: |
           set -euo pipefail
@@ -947,6 +939,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/verify-registry-downloads.mjs "$GITHUB_WORKSPACE/dist-artifact/release"
+
+      - name: Record pending production acceptance
+        run: |
+          echo 'Registry artifacts verified. Deploy the verified versions, then run Veyquo production acceptance before closing the release.' >> "$GITHUB_STEP_SUMMARY"
 
   rollback-verify:
     name: Verify previous release as rollback candidate (read-only)
