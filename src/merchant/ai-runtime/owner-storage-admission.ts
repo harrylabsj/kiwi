@@ -213,13 +213,15 @@ function readProvider(s: State): Registration {
   checkFile(s);
   const r = s.registration;
   if (r === undefined) deny("storage_not_initialized");
-  // Read-only immutable ProviderDoc; v1 (pi <=1.4) and v2 (pi 1.5, tasks gains
-  // `sleeping` status) keep the same columns this guard reads. Never migrate here.
+  // v2 adds a task status; v3 (Pi 1.8) changes indexed string columns to plain
+  // text. Neither changes the ProviderDoc or task record JSON read here.
+  // Keep this allowlist explicit and never migrate in the admission check.
   const db = new DatabaseSync(s.file, { readOnly: true });
   try {
     const schema = db.prepare("SELECT version FROM durable_schema").get() as
       { version: number } | undefined;
-    if (schema?.version !== 1 && schema?.version !== 2) deny("storage_schema_unknown");
+    if (schema?.version !== 1 && schema?.version !== 2 && schema?.version !== 3)
+      deny("storage_schema_unknown");
     const conversations = db.prepare("SELECT record FROM conversations").all() as {
       record: string;
     }[];
