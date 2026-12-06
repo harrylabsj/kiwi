@@ -45,25 +45,29 @@ describe("current 0.12.46 full shipping contract", () => {
     const directPi = ["chord", "pi-agent-core", "pi-ai", "pi-coding-agent", "pi-durable"];
     const pinnedPi = ["chord", "pi-codemode", "pi-mcp", "pi-telemetry", "pi-tui", "pi-schema"];
     for (const name of directPi) {
-      expect(staged.dependencies[`@earendil-works/${name}`]).toBe("1.6.0");
+      expect(staged.dependencies[`@earendil-works/${name}`]).toBe("1.8.0");
     }
     for (const name of pinnedPi) {
-      expect(staged.overrides).toHaveProperty([`@earendil-works/${name}`], "1.6.0");
+      expect(staged.overrides).toHaveProperty([`@earendil-works/${name}`], "1.8.0");
     }
     for (const file of ["package-lock.json", "build-inputs/release0124-stage/package-lock.json"]) {
       const { packages } = JSON.parse(readFileSync(path.join(root, file), "utf8"));
       const lockedPi = Object.keys(packages).filter((key) =>
         /(?:^|\/)node_modules\/@earendil-works\/[^/]+$/.test(key),
       );
+      // pi-images is a separately versioned dependency of pi-durable.
       expect(lockedPi.map((key) => key.split("/").at(-1)).sort()).toEqual(
-        [...new Set([...directPi, ...pinnedPi])].sort(),
+        [...new Set([...directPi, ...pinnedPi, "pi-images"])].sort(),
       );
-      for (const key of lockedPi) expect(packages[key].version, `${file}: ${key}`).toBe("1.6.0");
+      for (const key of lockedPi) {
+        const version = key.endsWith("/pi-images") ? "0.1.1" : "1.8.0";
+        expect(packages[key].version, `${file}: ${key}`).toBe(version);
+      }
+      expect(packages["node_modules/@google/genai"]).not.toHaveProperty("hasInstallScript", true);
     }
     expect(staged.dependencies["@simplewebauthn/server"]).toBe("14.0.2");
     expect(staged.overrides).toEqual(pkg.overrides);
     expect(staged.allowScripts).toEqual(pkg.allowScripts);
-    expect(staged.allowScripts).toHaveProperty(["@google/genai@2.32.0"], false);
     expect(staged.scripts.preinstall).toBe(pkg.scripts.preinstall);
     expect(() => assertStageLock(root)).not.toThrow();
   });
