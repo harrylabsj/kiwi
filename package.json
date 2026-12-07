@@ -68,7 +68,7 @@
     "@earendil-works/pi-agent-core": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-durable": "1.6.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@simplewebauthn/server": "14.0.2",
     "ajv": "8.20.0",
