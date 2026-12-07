@@ -40,11 +40,13 @@ npm run verify:development
 
 然后按顺序执行：
 
-1. 运行 `npm run release:freeze-source`；写入来源契约前自动运行直连和签名中继协议验收，包含协议及买家绑定、拒绝回退、收款码隐私和失效检查。任一测试失败即停止，来源契约不会被改写。审阅生成的来源契约并提交它。
+1. 运行 `npm run release:freeze-source`；写入来源契约前检查 root 和 release stage 的依赖、overrides、版本及 lock 条目一致性，并运行直连和签名中继协议验收，包含协议及买家绑定、拒绝回退、收款码隐私和失效检查。任一检查失败即停止，来源契约不会被改写。审阅生成的来源契约并提交它。
 2. 在该干净提交上运行完整 `npm run verify`。
 3. 按既有发布流程构建、冷安装并核验候选制品，完成发布审批。
 
 候选验证失败时，回到开发阶段完成相关修复；只有候选范围确实改变时，才重新冻结一次。正式发布后，按[发布、部署与线上验收](../portfolio-release-management.md#发布部署与线上验收)完成生产回执。线上验收失败后，定位并修复问题，再用新的补丁版本发布并验收。
+
+涉及 WorkBuddy 开通顾问或部署工具时，发布前执行 `node --test integrations/hosts/workbuddy/test/existing-app-upgrade.test.mjs`（也包含在 `verify:workbuddy-assets` 和完整 `verify` 中）。该检查从资产清单选择最高版本的顾问候选，构建并解压 ZIP，在隔离的临时工作区用包内工具实际准备升级、核对版本和回滚；它不连接 WorkBuddy 平台，也不能替代平台上的真实安装、升级和验收。若发布的不是清单中最高版本，还必须针对所选 ZIP 单独验证。
 
 ## 边界
 

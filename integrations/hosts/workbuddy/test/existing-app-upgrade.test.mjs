@@ -11,9 +11,18 @@ import { promisify } from "node:util";
 const runAsync = promisify(execFile);
 const host = fileURLToPath(new URL("../", import.meta.url));
 const temp = mkdtempSync(path.join(tmpdir(), "kiwi-existing-upgrade-"));
+const bundleManifest = JSON.parse(readFileSync(path.join(host, "release-bundle-manifest.json"), "utf8"));
+const advisorVersion = bundleManifest.assets
+  .filter(row => row.id === "oe_eee5ab6349f00203" && /^\d+\.\d+\.\d+$/.test(row.source_version ?? "") && row.bundle_mode === "candidate-source")
+  .map(row => row.source_version)
+  .sort((a, b) => {
+    const left = a.split(".").map(Number), right = b.split(".").map(Number);
+    return right[0] - left[0] || right[1] - left[1] || right[2] - left[2];
+  })[0];
+assert.ok(advisorVersion, "No candidate onboarding advisor is declared");
 const assets = [
   ["skill", "os_1ea25f81ce98fea3", "0.3.9", "kiwi-cloud-deploy"],
-  ["advisor", "oe_eee5ab6349f00203", "0.2.2", "kiwi-onboarding-advisor/skills/kiwi-cloud-deploy"],
+  ["advisor", "oe_eee5ab6349f00203", advisorVersion, "kiwi-onboarding-advisor/skills/kiwi-cloud-deploy"],
   ["team", "oe_a1da12ace3d9c62c", "0.1.6", "kiwi-launch-team/skills/kiwi-cloud-deploy"],
 ];
 const packs = {};
@@ -114,21 +123,23 @@ test("empty directory, missing binding, migrated absolute path and legacy calls 
 });
 
 test("verifies the pinned program, repairs old distribution metadata and restores the full previous file set", () => {
+ for (const kind of ["skill", "advisor", "team"]) {
   const f = fixture();
   const before = inventory(f.live);
-  assert.equal(run([...f.prep, "--dry-run"]).status, "dry_run");
+  assert.equal(run([...f.prep, "--dry-run"], true, "upgrade-in-place", kind).status, "dry_run");
   assert.deepEqual(inventory(f.live), before);
   assert.equal(existsSync(path.join(f.workspace, ".kiwi-upgrades")), false);
-  const row = run(f.prep);
+  const row = run(f.prep, true, "upgrade-in-place", kind);
   assert.equal(row.status, "prepared");
   assert.equal(JSON.parse(readFileSync(path.join(f.live, "runtime-package.json"))).version, "0.12.43");
   assert.equal(JSON.parse(readFileSync(path.join(f.live, "package-lock.json"))).version, "0.12.43");
-  assert.equal(run(f.prep).operation_id, row.operation_id);
-  assert.equal(run(["restore-local", ...f.target, "--operation", row.operation_id]).status, "restored");
+  assert.equal(run(f.prep, true, "upgrade-in-place", kind).operation_id, row.operation_id);
+  assert.equal(run(["restore-local", ...f.target, "--operation", row.operation_id], true, "upgrade-in-place", kind).status, "restored");
   assert.deepEqual(inventory(f.live), before);
   write(f.stage, "app/main.js", "changed after verification");
-  assert.equal(run(f.prep, false).code, "DEPLOYMENT_FILES_CHANGED");
+  assert.equal(run(f.prep, false, "upgrade-in-place", kind).code, "DEPLOYMENT_FILES_CHANGED");
   assert.deepEqual(inventory(f.live), before);
+ }
 });
 
 test("concurrent preparation joins one operation, and a lost publication response prevents resubmission", async () => {
