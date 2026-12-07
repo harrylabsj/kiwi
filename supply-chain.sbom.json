@@ -5,33 +5,33 @@
   "runtime_dependencies": [
     {
       "name": "@earendil-works/chord",
-      "spec": "1.6.0",
-      "resolved": "1.6.0",
-      "integrity": "sha512-8dQXEKUR6qQPc4zNEblmv6hEfr2JAAU+nUprt+mhtdfRRZzl1At5ZhnJqTqesElAdR7RpAyaRIAilyteNHzyWA=="
+      "spec": "1.8.0",
+      "resolved": "1.8.0",
+      "integrity": "sha512-IcOdWzd51B1IM4muAKMx5uxO7ymTWf5QOqCRe6DDxG4A8laFSltYBepdrMX1fitks6x7bYLhTkbKGUMfxop9dA=="
     },
     {
       "name": "@earendil-works/pi-agent-core",
-      "spec": "1.6.0",
-      "resolved": "1.6.0",
-      "integrity": "sha512-IU/x+2XtE4KIdIkEndZssdLPbIUR38Btj+Q7vjIIXIK7GSamLtDH5jOw/dzBWAvWFAgZ2dslF5sPc6GcGOnS+w=="
+      "spec": "1.8.0",
+      "resolved": "1.8.0",
+      "integrity": "sha512-IPhSF+FRO3aM8A2ClvPeCI69Ysdws9LjZGPSlE6ynn4wFpuovaxT2ANZtELUffpAUn6eOrBT9YOioLiW73I0OQ=="
     },
     {
       "name": "@earendil-works/pi-ai",
-      "spec": "1.6.0",
-      "resolved": "1.6.0",
-      "integrity": "sha512-9hL+eygFDEiFp//cydeUfmFsKmEqpmvsNPb10Y1W8+m5K9O+sx1hMStfu6nukrBD5sl6mP4RykCYBBNEgsVLfw=="
+      "spec": "1.8.0",
+      "resolved": "1.8.0",
+      "integrity": "sha512-piJgd8RcoF4AmGB2wHXdefCa7ERua9bgnTZTTJNaEfgiTt8Q3mAcvVWSavEk43/S9WG58lK8O36RTJty6EFUDw=="
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "spec": "1.6.0",
-      "resolved": "1.6.0",
-      "integrity": "sha512-zX1BVEsshx7A2MRuQ6jfr3RJGWw4Wn+vLq5ZfmlvS1RskhRmByaSZVXH/zcwRrWHO7qPgs98pNCbPOEti/t0fQ=="
+      "spec": "1.8.0",
+      "resolved": "1.8.0",
+      "integrity": "sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g=="
     },
     {
       "name": "@earendil-works/pi-durable",
-      "spec": "1.6.0",
-      "resolved": "1.6.0",
-      "integrity": "sha512-nyPjInj/7ZjLEUCDMS7oNGRj1ynftOCVqXilWRBhIuT/xoRHrPy5yFNle/64hvs3F1rukMZ7Ar/4reA7auvUWQ=="
+      "spec": "1.8.0",
+      "resolved": "1.8.0",
+      "integrity": "sha512-uG6feiCHefF8TV0iNQ2hNeNtCFzc1j2cZV6YLirH/WVW1YN85+txZoIa1sxUTkntNE4Vye0p+3m7U2OF2euo9A=="
     },
     {
       "name": "@modelcontextprotocol/sdk",
@@ -72,13 +72,13 @@
   ],
   "artifact": {
     "name": "harrylabsj-kiwi-0.12.46.tgz",
-    "sha256": "e8adf76161ba7c7aab9f783cb23f49ce31ad057900306e1479603ac590c58f67",
-    "bytes": 3578274
+    "sha256": "fa521d52c8580abc72278c865b4b37a3c873ecac555807f67e85eeaf9811b134",
+    "bytes": 3578303
   },
   "mcp_protocol_versions": [
     "2024-11-05",
     "2025-06-18",
     "2025-11-25"
   ],
-  "generated_at": "2026-12-05T04:23:42.298Z"
+  "generated_at": "2026-12-06T23:06:57.323Z"
 }

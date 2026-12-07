@@ -558,6 +558,24 @@ describe("owner accounting recovery trust boundary", () => {
     expect(record.budget_accounting_state).toBe("settled");
     expect(ledger(h, record.budget_lease_id).settled).toBe(1);
   });
+  it("reopens a registered Pi 1.8 store but rejects an unknown future schema", async () => {
+    const h = sdkFixture({ settlementFault: false });
+    expect(await h.session.submitTurn({ text: "initialize storage" })).toMatchObject({
+      ok: true,
+      state: "settled",
+    });
+    h.session.release();
+    const db = new DatabaseSync(join(h.dataDir, "session.sqlite"));
+    try {
+      expect(db.prepare("SELECT version FROM durable_schema").get()).toEqual({ version: 3 });
+      expect(() => openRegisteredOwnerStorage(h.base)).not.toThrow();
+      db.exec("UPDATE durable_schema SET version = 4");
+      expect(() => openRegisteredOwnerStorage(h.base)).toThrow("storage_schema_unknown");
+      expect(db.prepare("SELECT version FROM durable_schema").get()).toEqual({ version: 4 });
+    } finally {
+      db.close();
+    }
+  });
   it("registered session restart cannot consume the old live failure or redrive pending accounting", async () => {
     const h = sdkFixture();
     const failure = await accountingFailure(h.session.submitTurn({ text: "restart turn" }));
