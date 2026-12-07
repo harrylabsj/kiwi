@@ -2,6 +2,7 @@
 /** Approved current-source whole-package npm shipping; not the historical packed Linux runtime. */
 import { assertAuditReport, classifyAudit } from "./lib/shipping-audit.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
+import { assertReleaseDependencies } from "./lib/release-dependencies.mjs";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -287,6 +288,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.slice(2).length) {
     if (process.argv.length !== 3 || process.argv[2] !== "--freeze-source")
       throw new Error("SHIPPING_ARGUMENT_INVALID");
+    assertReleaseDependencies(ROOT);
     // Fail closed before writing the source contract if protocol acceptance fails.
     execFileSync(process.execPath, [path.join(ROOT, "node_modules/vitest/vitest.mjs"), "run",
       "tests/handoff-e2e.test.ts", "tests/open-inquiry-relay-denial.test.ts",
