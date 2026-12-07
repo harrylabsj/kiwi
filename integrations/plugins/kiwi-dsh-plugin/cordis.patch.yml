@@ -23,7 +23,7 @@
         command: npx
         args:
           - '-y'
-          - '@harrylabsj/kiwi@latest'
+          - '@harrylabsj/kiwi@0.12.46'
           - 'mcp'
           - 'serve'
         cwd: ''

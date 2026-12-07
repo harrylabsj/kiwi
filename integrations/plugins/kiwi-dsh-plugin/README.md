@@ -40,8 +40,9 @@ dsh plugin --profile web add @harrylabsj/kiwi-dsh-plugin
 
 ## 前置与覆盖配置
 
-- 运行时经 `npx -y @harrylabsj/kiwi@latest` 启动，**无需**全局安装 kiwi
-  （`@latest` 强制重解析最新，绕开 npx 对旧版本的缓存）。
+- 运行时经 `npx -y @harrylabsj/kiwi@0.12.46` 启动，**无需**全局安装 kiwi。
+  依赖钉在确切已发布版本（当前 0.12.46），每次 runtime 发版由插件跟版 bump，
+  保证评审方与使用者面对的是同一个固定版本。
 - 环境变量覆盖（在 dsh 进程环境里设置，父进程 env 透传给 kiwi 子进程）：
 
   | 变量 | 默认 | 作用 |
@@ -70,7 +71,7 @@ args 数组）：
         command: npx
         args:
           - '-y'
-          - '@harrylabsj/kiwi@latest'
+          - '@harrylabsj/kiwi@0.12.46'
           - 'mcp'
           - 'serve'
           - '--a2a-skip-dns-check'
@@ -94,6 +95,20 @@ DSH 只当 Host Agent；kiwi 的商务权威在 kiwi 侧（Buyer Core + Delegati
 Persistent Approval + KNP 状态机，`kiwi mcp serve` facade 内置五层授权 deny 优先）。
 `accept_agreement` / `handoff` 默认 ASK（返回 `approval_required`），payment 恒
 NEVER。详见 `../../hosts/deepseek-harness/README.md`。
+
+## 写操作与批准边界（approval surface）
+
+13 个 MCP 工具按授权要求分三类，写操作要么走显式批准、要么根本不收付款：
+
+| 类别 | 工具 | 行为 |
+|---|---|---|
+| 只读（无需批准） | `kiwi_search`、`kiwi_get_task`、`kiwi_get_agreement`、`kiwi_list_follows`、`kiwi_get_follow_updates` | 不产生任何副作用，直接返回结果 |
+| 写操作·需用户显式批准（ASK 门） | `kiwi_accept_agreement`、`kiwi_handoff` | 未批准时返回 `approval_required` + 持久 approval_id；宿主必须先把协议/交付摘要呈给用户并征得同意，再用 `kiwi_approve` 确认后重试 |
+| 写操作·批准管理 | `kiwi_approve`、`kiwi_reject` | `kiwi_approve` 授予批准（本身也是写操作）；`kiwi_reject` 拒绝，拒绝后同一 approval_id 永久不可再批 |
+| 写操作·即时执行 | `kiwi_request_quotes`（发 RFQ）、`kiwi_negotiate`（议价）、`kiwi_follow_merchant` / `kiwi_unfollow_merchant`（订阅管理） | 直接执行；协议与交付类才走 ASK 门 |
+
+支付恒 NEVER：Kiwi 不代收任何款项、不代下任何订单，`kiwi_handoff` 只产出
+交易/采购单/联系方式路径，实际付款始终发生在买家与商家之间。
 
 ## 开发
 

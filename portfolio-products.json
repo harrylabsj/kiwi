@@ -93,7 +93,7 @@
     {
       "id": "kiwi-dsh-plugin",
       "name": "DeepSeek Harness plugin",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "version_source": {
         "type": "json",
         "scope": "central",
