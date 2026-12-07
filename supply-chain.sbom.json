@@ -59,9 +59,9 @@
     },
     {
       "name": "typebox",
-      "spec": "1.4.4",
-      "resolved": "1.4.4",
-      "integrity": "sha512-ctPyL8BZibv6HYU6cE3ldDtfCTh7nXM7WPuL3KQVyRRhMnZEzU3o2yLVywxEEFmKEx+8EdeqG1/uTNzazRbxLA=="
+      "spec": "1.4.7",
+      "resolved": "1.4.7",
+      "integrity": "sha512-KonYdBj3gOgG/rH96TlUs/f+eaEDqiKRW7KU4/LE/tEjEnRCcfpYLofBfHfNMBAiBosmY55e4YeCPuE+NXmJtg=="
     },
     {
       "name": "yaml",
