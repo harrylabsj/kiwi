@@ -32,7 +32,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -603,6 +603,31 @@ function expectNoCredentials(serialized: string): void {
 // ── 用例 ─────────────────────────────────────────────────────────────
 
 describe("connect-service 内核", () => {
+  it("免抄码证明只能在当前店铺的待确认窗口生成，且限定到名片摘要", async () => {
+    const origin = "https://runtime.app.workbuddy.host";
+    const catalog = await startCatalogStub({runtimeOrigin: origin, inMemory:true});
+    const dataDir = makeDataDir();
+    const service = createMerchantConnectionService({
+      dataDir,catalogUrl:catalog.origin,publicOrigin:origin,fetchImpl:catalog.fetch,
+      loadPublicCard:async()=>validateAgentCard({...CARD,url:origin,supportedInterfaces:[{...CARD.supportedInterfaces[0],url:origin+"/a2a"}]}),
+    });
+    await service.begin();
+    const session = readEnrollmentStore(dataDir).sessions[0]! as unknown as {
+      preview_digest:string;enrollment_id:string;device_code:string;
+    };
+    const exp = Math.floor(Date.now()/1000)+60;
+    const challenge = ["v1", exp, "a".repeat(32), session.preview_digest.slice(7), "b".repeat(64)].join(".");
+    const proof = service.ownerProof!(session.enrollment_id,challenge);
+    const expected = createHmac("sha256",createHash("sha256").update(session.device_code).digest())
+      .update(["kiwi.owner-proof.v1",session.enrollment_id,origin,challenge].join("\n")).digest("hex");
+    expect(proof).toBe(expected);
+    expect(service.ownerProof!("other",challenge)).toBeNull();
+    expect(service.ownerProof!(session.enrollment_id,challenge.replace(String(exp),"1000000000"))).toBeNull();
+    expect(service.ownerProof!(session.enrollment_id,challenge.replace(session.preview_digest.slice(7),"c".repeat(64)))).toBeNull();
+    expect((await service.reconcile()).published).toBe(true);
+    expect(service.ownerProof!(session.enrollment_id,challenge)).toBeNull();
+  });
+
   it("WorkBuddy 发布后自动开启询价：目录暂时失败可重启续办，手动暂停不会被重开", async () => {
     const origin = "https://runtime.app.workbuddy.host";
     const catalog = await startCatalogStub({ runtimeOrigin: origin, failConsentReadOnce: true, inMemory: true });

@@ -525,6 +525,55 @@
       "source_version": "0.1.0",
       "mapping": "local candidate; platform id not assigned",
       "bundle_mode": "candidate-source"
+    },
+    {
+      "kind": "skill",
+      "id": "os_32c612d72d2c3bcd",
+      "name": "Kiwi商品导入表整理",
+      "platform_version": "0.3.1",
+      "observed_state": "local candidate only",
+      "source": "kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1",
+      "source_version": "0.3.1",
+      "mapping": "Private offline trial, two-column input, category mapping and per-SKU preview.",
+      "bundle_mode": "candidate-source"
+    },
+    {
+      "kind": "expert",
+      "id": "oe_eee5ab6349f00203",
+      "name": "开通顾问",
+      "platform_version": "0.2.4",
+      "observed_state": "local candidate only",
+      "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4",
+      "source_version": "0.2.4",
+      "mapping": "Start with a private product simulation. Reuse the existing cloud deployment skill.",
+      "bundle_mode": "candidate-source",
+      "shared_skills": {
+        "./skills/kiwi-product-import": {
+          "id": "os_32c612d72d2c3bcd",
+          "version": "0.3.1"
+        },
+        "./skills/kiwi-cloud-deploy": {
+          "id": "os_1ea25f81ce98fea3",
+          "version": "0.3.9"
+        }
+      }
+    },
+    {
+      "kind": "expert",
+      "id": "oe_a2d0c6cc725719bd",
+      "name": "报价助理",
+      "platform_version": "0.1.7",
+      "observed_state": "local candidate only",
+      "source": "kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7",
+      "source_version": "0.1.7",
+      "mapping": "Share the product import and trial helper with the onboarding advisor.",
+      "bundle_mode": "candidate-source",
+      "shared_skills": {
+        "./skills/kiwi-product-import": {
+          "id": "os_32c612d72d2c3bcd",
+          "version": "0.3.1"
+        }
+      }
     }
   ],
   "held_items": [

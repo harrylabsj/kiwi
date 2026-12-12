@@ -38,6 +38,7 @@
  *     定时器绝不会走到发布写。
  */
 
+import { searchAsBuyer, sendTrial, type BuyerCheck } from "./listing-buyer-check.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -45,7 +46,7 @@ import type { AgentProfile } from "../config/profile.js";
 import { buildMarketplaceProductLink } from "../handoff/marketplace-product-link.js";
 import type { TradePlatformRule } from "../handoff/trade-platform-rules.js";
 import { canonicalize } from "../negotiation/jcs.js";
-import { CatalogClient, type CatalogClientError } from "./catalog-client.js";
+import { CatalogClient, type CatalogClientError, type SignedListingPage } from "./catalog-client.js";
 import {
   canonicalizeCatalogListing,
   resolveSignedListingContext,
@@ -285,11 +286,12 @@ export interface FileListingPublishedItem {
 
 export function createFileListingPublicationService(options: FileListingPublicationOptions): {
   preview: (selections: readonly FileListingSelection[]) => Promise<FileListingPreview>;
-  previewChanges: (categories: readonly FileListingSelection[]) => Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_inactive: Array<{ sku: string; publication_state: string }> }>;
+  previewChanges: (categories: readonly FileListingSelection[]) => Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_unready?: Array<{ sku: string; reason: string }>; skipped_inactive: Array<{ sku: string; publication_state: string }> }>;
   commit: (draftId: string, expectedDigest: string) => Promise<FileListingCommitResult>;
   getDraft: (draftId: string) => Promise<FileListingDraftView>;
   /** 目录中当前仍公开（非 WITHDRAWN）的商品 SKU，供管理页标注发布状态。 */
-  listPublished: () => Promise<{ results: FileListingPublishedItem[] }>;
+  listPublished: () => Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string }>;
+  checkBuyer?: (id: string, sku: string, send: boolean) => Promise<BuyerCheck>;
 } {
   const now = options.now ?? (() => new Date());
   const previewTtlMs = options.previewTtlMs ?? 15 * 60_000;
@@ -334,6 +336,15 @@ export function createFileListingPublicationService(options: FileListingPublicat
   const loadTable = () =>
     loadProductTableSnapshot(options.productsFile, options.profile.owner_id, currentRules());
 
+  // A first listing must be quotable. Already-active listings can still mirror a
+  // local pause, so pausing a product never leaves a stale "active" entry.
+  function firstListingBlock(p: CloudProductRecord, active: boolean, ms: number): string | undefined {
+    if (p.test) return "PRODUCT_TEST_ONLY";
+    if (options.discoveryOnly && active && p.status === "paused") return;
+    if (p.status !== "active") return "PRODUCT_PAUSED";
+    if (Date.parse(p.valid_until) <= ms) return "PRODUCT_EXPIRED";
+  }
+
   async function preview(selections: readonly FileListingSelection[]): Promise<FileListingPreview> {
     if (!Array.isArray(selections) || selections.length === 0) {
       throw new FileListingPublicationError(
@@ -357,23 +368,51 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const nowMs = now().getTime();
     const bySku = new Map<string, CloudProductRecord>(snapshot.records.map((record) => [record.sku, record]));
 
+    const existing = new Map<string, string>();
+    if (options.discoveryOnly) {
+      for (const item of (await readPublished(binding)).results) {
+        const sku = String(item["source_product_ref"]);
+        if (existing.get(sku) !== "ACTIVE") existing.set(sku, String(item["publication_state"]));
+      }
+    }
     const items: FileListingPreviewItem[] = cleaned.map(({ sku, category }) => {
       const record = bySku.get(sku);
       if (record === undefined) {
         throw new FileListingPublicationError("SKU_UNKNOWN", `SKU 不在文件商品表中：${sku}`);
       }
-      if (!options.discoveryOnly && record.status !== "active") {
-        throw new FileListingPublicationError("PRODUCT_PAUSED", `SKU 处于暂停状态，不可发布：${sku}`);
+      if (existing.has(sku) && existing.get(sku) !== "ACTIVE") {
+        throw new FileListingPublicationError("LISTING_INACTIVE", "该商品已撤回或被平台暂停");
       }
-      if (!options.discoveryOnly && Date.parse(record.valid_until) <= nowMs) {
-        throw new FileListingPublicationError("PRODUCT_EXPIRED", `SKU 有效期已过，不可发布：${sku}`);
-      }
+      const blocked = firstListingBlock(record, existing.get(sku) === "ACTIVE", nowMs);
+      if (blocked) throw new FileListingPublicationError(blocked, "仅可首发有效期内的正式在售商品");
       return publicationItem(record, category, binding, nowMs);
     });
     return storeDraft(items, snapshot.digest, binding, nowMs);
   }
 
   type ActiveBinding = Awaited<ReturnType<typeof requireActiveBinding>>;
+
+  // This is an index, not a receipt. It is deliberately scoped to the verified
+  // binding, never a caller-supplied tenant or a global last-used draft.
+  function latestPublication(binding: ActiveBinding): string {
+    const scope = sha256Hex(JSON.stringify([binding.merchantId, binding.agentId, binding.bindingId,
+      binding.keyId, binding.runtimeOrigin]));
+    return path.join(publicationDir(options.dataDir, "receipts"), "recent-" + scope + ".json");
+  }
+
+  function recentDraftId(binding: ActiveBinding): string | undefined {
+    try {
+      const file = latestPublication(binding);
+      if (!existsSync(file)) return;
+      assertPrivateFile(file, "最近发布索引");
+      const id = readJsonFile(file);
+      if (typeof id !== "string" || !DRAFT_ID_PATTERN.test(id)) return;
+      const { binding: prior } = loadDraft(id);
+      if (prior.merchant_id === binding.merchantId && prior.agent_id === binding.agentId &&
+          prior.binding_id === binding.bindingId && prior.runtime_origin === binding.runtimeOrigin &&
+          prior.key_id === binding.keyId) return id;
+    } catch { /* An unavailable history index must not hide the current listings. */ }
+  }
   function publicationItem(record: CloudProductRecord, category: string, binding: ActiveBinding, nowMs: number): FileListingPreviewItem {
     const sku = record.sku;
     const productLink = options.discoveryOnly ? undefined : buildMarketplaceProductLink(
@@ -540,8 +579,14 @@ export function createFileListingPublicationService(options: FileListingPublicat
       throw new FileListingPublicationError("PRODUCTS_CHANGED", "文件商品表自预览以来已变化；请基于最新商品重新预览");
     }
 
+    // Check fresh eligibility again before the first attempt. Keep previous
+    // success receipts even when the quotation window has since closed.
+    const localRows = new Map(snapshot.records.map(row => [row.sku, row]));
     const receiptsFile = receiptsPath(draftId);
     let receipts = loadReceipts(draftId);
+    // Only an explicitly confirmed operation is discoverable from another tab.
+    // Persist before network I/O so an uncertain outcome can be reconciled.
+    writeAtomic(latestPublication(binding), draftId, "最近发布索引");
     const results: FileListingReceiptItem[] = [];
     let succeeded = 0;
     let failed = 0;
@@ -554,6 +599,22 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (previous?.status === "succeeded") {
         succeeded += 1;
         results.push({ sku: item.sku, status: "succeeded", listing_id: previous.listing_id });
+        continue;
+      }
+      const product = localRows.get(item.sku);
+      if (!product || product.test || (product.status === "active" && Date.parse(product.valid_until) <= now().getTime())) {
+        // An expired quote cannot resolve an earlier uncertain remote write.
+        if (previous?.status === "pending") {
+          pending++;
+          results.push({ sku: item.sku, status: "pending", code: "PUBLISH_UNCERTAIN" });
+          continue;
+        }
+        const code = product?.test ? "PRODUCT_TEST_ONLY" : "PRODUCT_EXPIRED";
+        failed++;
+        results.push({ sku: item.sku, status: "failed", code });
+        receipts.items[item.sku] = { status: "failed", code, attempts: previous?.attempts ?? 0 };
+        receipts.updated_at = now().toISOString();
+        writeAtomic(receiptsFile, receipts, "发布回执");
         continue;
       }
       const attempts = (previous?.attempts ?? 0) + 1;
@@ -646,10 +707,10 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (draftCommitTails.get(file) === tail) draftCommitTails.delete(file);
     }
   }
-  async function previewChanges(categories: readonly FileListingSelection[]): Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_inactive: Array<{ sku: string; publication_state: string }> }> {
+  async function previewChanges(categories: readonly FileListingSelection[]): Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_unready?: Array<{ sku: string; reason: string }>; skipped_inactive: Array<{ sku: string; publication_state: string }> }> {
     const binding = await requireActiveBinding();
     const published = new Map<string, Record<string, unknown>>();
-    for (const record of await readPublished(binding)) {
+    for (const record of (await readPublished(binding)).results) {
       const sku = String(record["source_product_ref"]);
       if (!published.has(sku) || record["publication_state"] === "ACTIVE") published.set(sku, record);
     }
@@ -658,6 +719,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const nowMs = now().getTime();
     const items: FileListingPreviewItem[] = [];
     const missing_categories: string[] = [];
+    const skipped_unready: Array<{ sku: string; reason: string }> = [];
     const skipped_inactive: Array<{ sku: string; publication_state: string }> = [];
     const comparable = (record: Record<string, unknown>) => signedListingDigest({
       title: record["title"] ?? "",
@@ -676,6 +738,11 @@ export function createFileListingPublicationService(options: FileListingPublicat
         skipped_inactive.push({ sku: record.sku, publication_state: String(previous["publication_state"]) });
         continue;
       }
+      const blocked = firstListingBlock(record, previous !== undefined, nowMs);
+      if (blocked) {
+        skipped_unready.push({ sku: record.sku, reason: blocked });
+        continue;
+      }
       const category = (overrides.get(record.sku) ?? record.category ?? String(previous?.["category"] ?? "")).trim();
       if (!category) { missing_categories.push(record.sku); continue; }
       const item = publicationItem(record, category, binding, nowMs);
@@ -684,11 +751,12 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return {
       draft: items.length > 0 ? storeDraft(items, snapshot.digest, binding, nowMs) : null,
       missing_categories,
+      ...(skipped_unready.length ? { skipped_unready } : {}),
       skipped_inactive,
     };
   }
 
-  async function readPublished(binding: ActiveBinding): Promise<Record<string, unknown>[]> {
+  async function readPublished(binding: ActiveBinding): Promise<SignedListingPage> {
     const results: Record<string, unknown>[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
@@ -710,7 +778,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
         results.push(record);
       }
       cursor = listed.nextCursor;
-      if (cursor === undefined || cursor === "") return results;
+      if (cursor === undefined || cursor === "") return { results, ...(listed.slots ? { slots: listed.slots } : {}) };
       if (seenCursors.has(cursor)) {
         throw new FileListingPublicationError("CATALOG_LISTINGS_INCOMPLETE", "Kiwi网关商品列表分页重复，无法完整核对发布状态");
       }
@@ -719,10 +787,11 @@ export function createFileListingPublicationService(options: FileListingPublicat
     throw new FileListingPublicationError("CATALOG_LISTINGS_INCOMPLETE", "Kiwi网关商品记录超过 100 页，无法完整核对发布状态");
   }
 
-  async function listPublished(): Promise<{ results: FileListingPublishedItem[] }> {
+  async function listPublished(): Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string }> {
     const binding = await requireActiveBinding();
-    const records = await readPublished(binding);
-    return { results: records.map((record) => ({
+    const { results: records, slots } = await readPublished(binding);
+    const recent = recentDraftId(binding);
+    return { ...(slots ? { slots } : {}), ...(recent ? { recent_draft_id: recent } : {}), results: records.map((record) => ({
       sku: String(record["source_product_ref"]),
       listing_id: String(record["listing_id"] ?? ""),
       publication_state: String(record["publication_state"] ?? ""),
@@ -730,5 +799,49 @@ export function createFileListingPublicationService(options: FileListingPublicat
     })) };
   }
 
-  return { preview, previewChanges, commit: serializedCommit, getDraft, listPublished };
+  async function checkBuyer(id: string, sku: string, send: boolean): Promise<BuyerCheck> {
+    const draft = loadDraft(id);
+    const item = draft.items.find(it => it.sku === sku);
+    const verified = await requireActiveBinding();
+    const receipt = loadReceipts(id).items[sku];
+    if (!item || receipt?.status !== "succeeded" || !receipt.listing_id ||
+        draft.binding.agent_id !== verified.agentId || draft.binding.merchant_id !== verified.merchantId ||
+        draft.binding.runtime_origin !== verified.runtimeOrigin || draft.binding.binding_id !== verified.bindingId ||
+        draft.binding.key_id !== verified.keyId) {
+      throw new FileListingPublicationError("BINDING_CHANGED", "请先核对本店发布回执");
+    }
+    const file = receiptsPath(id) + "." + sha256Hex(sku) + ".check";
+    const target = { binding: draft.binding, catalogUrl: options.catalogUrl,
+      title: String(item.listing["title"]), fetchImpl: options.fetchImpl };
+    const result: BuyerCheck = { listing_id:receipt.listing_id, sku, checked_at:now().toISOString(),
+      search:"unknown", inquiry:"not_sent" };
+    result.search = await searchAsBuyer(target, result);
+    if (existsSync(file)) {
+      assertPrivateFile(file, "测试询价回执");
+      const prior = readJsonFile(file) as BuyerCheck;
+      if (prior.sku !== sku || prior.listing_id !== receipt.listing_id) {
+        throw new FileListingPublicationError("DRAFT_CORRUPTED", "测试询价回执不匹配");
+      }
+      return { ...prior, checked_at: result.checked_at, search: result.search };
+    }
+    if (!send || result.search !== "found") return result;
+    const product = loadTable().records.find(row => row.sku === sku);
+    if (!product || product.test || product.status !== "active" || product.title !== target.title ||
+        Date.parse(product.valid_until) <= now().getTime()) return { ...result, inquiry:"unavailable" };
+    let claimed = false;
+    const checked = await sendTrial(target, result, () => {
+      // Exclusive reservation before any write to the relay. Lost replies or a
+      // process crash must not silently produce another customer conversation.
+      try {
+        result.sent_at = now().toISOString();
+        writeFileSync(file, JSON.stringify({ ...result, inquiry:"unknown" }), { flag:"wx", mode:0o600 });
+        claimed = true;
+        return true;
+      } catch { return false; }
+    });
+    if (claimed) writeAtomic(file, checked, "测试询价回执");
+    return checked;
+  }
+
+  return { preview, previewChanges, commit: serializedCommit, getDraft, listPublished, checkBuyer };
 }

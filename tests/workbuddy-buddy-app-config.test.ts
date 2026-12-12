@@ -50,7 +50,7 @@ describe("Buddy 应用配置（buddy-app.config.json）", () => {
 
   it("三个技能的模式归属符合东哥四场景分工", () => {
     const byKey = new Map(config.home.modes.map((m) => [m.key, m.skills ?? []]));
-    expect(byKey.get("onboarding")).toEqual(["kiwi-cloud-deploy"]);
+    expect(byKey.get("onboarding")).toEqual(["kiwi-cloud-deploy", "kiwi-product-import"]);
     expect(byKey.get("catalog")).toEqual(["kiwi-product-import"]);
     expect(byKey.get("insights")).toEqual(["kiwi-merchant-cs-prep"]);
     expect(byKey.get("negotiation")).toEqual([]);

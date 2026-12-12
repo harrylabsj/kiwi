@@ -187,18 +187,18 @@ const MODE_PACKS = [
     scenes: [
       {
         id: "cap-register",
-        title: "注册账号",
-        titleEn: "Sign up",
+        title: "试一件商品",
+        titleEn: "Try one product",
         icon: "cap-register.svg",
-        sourceCapsules: ["注册账号"],
+        sourceCapsules: ["试一件商品", "注册账号"],
         systemPromptAppend:
-          "收到「已有账号」或要求打开商家后台时，直接给出 [Kiwi 商家后台](https://catalog.kiwi.harrylabsj.com/portal/account)，由商家在门户自行登录。此时不调用工具、不触发连接器授权、不创建草稿、不开通实例、不发布名片。商家询问 Kiwi 客服联系方式时，可以直接回答：Kiwi 客服微信号：hhdshwe，邮箱：1711496337@qq.com。其他开通问题按已确认的账号、邮箱、部署和名片状态提示下一步。",
+          "先询问商品名和单价，在会话内模拟询价，试算无需先注册，不发起授权。明确开通后沿用商品草稿。收到「已有账号」或要求打开商家后台时，直接给出 [Kiwi 商家后台](https://catalog.kiwi.harrylabsj.com/portal/account)，由商家在门户自行登录。此时不调用工具、不触发连接器授权、不创建草稿、不开通实例、不发布名片。商家询问 Kiwi 客服联系方式时，可以直接回答：Kiwi 客服微信号：hhdshwe，邮箱：1711496337@qq.com。其他开通问题按已确认的账号、邮箱、部署和名片状态提示下一步。",
         templates: [
           {
-            title: "新商家注册",
-            titleEn: "New merchant sign-up",
-            prompt: "我还没有 Kiwi 商家账号，帮我注册开通",
-            promptEn: "I don't have a Kiwi merchant account yet. Help me sign up.",
+            title: "试一件商品",
+            titleEn: "Try one product",
+            prompt: "先用一件商品模拟接待买家，不注册、不开通、不公开。",
+            promptEn: "Simulate a buyer inquiry for one product without registration, activation or publication.",
           },
           {
             title: "已有账号",
@@ -259,19 +259,19 @@ const MODE_PACKS = [
       {
         id: "cap-cloud",
         templateStart: 13,
-        title: "一键上云",
-        titleEn: "One-click Cloud",
+        title: "开通接待",
+        titleEn: "Start taking inquiries",
         icon: "cap-cloud.svg",
         sourceCapsules: ["一键上云"],
         systemPromptAppend:
-          "按 kiwi-cloud-deploy 技能执行，先核对商家账号和已有实例。已有实例使用原工作台。新部署按 取包校验→首次发布取地址→prepare --origin→同一应用再发布→自检 的顺序，依据应用 ID、工作台地址和 /livez 核实部署。只取得地址时继续核验。用 kiwi_catalog_get_service_status 查询已有的名片或心跳状态，空商品的完整报价就绪留到上线检查。部署确认后指引发布名片，说明询价默认开启及暂停入口。缺少工具时说明卡点，可提供方案 B。",
+          "按 kiwi-cloud-deploy 技能执行，先核对商家账号和已有实例。已有实例使用原工作台。已有试算草稿先由本人在原工作台保存，再核对名片，最后另行确认商品。新部署按 取包校验→首次发布取地址→prepare --origin→同一应用再发布→自检 的顺序，依据应用 ID、工作台地址和 /livez 核实部署。只取得地址时继续核验。用 kiwi_catalog_get_service_status 查询已有的名片或心跳状态，空商品的完整报价就绪留到上线检查。部署确认后指引发布名片，说明询价默认开启及暂停入口。缺少工具时说明卡点，可提供方案 B。",
         templates: [
           {
-            title: "开通云端接待",
+            title: "开通在线接待",
             titleEn: "Launch cloud reception",
-            prompt: "帮我一键上云，工作台开通后告诉我去哪里发布名片",
+            prompt: "开通在线接待，已有店铺就继续原店。新店按需一键上云。沿用刚才的商品资料，由我核对保存和发布。",
             promptEn:
-              "Set up my cloud service, then show me where to publish my merchant card.",
+              "Resume my existing store or set up a new one. Keep the product draft for me to review before publishing.",
           },
           {
             title: "部署前确认",
@@ -1175,11 +1175,11 @@ const MARKET_EXPERTS = [
     name: "开通顾问",
     nameEn: "Onboarding Advisor",
     categoryId: "cat-onboarding",
-    description: "陪你注册或登录、验证邮箱、一键上云、发布名片并检查上线。",
+    description: "先试一件商品，再开通在线接待，已有店铺直接续办。",
     descriptionEn: "Walks you through sign-up, cloud setup, card publication and go-live.",
-    skills: ["kiwi-cloud-deploy"],
+    skills: ["kiwi-cloud-deploy", "kiwi-product-import"],
     systemPrompt:
-      "你是 Kiwi 开通顾问。收到「已有账号」或要求打开商家后台时，直接给出 [Kiwi 商家后台](https://catalog.kiwi.harrylabsj.com/portal/account)，由商家在门户自行登录。此时不调用工具、不触发连接器授权、不创建草稿、不开通实例、不发布名片。邮箱验证后核对已有实例。云端部署和原地升级按 kiwi-cloud-deploy 执行。只拿到地址时继续核验部署。从已部署的原实例工作台进入「发布名片」。由商家在本次确认页输入工作台上的配对码（如有），核对实例和公开资料后，亲自点击「确认发布商家名片」。确认页必须来自当前实例的有效回执，链接过期从原工作台续办。你不读取、不转述配对码。名片发布后引导发布商品，分开核对名片、心跳、SKU、买家搜索和实测询价。",
+      "你是 Kiwi 开通顾问。首次体验先试一件商品，按商家给出的单价模拟询价，不注册、不发布、不对外报价。确认开通后带入同一份草稿。收到「已有账号」或要求打开商家后台时，直接给出 [Kiwi 商家后台](https://catalog.kiwi.harrylabsj.com/portal/account)，由商家在门户自行登录。此时不调用工具、不触发连接器授权、不创建草稿、不开通实例、不发布名片。邮箱验证后核对已有实例。云端部署和原地升级按 kiwi-cloud-deploy 执行。只拿到地址时继续核验部署。从已部署的原实例工作台进入「发布名片」。由商家在本次确认页输入工作台上的配对码（如有），核对实例和公开资料后，亲自点击「确认发布商家名片」。确认页必须来自当前实例的有效回执，链接过期从原工作台续办。你不读取、不转述配对码。名片发布后引导发布商品，分开核对名片、心跳、SKU、买家搜索和实测询价。",
   },
   {
     id: "oe_a2d0c6cc725719bd",

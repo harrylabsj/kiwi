@@ -794,7 +794,10 @@ export async function bootstrapCloudRuntime(
           try {
             const products = fileProductSource.list();
             if (products.length === 0) return { ok: false, code: "PRODUCTS_NOT_CONFIGURED" };
-            const sku = probeSku ?? products[0]?.sku;
+            const candidate = products.find(p => !p.test && p.status === "active" && Date.parse(p.valid_until) > Date.now())
+              ?? products.find(p => !p.test);
+            if (!probeSku && !candidate) return { ok: false, code: "PRODUCT_TEST_ONLY" };
+            const sku = probeSku ?? candidate?.sku;
             if (sku === undefined) return { ok: false, code: "PRODUCTS_NOT_CONFIGURED" };
             const check = fileProductSource.describeSku(sku);
             return check.available ? { ok: true } : { ok: false, code: check.code ?? "PRODUCTS_UNAVAILABLE" };
@@ -1507,6 +1510,7 @@ export async function bootstrapCloudRuntime(
               ...(summary.code !== null ? { errorCode: summary.code } : {}),
             };
           },
+          ownerProof: (id, challenge) => directConnection!.ownerProof?.(id, challenge) ?? null,
           getPairing: async () => {
             const pairing = directConnection!.getPairing();
             return pairing === null ? null : {

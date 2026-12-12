@@ -296,7 +296,8 @@ describe("convertTabularImport — 表头识别", () => {
     ].join("\n");
     const result = convertCsv(csv);
     expect(result.ok).toBe(true);
-    expect(result.report.unrecognized_columns).toEqual(["category", "随意列"]);
+    expect(result.report.unrecognized_columns).toEqual(["随意列"]);
+    expect(result.table?.products[0]?.category).toBe("日用品");
   });
 
   it("缺价格列 → 整表拒绝并点名单价", () => {
@@ -548,7 +549,9 @@ describe("xlsx 模板 roundtrip 与日期序列", () => {
     expect(result.report.format).toBe("xlsx");
     expect(result.table?.products).toHaveLength(2);
     expect(result.table?.products[0]?.supply_note).toContain("仅格式示例");
-    expect(grid[0]).toHaveLength(14);
+    expect(grid[0]).toHaveLength(15);
+    expect(grid[0]?.[14]).toBe("类目/category");
+    expect(result.table?.products[0]).toMatchObject({ category: "日用百货", test: true });
     expect(grid[0]?.[13]).toBe("商品链接/platform_product_url");
     expect(result.table?.products[0]?.platform_product_id).toBe("12345678901234567890");
     expect(result.table?.products[1]?.platform_product_id).toBe("98765432101234567890");
@@ -891,5 +894,32 @@ describe("source price: zero and exact minor precision", () => {
   it.each(["-1", "abc", "Infinity", "85.005"])("rejects invalid/lossy price %s without rounding", value => {
     const result = convertCsv(`sku,title,currency,unit,price,valid_until\nBAD,Fixture,CNY,box,${value},2027-12-31`);
     expect(result.ok).toBe(false); expect(result.table).toBeUndefined(); expect(result.errors).toContainEqual(expect.objectContaining({ field: "price", code: "BAD_NUMBER" }));
+  });
+});
+
+describe("商家工作台简表预览", () => {
+  const guided = (text: string) => convertTabularImport({kind:"csv", text}, {...OPTIONS, assisted: {existing:[]}});
+  it("两列导入、类目别名和库存空白", () => {
+    const first = guided("商品名,单价\n得力中性笔,2.50");
+    expect(first.ok).toBe(true);
+    const product = first.table!.products[0]!;
+    expect(product).toMatchObject({sku:expect.stringMatching(/^KW-/),price:2.5,currency:"CNY",unit:"件"});
+    expect(product.valid_until).toContain("2026-10-28");
+    expect(product.stock).toBeUndefined();
+    expect(convertCsv("商品名,单价\n得力中性笔,2.50").ok).toBe(false);
+    for (const key of ["分类","类目","category"]) {
+      const other = guided("商品名,单价," + key + ",库存\n得力中性笔,3.50,办公文具,0");
+      expect(other.table?.products[0]).toMatchObject({sku:product.sku,category:"办公文具",stock:0});
+    }
+  });
+  it("拒绝同名冲突、更新时缺列、金额歧义、成本列及无效类目", () => {
+    const existing = guided("商品名,单价\n笔,2.50").table!.products;
+    for (const text of ["商品名,单价\n笔,9", "sku,商品名,单价\n"+existing[0]!.sku+",笔,9"]) {
+      expect(convertTabularImport({kind:"csv",text},{...OPTIONS, assisted:{existing}}).ok).toBe(false);
+    }
+    for (const text of ["商品名,单价\n笔,2.501","商品名,单价\n笔,$1","商品名,单价,进价\n笔,3,1",
+      "商品名,单价\n笔,2\n笔,4","商品名,单价,类目\n笔,2,"+"类".repeat(121)]) {
+      expect(guided(text).ok).toBe(false);
+    }
   });
 });

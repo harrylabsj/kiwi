@@ -161,11 +161,13 @@ describe("WP19 首页标题", () => {
   });
 });
 
-it("开通场景先上云后发布名片，模板 ID 和总数不变", () => {
+it("先试一件商品，开通后另行确认名片，模板 ID 和总数不变", () => {
   const scenes = modes.find((mode) => mode.modeId === "onboarding")!.scenes;
   expect(scenes.map((scene) => scene.id)).toEqual([
     "cap-register", "cap-email", "cap-cloud", "cap-connect", "cap-golive", "cap-upgrade",
   ]);
+  expect(scenes[0]!.title).toBe("试一件商品");
+  expect(scenes[2]!.title).toBe("开通接待");
   expect(scenes[2]!.templates.map(({ id }) => id)).toEqual(["t13", "t14", "t15", "t16"]);
   expect(scenes[3]!.templates.map(({ id }) => id)).toEqual(["t9", "t10", "t11", "t12"]);
   expect(allScenes).toHaveLength(26);
@@ -258,7 +260,7 @@ describe("WP19 市场配置（5 专用专家 + 1 专家团 + 4 精选场景）",
   it("技能资产 ID：cs-prep 为真实资产，未知技能为 pending:<技能名> 占位（不编造）", () => {
     const byId = new Map(marketConfig.experts.map((e) => [e.id, e]));
     expect(byId.get(ASSET_IDS.客服教练)!.skillIds).toEqual(["os_dc3a52407574eb77"]);
-    expect(byId.get(ASSET_IDS.开通顾问)!.skillIds).toEqual(["os_1ea25f81ce98fea3"]);
+    expect(byId.get(ASSET_IDS.开通顾问)!.skillIds).toEqual(["os_1ea25f81ce98fea3", "os_32c612d72d2c3bcd"]);
     expect(byId.get(ASSET_IDS.报价助理)!.skillIds).toEqual(["os_32c612d72d2c3bcd"]);
     expect(byId.get(ASSET_IDS.运营分析师)!.skillIds).toEqual([]);
     expect(byId.get(ASSET_IDS.洽谈审批官)!.skillIds).toEqual([]);
@@ -382,9 +384,9 @@ describe("WP25 四场景重排（1.8.0）", () => {
     expect(new Set(sceneIds).size).toBe(sceneIds.length);
   });
 
-  it("三个技能的模式归属（平台包 skills 列表）：cloud-deploy→注册开通、product-import→商品报价、cs-prep→运营分析", () => {
+  it("三个技能的模式归属（平台包 skills 列表）：cloud-deploy→注册开通、product-import→试算和商品报价、cs-prep→运营分析", () => {
     const byKey = new Map(config.home.modes.map((m) => [m.key, m.skills ?? []]));
-    expect(byKey.get("onboarding")).toEqual(["kiwi-cloud-deploy"]);
+    expect(byKey.get("onboarding")).toEqual(["kiwi-cloud-deploy", "kiwi-product-import"]);
     expect(byKey.get("catalog")).toEqual(["kiwi-product-import"]);
     expect(byKey.get("insights")).toEqual(["kiwi-merchant-cs-prep"]);
     expect(byKey.get("negotiation")).toEqual([]);
@@ -488,10 +490,10 @@ describe("WP18/WP25 平台配置包：与 1.8.0 草稿一致性", () => {
     expect(config.home.内置连接器).toContain("oc_0053ad85c92a6587");
   });
 
-  it("技能挂载：cs-prep 有平台资产 ID；其余两个技能缺 ID 时省略并给出警告", () => {
+  it("技能挂载：开通和报价共享商品导入，运营分析挂载客服准备", () => {
     const byMode = new Map(modes.map((m) => [m.modeId, m.skills]));
     expect(byMode.get("insights")).toEqual([{ id: "os_dc3a52407574eb77" }]);
-    expect(byMode.get("onboarding")).toEqual([{ id: "os_1ea25f81ce98fea3" }]);
+    expect(byMode.get("onboarding")).toEqual([{ id: "os_1ea25f81ce98fea3" }, { id: "os_32c612d72d2c3bcd" }]);
     expect(byMode.get("catalog")).toEqual([{ id: "os_32c612d72d2c3bcd" }]);
     expect(byMode.get("negotiation")).toEqual([]);
     expect(warnings.join("\n")).not.toContain("kiwi-cloud-deploy");

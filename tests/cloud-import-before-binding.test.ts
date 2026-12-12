@@ -60,6 +60,7 @@ const productsFile = path.join(importDir, "products.json");
 
 /** 绑定态旋钮：与 bootstrap 的 catalogMerchantIdForProducts() 对应；undefined = 尚未绑定。 */
 let catalogMerchantId: string | undefined;
+let productReason: string | undefined;
 
 const options: MerchantManagementApiOptions = {
   merchantId: OWNER,
@@ -103,7 +104,10 @@ const options: MerchantManagementApiOptions = {
   drafts: new MerchantImportDraftStore({ db: operationsDb, now: () => FIXED_NOW.toISOString() }),
   operations,
   serviceState,
-  readiness: async () => ({ ready: true, checks: {} }),
+  readiness: async () => ({
+    ready: !productReason,
+    checks: { products: { ok: !productReason, code: productReason } },
+  }),
   now: () => FIXED_NOW,
 };
 
@@ -186,6 +190,35 @@ async function importCsv(
 }
 
 describe("WP17 语义统一：绑定前导入 → 绑定 → 可报价", () => {
+  it("空店状态给出可操作原因，不回传内部错误内容", async () => {
+    const { cookie } = await login();
+    try {
+      for (const code of ["PRODUCTS_NOT_CONFIGURED", "CATALOG_BINDING_REQUIRED", "PRIVATE_PRODUCT_PATH"]) {
+        productReason = code;
+        const response = await fetch(base + "/merchant/api/status", { headers: { cookie } });
+        expect(response.status).toBe(200);
+        const state = await response.json() as { readiness: { product_reason?: string } };
+        expect(state.readiness.product_reason).toBe(code === "PRIVATE_PRODUCT_PATH" ? undefined : code);
+        expect(JSON.stringify(state)).not.toContain("PRIVATE_PRODUCT_PATH");
+      }
+    } finally {
+      productReason = undefined;
+    }
+  });
+
+  it("两列起步，预览前表被改动则停止，试算不写入实例", async () => {
+    const auth=await login();
+    const parsed=await fetch(base+"/merchant/api/v1/products/import-parse?format=csv",{
+      method:"POST", headers:{cookie:auth.cookie, origin:ORIGIN,"x-csrf-token":auth.csrf,"content-type":"text/csv","x-kiwi-import-mode":"guided"},
+      body:"商品名,单价,类目\n中性笔,2.50,文具",
+    });
+    expect(parsed.status).toBe(200);
+    const data=await parsed.json() as {table:CloudProductTable;source_digest:string};
+    expect(data.table.products[0]).toMatchObject({title:"中性笔",category:"文具",price:2.5});
+    expect((await postJson("/merchant/api/v1/products/import-drafts",auth,{table:data.table,source_digest:"stale"})).status).toBe(409);
+    expect((await postJson("/merchant/api/v1/products/import-drafts",auth,{table:data.table,source_digest:data.source_digest})).status).toBe(200);
+    expect(options.productsImport!.currentTable().records).toHaveLength(0);
+  });
   it("绑定前：import-parse 产物只带 runtime_owner_id；伪造 merchant_id 被服务端剥离；导入即保存但不可报价", async () => {
     const auth = await login();
 

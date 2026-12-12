@@ -52,7 +52,7 @@ export interface RuntimeStatus {
   runtime_version: string;
   generation: number;
   service_state: ServiceState;
-  readiness: { ready: boolean; failed_checks: string[] };
+  readiness: { ready: boolean; failed_checks: string[]; product_reason?: string };
   capabilities: { management_page: boolean; dialog_tools: boolean };
   observed_at: string;
 }
@@ -180,7 +180,7 @@ export interface MerchantApplicationDeps {
   generation: () => number;
   runtimeVersion: string;
   /** 就绪报告（readiness 语义；失败项只回**名字**，不回细节）。 */
-  readiness: () => Promise<{ ready: boolean; checks: Record<string, { ok: boolean }> }>;
+  readiness: () => Promise<{ ready: boolean; checks: Record<string, { ok: boolean; code?: string }> }>;
   /** 服务状态（M4 的闸门用的是同一份状态）。 */
   serviceState: () => ServiceState;
   /** 已启用能力（管理页必选；对话工具取决于 B07）。 */
@@ -246,6 +246,8 @@ export class MerchantApplicationService {
   async getStatus(ctx: VerifiedActorContext): Promise<RuntimeStatus> {
     this.authorize(ctx, "status:read");
     const readiness = await this.deps.readiness();
+    const check = readiness.checks["products"];
+    const reason = check?.ok === false ? check.code : undefined;
     return {
       api_version: `${MANAGEMENT_API_MAJOR}`,
       runtime_version: this.deps.runtimeVersion,
@@ -253,6 +255,9 @@ export class MerchantApplicationService {
       service_state: this.deps.serviceState(),
       readiness: {
         ready: readiness.ready,
+        ...(reason && ["PRODUCTS_NOT_CONFIGURED", "CATALOG_BINDING_REQUIRED", "PRODUCT_PAUSED", "PRODUCT_EXPIRED",
+          "PRODUCT_TABLE_INVALID", "PRODUCTS_UNAVAILABLE", "PRODUCT_TABLE_ERROR", "PRODUCT_TEST_ONLY"].includes(reason)
+          ? { product_reason: reason } : {}),
         failed_checks: Object.entries(readiness.checks)
           .filter(([, check]) => !check.ok)
           .map(([name]) => name),

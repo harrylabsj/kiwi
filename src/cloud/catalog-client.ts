@@ -252,6 +252,7 @@ export interface SignedListingContext {
 }
 
 export interface SignedListingPage {
+  slots?: { used: number; total: number; enabled: boolean };
   results: Array<Record<string, unknown>>;
   nextCursor?: string;
 }
@@ -950,8 +951,13 @@ export class CatalogClient {
         "Catalog signed self-list returned a listing outside the current enrollment identity",
       );
     }
+    const slots = isRecord(response["slots"]) ? response["slots"] : {};
+    const used = slots["used"], total = slots["total"], enabled = slots["enabled"];
+    const valid = typeof used === "number" && Number.isSafeInteger(used) && used >= 0 &&
+      typeof total === "number" && Number.isSafeInteger(total) && total >= 0 && typeof enabled === "boolean";
     return {
       results,
+      ...(valid ? { slots: { used, total, enabled } } : {}),
       ...(typeof response["next_cursor"] === "string" && response["next_cursor"] !== ""
         ? { nextCursor: response["next_cursor"] }
         : {}),

@@ -35,6 +35,7 @@
 
 import { toMinorUnits as losslessToMinorUnits } from "../protocol/legacy-shopping-negotiation/money.js";
 import { columnName, singleSheetXlsx, xmlEscape } from "../fs/office-xml.js";
+import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import {
   MarketplaceProductLinkError,
@@ -78,6 +79,7 @@ export class TabularImportError extends Error {
 export type TabularField =
   | "sku"
   | "title"
+  | "category"
   | "currency"
   | "unit"
   | "price"
@@ -117,6 +119,7 @@ export const TABULAR_FIELDS: readonly TabularFieldSpec[] = [
       "productname",
       "producttitle",
       "商品名称",
+      "商品名",
       "产品名称",
       "品名",
       "名称",
@@ -162,6 +165,12 @@ export const TABULAR_FIELDS: readonly TabularFieldSpec[] = [
       "公开价",
       "报价",
     ],
+  },
+  {
+    field: "category",
+    zh: "类目",
+    required: false,
+    aliases: ["分类", "商品分类", "商品类目", "品类", "category", "分类/category"],
   },
   {
     field: "moq",
@@ -856,6 +865,7 @@ export const TABULAR_TEMPLATE_HEADER: readonly string[] = [
   "交易平台/trade_platform",
   "平台商品ID/platform_product_id",
   "商品链接/platform_product_url",
+  "类目/category",
 ];
 
 export function templateExampleRows(
@@ -888,6 +898,7 @@ export function templateExampleRows(
       first,
       firstId,
       "",
+      "日用百货",
     ],
     [
       "DEMO-002",
@@ -904,6 +915,7 @@ export function templateExampleRows(
       secondPlatform,
       "",
       secondUrl,
+      "包装材料",
     ],
   ];
 }
@@ -1014,6 +1026,8 @@ export interface TabularImportOptions {
   platformRules?: readonly TradePlatformRule[];
   /** 当前商家已保存的名称，用于逐字保留同 SKU 的存量数据。 */
   existingTitle?: (sku: string) => string | undefined;
+  /** Opt in only for the guided preview. Never infer fields for existing SKUs. */
+  assisted?: { existing: readonly CloudProductRecord[] };
   now?: () => Date;
 }
 
@@ -1129,7 +1143,14 @@ export function convertTabularImport(
 
   // 必需列检查（缺价格单独点名，其余列出一并报）。
   const present = new Set(columnField.filter((field): field is TabularField => field !== undefined));
+  const assisted = options.assisted;
+  const suggested = new Set<TabularField>();
   for (const spec of TABULAR_FIELDS) {
+    if (assisted && !present.has(spec.field) && spec.required && !["title", "price"].includes(spec.field)) {
+      suggested.add(spec.field);
+      report.defaulted_fields.push(spec.field);
+      continue;
+    }
     if (spec.required && !present.has(spec.field)) {
       const label = spec.field === "price" ? "单价/价格" : `${spec.zh}（${spec.field}）`;
       errors.push({
@@ -1156,6 +1177,9 @@ export function convertTabularImport(
 
   const products: CloudProductRecord[] = [];
   const skuRows = new Map<string, number>();
+  const bySku = new Map(assisted?.existing.map(p => [p.sku, p]));
+  const byTitle = new Set(assisted?.existing.map(p => p.title.trim().normalize("NFKC")));
+  const suggestedExpiry = new Date(now().getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
   for (let index = 1; index < grid.length; index += 1) {
     const row = grid[index] ?? [];
     const rowNumber = index + 1; // 表头是第 1 行，与 Excel 行号一致。
@@ -1184,7 +1208,17 @@ export function convertTabularImport(
       }
     }
 
-    const sku = cellOf(row, "sku");
+    const name = cellOf(row, "title").normalize("NFKC");
+    const sku = suggested.has("sku")
+      ? "KW-" + createHash("sha256").update(name).digest("hex").slice(0, 16).toUpperCase()
+      : cellOf(row, "sku");
+    if (suggested.has("sku") && (byTitle.has(name) || bySku.has(sku))) {
+      errors.push({ row: rowNumber, field: "sku", code: "SKU_REQUIRED_FOR_UPDATE",
+        message: "第 " + rowNumber + " 行与店内商品重复。请核对商品编号后用完整模板更新，以免重复建品。" });
+    } else if (suggested.size > 0 && bySku.has(sku)) {
+      errors.push({ row: rowNumber, field: "sku", code: "UPDATE_REQUIRES_FULL_ROW",
+        message: "第 " + rowNumber + " 行是已有商品。请用完整模板提供币种、单位和报价有效期，或在工作台直接修改。" });
+    }
     if (sku === "") {
       errors.push({
         row: rowNumber,
@@ -1206,7 +1240,7 @@ export function convertTabularImport(
         message: `第 ${rowNumber} 行名称（title）为空`,
       });
     }
-    const unit = cellOf(row, "unit");
+    const unit = suggested.has("unit") ? "件" : cellOf(row, "unit");
     if (unit === "") {
       errors.push({
         row: rowNumber,
@@ -1234,7 +1268,7 @@ export function convertTabularImport(
       });
     }
 
-    const currencyRaw = cellOf(row, "currency");
+    const currencyRaw = suggested.has("currency") && !/[$€]/.test(priceRaw) ? "CNY" : cellOf(row, "currency");
     const currency = parseCellCurrency(currencyRaw);
     if (currencyRaw === "") {
       errors.push({
@@ -1252,7 +1286,7 @@ export function convertTabularImport(
       });
     }
 
-    const validRaw = cellOf(row, "valid_until");
+    const validRaw = suggested.has("valid_until") ? suggestedExpiry : cellOf(row, "valid_until");
     const validUntil = parseCellDate(validRaw, { endOfDay: true });
     if (validRaw === "") {
       errors.push({
@@ -1283,7 +1317,7 @@ export function convertTabularImport(
     }
 
     const statusRaw = cellOf(row, "status");
-    const status = statusRaw === "" ? "active" : parseCellStatus(statusRaw);
+    const status = statusRaw === "" ? (bySku.get(sku)?.status ?? "active") : parseCellStatus(statusRaw);
     if (statusRaw !== "" && status === "") {
       errors.push({
         row: rowNumber,
@@ -1394,6 +1428,8 @@ export function convertTabularImport(
     products.push({
       sku,
       title,
+      ...(cellOf(row, "category") ? { category: cellOf(row, "category") } : {}),
+      ...(/^DEMO-00[12]$/.test(sku) && title.includes("请替换为实际商品") ? { test: true } : {}),
       currency: currency === "" ? currencyRaw : currency,
       unit,
       price: Number.isNaN(price) ? 0 : price,

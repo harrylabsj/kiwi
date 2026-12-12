@@ -17,7 +17,9 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as dns from "node:dns/promises";
+vi.mock("node:dns/promises", { spy: true });
 import { loadOrCreateA2aSigningIdentity } from "../src/a2a/signing-key.js";
 import { buildBindingClaims } from "../src/trust/binding/claims.js";
 import { generateKeyPairSync } from "node:crypto";
@@ -241,6 +243,7 @@ function createFixture(options: { ownerId?: string; enrollmentStatus?: string } 
       expect(headers.get("x-kiwi-binding-jws")).not.toBeNull();
       return Response.json({
         ok: true,
+        slots: { used: 2, total: 5, enabled: true },
         results: [
           { listing_type: "product", source_product_ref: "SKU-A", publication_state: "ACTIVE", listing_id: "lst_a", category: "tools", title: "Widget Alpha", source_revision: "file:2026-09-01T00:00:00.000Z", owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT },
           { listing_type: "product", source_product_ref: "SKU-B", publication_state: "PAUSED", listing_id: "lst_b", owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT },
@@ -310,6 +313,67 @@ function newService(
 const SEL = (sku: string, category = "widgets") => ({ sku, category });
 
 describe("file listing publication core", () => {
+  it("单件与批量均拦截测试品、暂停、过期及已撤回的首次上架", async () => {
+    const fixture = createFixture();
+    const table = productTable(OWNER);
+    table.products.push({...table.products[0]!,sku:"SAMPLE"});
+    Object.assign(table.products.at(-1)!,{test:true,category:"office"});
+    writeFileSync(fixture.productsFile,JSON.stringify(table));
+    const service = newService(fixture, {discoveryOnly:true});
+    const batch = await service.previewChanges([]);
+    expect(batch.skipped_unready?.map(p=>p.sku)).toEqual(["SKU-PAUSED","SKU-EXPIRED","SAMPLE"]);
+    for (const sku of ["SKU-PAUSED","SKU-EXPIRED","SAMPLE","SKU-B","SKU-C"]) {
+      await expect(service.preview([SEL(sku)])).rejects.toThrow();
+    }
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+
+  it("买家验证须命中同一商品、发布回执和店铺，点击后才发送一次测试询价", async () => {
+    const fixture = createFixture();
+    let same = false, sends = 0;
+    let observed: Parameters<typeof fetch>[1];
+    const service = newService(fixture, {discoveryOnly:true, fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/listings/search") {
+        const when = new Date().toISOString();
+        return Response.json({results:[{
+          listing:{...fixture.stub.publishCalls[0]!.body,listing_id:same?"lst_flp_1":"lst_other",listing_digest:"hash",
+            publication_state:"ACTIVE",listing_freshness_state:"FRESH",published_at:when,updated_at:when,fresh_until:"2030-01-01"},
+          merchant:{merchant_id:MERCHANT,display_name:"Fixture"},
+          agent:{catalog_agent_id:CATALOG_AGENT,verification_level:"commerce_verified",freshness_state:"fresh",administrative_state:"active"},
+          authority:"discovery_projection",requires_direct_confirmation:true,listing_freshness_state:"FRESH",
+        }]});
+      }
+      if (url.pathname.endsWith("/public-inquiry")) {
+        if(init?.method !== "POST") return Response.json({available:true,catalog_agent_id:CATALOG_AGENT});
+        sends++;
+        observed = init;
+        const rpc = JSON.parse(String(init.body));
+        return Response.json({jsonrpc:"2.0",id:rpc.id,result:{task:{id:"test-task",status:{state:"completed"}}}});
+      }
+      return fixture.fetchImpl(input,init);
+    }});
+    const draft = await service.preview([SEL("SKU-A")]);
+    const check = (send:boolean) => service.checkBuyer!(draft.draft_id,"SKU-A",send);
+    await expect(check(true)).rejects.toThrow();
+    await service.commit(draft.draft_id,draft.digest);
+    expect(await check(true)).toMatchObject({search:"not_found",inquiry:"not_sent"});
+    same=true;
+    expect(await check(false)).toMatchObject({search:"found",inquiry:"not_sent"});
+    expect(sends).toBe(0);
+    const lookup = vi.spyOn(dns,"lookup").mockResolvedValue([{address:"1.1.1.1",family:4}] as never);
+    try {
+      const result = await check(true);
+      expect(result).toMatchObject({search:"found",inquiry:"received",receipt:"test-task"});
+      expect(await check(true)).toMatchObject({inquiry:"received",receipt:"test-task"});
+      expect(sends).toBe(1);
+      expect(String(observed?.body)).toContain("店主上线测试");
+      expect(String(observed?.body)).not.toContain(NOTE_MARKER);
+      expect(new Headers(observed?.headers).has("authorization")).toBe(false);
+      expect(new Headers(observed?.headers).has("signature")).toBe(true);
+    } finally { lookup.mockRestore(); }
+  });
+
   it("工作台仅发送五项发现字段；库存、价格、介绍、规格、交易链接保留本机", async () => {
     const fixture = createFixture();
     const table = productTable(OWNER);
@@ -448,6 +512,7 @@ describe("file listing publication core", () => {
     const fixture = createFixture();
     const service = newService(fixture);
     const result = await service.listPublished();
+    expect(result.slots).toEqual({ used: 2, total: 5, enabled: true });
     expect(result.results).toEqual([
       { sku: "SKU-A", listing_id: "lst_a", publication_state: "ACTIVE", category: "tools" },
       { sku: "SKU-B", listing_id: "lst_b", publication_state: "PAUSED" },
@@ -613,6 +678,7 @@ describe("file listing publication core", () => {
     expect(replay.status).toBe("succeeded");
     expect(fixture.stub.publishCalls).toHaveLength(2);
 
+    expect((await newService(fixture).listPublished()).recent_draft_id).toBe(preview.draft_id);
     const view = await service.getDraft(preview.draft_id);
     expect(view.found).toBe(true);
     expect(view.draft?.draft_id).toBe(preview.draft_id);

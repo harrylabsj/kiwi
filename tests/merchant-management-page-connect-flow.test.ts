@@ -118,6 +118,7 @@ async function loadConnectPage(options: {
       if (route === "/merchant/api/v1/catalog/public-inquiry/consent") {
         return Response.json({ consent: { granted: false, policyActive: false, localEnabled: false } });
       }
+      if (route === "/merchant/api/v1/catalog/connect/owner-proof") return Response.json({ proof: "a".repeat(64) });
       if (route === "/merchant/api/v1/catalog/connect/begin") {
         const next = options.beginResponses?.shift();
         return next ? next() : Response.json({ status: "succeeded" });
@@ -236,7 +237,7 @@ describe("merchant workbench one-click connect flow (stageAccessAndBegin)", () =
     expect(typeof (page.posts[1]!.body as { idempotency_key: string }).idempotency_key).toBe("string");
     await page.eventually(() => (page.elements["bar"]?.textContent ?? "").includes("连接申请已准备"));
     // 本人确认仍保留：成功文案指向配对信息与目录确认，而不是宣布已连接。
-    expect(page.elements["bar"]?.textContent).toContain("请核对配对码和公开资料");
+    expect(page.elements["bar"]?.textContent).toContain("请在确认页核对店铺和公开资料");
     expect(page.storageKey()).toBeUndefined();
     expect(page.elements["access-link"]?.value).toBe("");
     expect(page.elements["access-consent"]?.checked).toBe(false);
@@ -342,13 +343,54 @@ describe("merchant workbench one-click connect flow (stageAccessAndBegin)", () =
     expect(html.match(/onclick="connectCatalog\(\)"/g)).toHaveLength(1);
     expect(html.match(/id="access-link"/g)).toHaveLength(1);
     expect(html).not.toContain('id="access-submit"');
-    expect(html).toContain("<h2>Kiwi网关</h2>");
+    expect(html).toContain("<h2>店铺与名片</h2>");
     expect(html).toContain(">发布名片</button>");
     expect(html).toContain("填写后，点击下方「发布名片」。");
     expect(html).toContain("首次发布后将尝试开启开放询价");
     expect(html).toContain("商品发布后，请在买家端实测");
     await page.run("connectCatalog()");
     expect(page.posts.map((post) => post.path)).toEqual(["/merchant/api/v1/catalog/connect/begin"]);
+  });
+
+  it("回到工作台只读接续已完成的请求，不会二次提交授权",async()=>{
+    const state:Record<string,unknown>={status:"awaiting_confirmation",published:false,bindingId:null};
+    const page=await loadConnectPage({connect:state,access:{status:"none"}});
+    page.set('if(cancelWatch)cancelWatch(); window.addEventListener=function(k,f){window[k]=f}; watchStore(viewSequence,catalogConnectionState);');
+    Object.assign(state,{status:"published",published:true,bindingId:"b1"});
+    page.set("window.focus()");
+    await page.eventually(()=>page.elements["view"]!.innerHTML.includes(">名片已发布</p>"));
+    expect(page.posts.filter(p=>p.path.includes("/connect/begin"))).toHaveLength(0);
+    expect(await page.run("cancelWatch")).toBeNull();
+  });
+  it("快速核对只响应店主刚打开的同一确认页，确认后只读续办并定位到原商品", async () => {
+    const state = { status: "awaiting_confirmation", bindingId: null, published: false };
+    const page = await loadConnectPage({ connect: state, access: { status: "none" } });
+    const setup = [
+      'var portal = "https://catalog.kiwi.harrylabsj.com", enrollment = "enr_abcdefgh123456";',
+      'var sent = [], popup = { postMessage: function(data,origin) { sent.push({data,origin}); } };',
+      'var link = { addEventListener: function(_,cb) { this.click = cb; } };',
+      'window.open = function() { return popup; };',
+      'window.addEventListener = function(k,cb) { window[k] = cb; };',
+      'window.removeEventListener = function() {};',
+      'attachHandoff(link, new URL(portal + "/portal/connect/" + enrollment), viewSequence);',
+      'link.click({preventDefault:function(){}});',
+      'var challenge = { type:"kiwi-owner-challenge", enrollment_id:enrollment, challenge:"one" };',
+    ];
+    page.set(setup.join("\n"));
+    await page.run('window.message({data:challenge, source:{}, origin:portal})');
+    await page.run('window.message({data:challenge, source:popup, origin:"https://other.example"})');
+    expect(page.posts).toHaveLength(0);
+    await page.run("window.message({data:challenge, source:popup, origin:portal})");
+    expect(page.posts.map(p => p.path)).toEqual(["/merchant/api/v1/catalog/connect/owner-proof"]);
+    expect(await page.run("sent[0].origin")).toBe("https://catalog.kiwi.harrylabsj.com");
+    expect(await page.run("sent[0].data.proof")).toBe("a".repeat(64));
+    expect(await page.run("JSON.stringify(sent)")).not.toContain("PAIR-123");
+    state.published = true;
+    page.set('nextProduct = "P01";');
+    await page.run('window.message({data:{type:"kiwi-store-confirmed",enrollment_id:enrollment}, source:popup, origin:portal})');
+    await page.eventually(() => page.elements["view"]!.innerHTML.includes("商品列表"));
+    expect(await page.run("nextProduct")).toBe("P01");
+    expect(page.posts).toHaveLength(1);
   });
 
   it("等待确认时直接展示配对码和目录发布入口", async () => {
