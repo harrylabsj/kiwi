@@ -35,7 +35,9 @@ function openLauncher(html) {
   const sent = [];
   const child = { postMessage: (packet, target) => sent.push({ packet, target }) };
   let link, receive, now = Date.now();
-  runInNewContext(html.match(/<script>(.*?)<\/script>/s)[1], {
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)];
+  assert.equal(scripts.length, 1, "交接页应只包含一个内联脚本");
+  runInNewContext(scripts[0][1], {
     document: { getElementById: (key) => elements[key] },
     window: { open: (url) => { link = new URL(url); return child; } },
     addEventListener: (_, handler) => { receive = handler; },
@@ -82,6 +84,14 @@ test("私有草稿恢复和交接保留试算数量，不改变手动粘贴的�
     receive(ready);
     assert.equal(sent.length, 1);
   }
+});
+
+test("交接页测试识别大小写混合的脚本标签，拒绝多个脚本", () => {
+  const html = makeLauncher(origin, { paste }).replace("<script>", "<SCRIPT>").replace("</script>", "</Script>");
+  const launcher = openLauncher(html);
+  launcher.receive(launcher.ready);
+  assert.equal(launcher.sent[0].packet.paste, paste);
+  assert.throws(() => openLauncher(html + "<script></script>"), /只包含一个内联脚本/);
 });
 
 test("旧预览不冒填数量；入口到期后不交接", () => {
