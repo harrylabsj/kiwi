@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { check } from '../kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.8/skills/kiwi-quote-check/scripts/check.mjs';
+import { check } from '../kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.9/skills/kiwi-quote-check/scripts/check.mjs';
 
 const offer = {
   qty: 60, price: '29', ship: '20', moq: 10, stock: 60,

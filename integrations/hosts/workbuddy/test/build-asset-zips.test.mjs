@@ -95,6 +95,22 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
     assert.deepEqual(JSON.parse(quote.stdout),{
       draft:true,matched:10,unitPrice:'19.99',goods:'199.90',total:'204.90',checks:['库存待核实','有效期待核实']
     });
+    // An installed skill may be reached via a symlink even when the host passes an absolute path.
+    const candidate=join(temp,'quote-019');
+    const unpack=spawnSync('unzip',['-q',join(out,'oe_a2d0c6cc725719bd-v0.1.9.zip'),'-d',candidate],{encoding:'utf8'});
+    assert.equal(unpack.status,0,unpack.stderr);
+    const linked=join(temp,'installed quote');
+    symlinkSync(join(candidate,'kiwi-catalog-assistant','skills','kiwi-quote-check'),linked,'junction');
+    const runQuote=input=>spawnSync(process.execPath,[join(linked,'scripts','check.mjs')],{
+      cwd:temp,encoding:'utf8',input,timeout:5000
+    });
+    const valid=runQuote(JSON.stringify({qty:10,price:'23.00',tiers:[{min:10,price:'19.99'}],ship:'5'}));
+    assert.equal(valid.status,0,valid.stderr);
+    assert.deepEqual(JSON.parse(valid.stdout),JSON.parse(quote.stdout));
+    const invalid=runQuote('{');
+    assert.equal(invalid.status,1);
+    assert.equal(invalid.stdout,'');
+    assert.match(invalid.stderr,/输入不是有效 JSON/);
     assert.ok(names.includes('BUILD-REPORT.json'));
     assert.ok(!names.some(name=>name==='all-assets.zip'));
   }finally{rmSync(temp,{recursive:true,force:true});}
