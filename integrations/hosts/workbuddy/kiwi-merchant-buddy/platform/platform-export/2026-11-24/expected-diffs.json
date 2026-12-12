@@ -1,7 +1,7 @@
 {
   "schema": "kiwi.workbuddy.platform-export-expected-diffs.v1",
   "export_date": "2026-11-24",
-  "diff_count": 7,
+  "diff_count": 22,
   "diffs": [
     {
       "path": "chat.placeholderEn",
@@ -48,6 +48,104 @@
       }
     },
     {
+      "path": "modes.catalog.systemPrompt",
+      "live_sha256": "sha256:639d4a1890662e57c92dfccbb67a71d38250f1ae4307b6888a8a246bc619b32d",
+      "local_sha256": "sha256:c0b593037aa3e0dcf81a881494cb0507e6877ed04fcbc0a2ac6c5ead5248f5e6",
+      "live_length": 1130,
+      "local_length": 1166
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.systemPrompt",
+      "live_sha256": "sha256:a2445e838b93827de7a71599d0a6fa2f21b6ae59ac0081067585135470b83bc9",
+      "local_sha256": "sha256:4f504284a919643cc7f1d488d0d63813f8215a88e763ca2a7da6ae8b3b22af4f",
+      "live_length": 245,
+      "local_length": 278
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.templates.t13.prompt",
+      "live_sha256": "sha256:edd7cae30723086840ba23f46828cec2ba57521f173aef4f610c479f33aaa269",
+      "local_sha256": "sha256:020cb649b6ea431a7412f5b0c3ca9dde8c5cfb34d67daf77dceb5006340e91f8",
+      "live_length": 23,
+      "local_length": 46
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.templates.t13.promptEn",
+      "live_sha256": "sha256:7ad27f99e8011bc91cda17b95561919ee110a1832ab46f8ea8bcb7f606f72edb",
+      "local_sha256": "sha256:5ad8e968fa6ebf9105b19a88127d8e548c54204d011dc1e46e99dd582883d0bc",
+      "live_length": 72,
+      "local_length": 104
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.templates.t13.title",
+      "live_sha256": "sha256:4c7010eca93064a9aeab874aa7724735b4f6c78921bd555bc5756892a0e84757",
+      "local_sha256": "sha256:4358c7b064b5d74d9e19e0ccfa18be3cd4305516ac2a4a8211fda43f3d7735e9",
+      "live_length": 6,
+      "local_length": 6
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.title",
+      "live_sha256": "sha256:2f329c2c7ac2f8965129623ef236121fa7054282758f41380f97b236dc35dd53",
+      "local_sha256": "sha256:78374f8f18fa0770ab012df4d86ea0832dfa234d51fdd1b1b8b00c65d5f30a31",
+      "live_length": 4,
+      "local_length": 4
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-cloud.titleEn",
+      "live_sha256": "sha256:b728fb8ccdf232aa04816e2ff2f7c658374f5bff2f9aa3017309d0a9ef78ee18",
+      "local_sha256": "sha256:72ef9c57942f1767c1af36bb5a494dc3f32c0aa8c73dae58e3119f3757a44f8e",
+      "live_length": 15,
+      "local_length": 22
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.systemPrompt",
+      "live_sha256": "sha256:28a74446afdd18a58e7d86e088307c03d348ebd8b81d4fcebc65060e907e91a9",
+      "local_sha256": "sha256:658dee986edbdce469772983cf984c348edced66cc5de8dce6bd402b8abe373a",
+      "live_length": 229,
+      "local_length": 274
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.templates.t1.prompt",
+      "live_sha256": "sha256:1ca74e06b14336906df5c3ef90a7d45f4d3a217e7c90ccf29148a6f1ee28079f",
+      "local_sha256": "sha256:e47cc80d35d78f543dda73b4f75e8d37f5580ff3c3cf5d6c15c223fed2bd99e4",
+      "live_length": 21,
+      "local_length": 25
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.templates.t1.promptEn",
+      "live_sha256": "sha256:cc4142ff46bf7fb19af997341e9f679d34c0b6b4b89f501adedebf21a608d557",
+      "local_sha256": "sha256:f97fb60f3909a7670a040138876d3d38fb55084a1565bd5ed2016ba3eaba3b1d",
+      "live_length": 58,
+      "local_length": 89
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.templates.t1.title",
+      "live_sha256": "sha256:a3801ba6ae08f94c59f2fbcaf720fa5ca60aaae99f84b77b0cc16b6101baa55f",
+      "local_sha256": "sha256:78079224a52c153e297344a7bb8c9ad0ff7b520a6a07586c31f877c607e764de",
+      "live_length": 5,
+      "local_length": 5
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.templates.t1.titleEn",
+      "live_sha256": "sha256:8e9519186fede2f72d18c4b299c98d9097271860e474920ae2f615293c0824e5",
+      "local_sha256": "sha256:3abeba08a12ad423c0b2a90d3e4b7ff5e6fd3b12dd12d6dcaa860e6eb9372bef",
+      "live_length": 20,
+      "local_length": 15
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.title",
+      "live_sha256": "sha256:679e917b16ef72d914c65b4fadc0d4af1eeda97167b9cdaf48cec5184100324f",
+      "local_sha256": "sha256:78079224a52c153e297344a7bb8c9ad0ff7b520a6a07586c31f877c607e764de",
+      "live_length": 4,
+      "local_length": 5
+    },
+    {
+      "path": "modes.onboarding.scenes.cap-register.titleEn",
+      "live_sha256": "sha256:5e2b8e96503d722e7ebf61b9bc3e9988e1ec7fd4eabcf25a52577f845125b31e",
+      "local_sha256": "sha256:3abeba08a12ad423c0b2a90d3e4b7ff5e6fd3b12dd12d6dcaa860e6eb9372bef",
+      "live_length": 7,
+      "local_length": 15
+    },
+    {
       "path": "modes.onboarding.scenes.cap-upgrade.systemPrompt",
       "live_sha256": "sha256:5de111ee6d0fd306ccc6fc92452bd17c7f4c173f1901258269eba31b897317b9",
       "local_sha256": "sha256:52dae5568320c99d2175e79dfd33b1e67356cea858d6b668f308cf86bdf0a1ce",
@@ -55,11 +153,21 @@
       "local_length": 232
     },
     {
+      "path": "modes.onboarding.skills",
+      "live": [
+        "os_1ea25f81ce98fea3"
+      ],
+      "local": [
+        "os_1ea25f81ce98fea3",
+        "os_32c612d72d2c3bcd"
+      ]
+    },
+    {
       "path": "modes.onboarding.systemPrompt",
       "live_sha256": "sha256:2d3886777b967739e57d50f7874f45039d8db378bc2d973af1cf68c084c3acac",
-      "local_sha256": "sha256:8325017c4cdcfbb80a9754edec1cc132dedbd9fe67986e93c34be5190754e745",
+      "local_sha256": "sha256:c52e2ff5b28e322808384d514eaf753c51e301c87157393653baaac4030365d0",
       "live_length": 1355,
-      "local_length": 1510
+      "local_length": 1923
     }
   ],
   "live_market": {

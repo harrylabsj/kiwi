@@ -344,6 +344,7 @@ export interface MerchantManagementApiOptions {
       bindingExpiresAt?: string;
       errorCode?: string;
     }>;
+    ownerProof?: (enrollmentId: string, challenge: string) => string | null;
     getPairing: () => Promise<{
       user_code: string;
       verification_uri: string;
@@ -2374,6 +2375,28 @@ export function createMerchantManagementApiHandler(
         return;
       }
     }
+    const buyerCheck = /^\/products\/publication-drafts\/(flp_[a-z0-9]+_[0-9a-f]{12})\/buyer-check$/.exec(rest);
+    if (buyerCheck) {
+      const auth = requireActor(req);
+      assertWriteGuards(req, auth.sessionId);
+      authorizeOrThrow(auth.ctx, "products:import");
+      if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can check this listing");
+      const check = options.fileListingPublication?.checkBuyer;
+      if (!check) throw new ManagementError("unavailable", "买家端验证暂不可用");
+      const fields = objectFields(await readJsonBody(req), ["sku", "confirm_test_inquiry"]);
+      const sku = requireString(fields["sku"], "sku");
+      const send = fields["confirm_test_inquiry"] === true;
+      if (send && options.serviceState.state !== "OPERATING") {
+        throw new ManagementError("precondition_changed", "店铺已暂停，未发送测试询价");
+      }
+      try {
+        const result = await check(buyerCheck[1]!, sku, send);
+        writeJson(res, 200, result, { "x-request-id":requestId });
+      } catch {
+        throw new ManagementError("precondition_changed", "无法核实买家端结果，请先查看本店发布回执");
+      }
+      return;
+    }
     const publicationCommitMatch = /^\/products\/publication-drafts\/(flp_[a-z0-9]+_[0-9a-f]{12})\/commit$/.exec(rest);
     if (rest === "/products/publication-drafts" || publicationCommitMatch !== null) {
       const auth = requireActor(req);
@@ -2405,6 +2428,16 @@ export function createMerchantManagementApiHandler(
         }
       } catch (err) {
         if (err instanceof FileListingPublicationError) {
+          const reasons: Record<string, string> = {
+            PRODUCT_TEST_ONLY: "测试品不能公开。请添加真实商品。",
+            PRODUCT_EXPIRED: "报价已过期，请先更新有效期。",
+            PRODUCT_PAUSED: "该商品已暂停，请先恢复在售。",
+            LISTING_INACTIVE: "商品已撤回或被平台暂停，请先在网关核对。",
+            LISTING_PUBLISH_NOT_CONNECTED: "商品已保存在本店，请先确认店铺并发布名片。",
+            PREVIEW_EXPIRED: "发布预览已过期，请重新预览。",
+            PRODUCTS_CHANGED: "商品已变更，请重新核对本次公开内容。",
+          };
+          if (Object.hasOwn(reasons, err.code)) throw new ManagementError("precondition_changed", reasons[err.code]!);
           if (err.code === "CATALOG_LISTINGS_INCOMPLETE") {
             throw new ManagementError("precondition_changed", "未能完整核对 Kiwi 网关商品清单，未尝试发布。请联系管理员检查目录分页后重试。");
           }
@@ -2513,6 +2546,20 @@ export function createMerchantManagementApiHandler(
       await runAccessRoute(res, requestId, () =>
         channel.submitAccessShareLink!(link, consentTermsVersion),
       );
+      return;
+    }
+    if (rest === "/catalog/connect/owner-proof") {
+      const auth = requireActor(req);
+      assertWriteGuards(req, auth.sessionId);
+      authorizeOrThrow(auth.ctx, "onboarding:manage");
+      if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can verify this store");
+      const fields = objectFields(await readJsonBody(req), ["enrollment_id", "challenge"]);
+      const proof = options.catalogConnection?.ownerProof?.(
+        requireString(fields["enrollment_id"], "enrollment_id"),
+        requireString(fields["challenge"], "challenge"),
+      );
+      if (!proof) throw new ManagementError("precondition_changed", "请在确认页手动核对配对码");
+      writeJson(res, 200, { proof }, { "x-request-id": requestId });
       return;
     }
     if (rest === "/catalog/connect/begin") {
@@ -4763,7 +4810,7 @@ export function createMerchantManagementApiHandler(
     const auth = requireActor(req);
     assertWriteGuards(req, auth.sessionId);
     const body = await readJsonBody(req);
-    const fields = objectFields(body, ["table", "base_digest", "idempotency_key"]);
+    const fields = objectFields(body, ["table", "base_digest", "source_digest", "idempotency_key"]);
     authorizeOrThrow(auth.ctx, "products:import");
     const importChannel = options.productsImport;
     if (importChannel === undefined) {
@@ -4820,6 +4867,9 @@ export function createMerchantManagementApiHandler(
       );
     }
     const base = current();
+    if (fields["source_digest"] !== undefined && fields["source_digest"] !== base.digest) {
+      throw new ManagementError("precondition_changed", "商品表已改变，请重新检查后再导入");
+    }
     const baseDigest = optionalString(fields["base_digest"], "base_digest");
     if (baseDigest !== undefined && baseDigest !== base.digest) {
       throw new ManagementError("precondition_changed", "product table changed since preview");
@@ -4857,6 +4907,8 @@ export function createMerchantManagementApiHandler(
     let added = 0;
     let updated = 0;
     let unchanged = 0;
+    const stockCleared = [...incomingBySku.values()].filter(row =>
+      currentBySku.get(row.sku)?.stock !== undefined && row.stock === undefined).map(row => row.sku);
     for (const record of incomingBySku.values()) {
       const previous = currentBySku.get(record.sku);
       if (previous === undefined) added += 1;
@@ -4893,6 +4945,7 @@ export function createMerchantManagementApiHandler(
         unchanged,
         kept,
         removed: 0,
+        ...(stockCleared.length ? { stock_cleared: stockCleared } : {}),
       },
     });
   }
@@ -4932,6 +4985,7 @@ export function createMerchantManagementApiHandler(
     }
     const buffer = Buffer.concat(chunks);
     const channel = options.productsImport;
+    const assisted = channel && req.headers["x-kiwi-import-mode"] === "guided" ? currentImportTable(channel) : undefined;
     const result = convertTabularImport(
       format === "csv"
         ? { kind: "csv", text: buffer.toString("utf8") }
@@ -4939,7 +4993,8 @@ export function createMerchantManagementApiHandler(
       {
         merchantId: options.merchantId,
         platformRules: await resolvePlatformRules(options),
-        ...(channel ? { existingTitle: existingProductTitles(() => currentImportTable(channel).records) } : {}),
+        ...(channel ? { existingTitle: existingProductTitles(() => (assisted ?? currentImportTable(channel)).records) } : {}),
+        ...(assisted ? { assisted: { existing: assisted.records } } : {}),
         now: () => now(),
       },
     );
@@ -4947,6 +5002,7 @@ export function createMerchantManagementApiHandler(
       ok: result.ok,
       ...(result.table !== undefined ? { table: result.table } : {}),
       report: result.report,
+      ...(assisted ? { source_digest: assisted.digest } : {}),
       errors: result.errors,
     });
   }

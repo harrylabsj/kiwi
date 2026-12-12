@@ -1,0 +1,72 @@
+{
+  "name": "kiwi-onboarding-advisor",
+  "version": "0.2.4",
+  "description": "Installs and upgrades the Kiwi merchant reception runtime in the merchant's WorkBuddy cloud app, with verified packages, identity-preserving in-place upgrades, and real publish receipts.",
+  "author": {
+    "name": "harrylabsj",
+    "email": "1711496337@qq.com"
+  },
+  "homepage": "https://github.com/harrylabsj/kiwi",
+  "license": "Apache-2.0",
+  "agents": [
+    "./agents/kiwi-onboarding-advisor.md"
+  ],
+  "expertType": "agent",
+  "agentName": "kiwi-onboarding-advisor",
+  "displayName": {
+    "zh": "Kiwi 开通顾问",
+    "en": "Kiwi Onboarding Advisor"
+  },
+  "profession": {
+    "zh": "开通顾问",
+    "en": "Onboarding Advisor"
+  },
+  "displayDescription": {
+    "zh": "先试算一件商品，再按需开通或继续原店接待，逐步核对名片、商品和买家询价。",
+    "en": "Walks you through sign-up, connection, cloud setup, in-place upgrade and go-live; verifies, backs up and republishes to the same app, one step at a time."
+  },
+  "avatar": "avatars/kiwi.png",
+  "categoryId": "07-SalesCommerce",
+  "defaultInitPrompt": {
+    "zh": "试一件商品",
+    "en": "Try one product"
+  },
+  "plugin": "kiwi-onboarding-advisor",
+  "dependencies": {
+    "connectors": [
+      "kiwi-merchant"
+    ]
+  },
+  "tags": [
+    {
+      "zh": "一键上云",
+      "en": "Cloud setup"
+    },
+    {
+      "zh": "连接发布",
+      "en": "Connect & publish"
+    },
+    {
+      "zh": "邮箱验证",
+      "en": "Email verification"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "试一件商品",
+      "en": "Try one product"
+    },
+    {
+      "zh": "帮我处理连接发布",
+      "en": "Help me with onboarding advisor"
+    },
+    {
+      "zh": "帮我处理邮箱验证",
+      "en": "Help me with onboarding advisor"
+    }
+  ],
+  "skills": [
+    "./skills/kiwi-cloud-deploy",
+    "./skills/kiwi-product-import"
+  ]
+}

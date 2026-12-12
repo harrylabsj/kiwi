@@ -35,6 +35,7 @@ let publicConsentCalls = 0;
 let summaryErrorCode: string | undefined;
   let summaryStage: string | undefined = "authorize";
 let publicationCalls = 0;
+let buyerMessages = 0;
 let publicationFail = false;
 const accessState = {
   configured: false,
@@ -84,6 +85,11 @@ beforeAll(async () => {
     serviceState: new MutableServiceState("OPERATING"),
     readiness: async () => ({ ready: false, checks: {} }),
     fileListingPublication: {
+      checkBuyer: async (_draftId, sku, send) => {
+        if (send) buyerMessages += 1;
+        return { sku, listing_id: "listing_test", checked_at: "2026-09-30T00:00:00Z",
+          search: "found", inquiry: send ? "received" : "not_sent" };
+      },
       preview: async () => publicationDraft,
       previewChanges: async () => ({ draft: publicationDraft, missing_categories: [], skipped_inactive: [] }),
       getDraft: async () => ({ found: true, draft: publicationDraft, receipts: [] }),
@@ -96,6 +102,7 @@ beforeAll(async () => {
       },
     },
     catalogConnection: {
+      ownerProof: (id, nonce) => id === "enr_test" && nonce === "challenge" ? "proof" : null,
       getSummary: async () => ({ status: "preparing", published: false, stage: summaryStage,
         device_code: "MUST_NOT_LEAK", user_code: "SAMPLE-CODE",
         ...(summaryErrorCode !== undefined ? { errorCode: summaryErrorCode } : {}),
@@ -167,6 +174,31 @@ function inlineScriptBodies(html: string): string[] {
 }
 
 describe("runtime Catalog connection API", () => {
+  it("店主快速确认与买家测试需要同源写权限，搜索不会触发询价", async () => {
+    const owner = await login();
+    const operator = await login("operator");
+    const proof = "/catalog/connect/owner-proof";
+    const check = "/products/publication-drafts/" + publicationDraft.draft_id + "/buyer-check";
+    const post = (auth: typeof owner, path: string, body: unknown, guards = true) =>
+      fetch(base + "/merchant/api/v1" + path, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { cookie: auth.cookie, "content-type": "application/json",
+          ...(guards ? { origin: ORIGIN, "x-csrf-token": auth.csrf } : {}) },
+      });
+    const challenge = { enrollment_id: "enr_test", challenge: "challenge" };
+    const test = { sku: "SKU1", confirm_test_inquiry: true };
+    for (const [path, body] of [[proof, challenge], [check, test]] as const) {
+      expect((await post(operator, path, body)).status).toBe(403);
+      expect((await post(owner, path, body, false)).status).toBe(403);
+    }
+    expect(await (await post(owner, proof, challenge)).json()).toEqual({ proof: "proof" });
+    expect((await post(owner, proof, { ...challenge, enrollment_id: "enr_wrong" })).status).toBe(409);
+    expect((await post(owner, check, { sku: "SKU1" })).status).toBe(200);
+    expect(buyerMessages).toBe(0);
+    expect((await post(owner, check, test)).status).toBe(200);
+    expect(buyerMessages).toBe(1);
+  });
+
   it("product publication requires owner, CSRF and explicit confirmation; reads and preview cannot publish", async () => {
     const owner = await login();
     const operator = await login("operator");
@@ -259,6 +291,7 @@ describe("runtime Catalog connection API", () => {
       fetch: async (path: string, init?: { body?: unknown }) => {
         if (path === "/merchant/api/session") return Response.json(null);
         requests.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (path.endsWith("/publication-status")) return Response.json({ results: [] });
         if (path.endsWith("/publication-drafts")) return Response.json({ draft, missing_categories: [] });
         if (path.endsWith("/commit")) return Response.json({ status: "succeeded", succeeded: 1, failed: 0, pending: 0, results: [] });
         return Response.json({ items: [{ sku: "SKU1", title: "商品", status: "active" }] });

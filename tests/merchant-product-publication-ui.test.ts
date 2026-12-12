@@ -9,7 +9,9 @@
  *  - 商品超过 100 件时跟随 next_cursor，全部可选且计数准确；
  *  - checkPublication 保留 pending 原草稿续办。
  */
+import { execFileSync } from "node:child_process";
 import { createContext, runInContext } from "node:vm";
+import { convertTabularImport } from "../src/cloud/product-import-tabular.js";
 import { describe, expect, it } from "vitest";
 
 import { MERCHANT_PRODUCT_HELP_HTML, renderMerchantManagementPage } from "../src/http/merchant-management/page.js";
@@ -157,6 +159,7 @@ async function mount(options: MountOptions = {}) {
     }
     if (path === "/merchant/api/v1/products/publication-drafts" && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      if (posts.at(-1)?.body["changes_only"] === false) return Response.json({...DRAFT,items:[DRAFT.items[0]]});
       return Response.json({ draft: DRAFT, missing_categories: options.missingCategories ?? [] });
     }
     if (path.endsWith("/commit") && init?.method === "POST") {
@@ -189,6 +192,61 @@ async function mount(options: MountOptions = {}) {
 }
 
 describe("商品发布体验（自动识别变更）", () => {
+  it("一句话试算、空店和状态未知时都不产生对外写入", async () => {
+    const m = await mount();
+    const csv = runInContext('trialCsv("我卖得力中性笔，每支 2.50 元")', m.context);
+    const quote = runInContext('trialQuote({title:"中性笔",price:2.5,unit:"支",currency:"CNY"})', m.context);
+    const unknown = runInContext('renderProducts([{sku:"P01",title:"中性笔"}],{canPublish:true,known:false,published:{}})',m.context);
+    const status = runInContext('storeGuide({service_state:"OPERATING",readiness:{ready:false,failed_checks:["products"],product_reason:"PRODUCTS_NOT_CONFIGURED"}})',m.context);
+    expect(csv).toContain('"得力中性笔","2.50","支","CNY"');
+    expect(quote).toContain("250.00元");
+    expect(() => runInContext('trialCsv("商品 成本 2.50 元")', m.context)).toThrow();
+    expect(runInContext("listingSlots({used:2,total:5,enabled:true})", m.context)).toContain("剩余 3 个");
+    expect(runInContext("listingSlots(null)", m.context)).toContain("待核验");
+    expect(quote).toContain("库存和交期待确认");
+    expect(status).toContain("请添加第一件商品");
+    expect(unknown).not.toContain("未发布 1 件");
+    expect(unknown).not.toContain("预览待发布商品");
+    expect(unknown).toContain("查看店铺与名片");
+    expect(unknown).toContain("待核验");
+    expect(m.posts).toHaveLength(0);
+  });
+  it("上云前生成的两行草稿能直接粘贴到原工作台并保留报价单位和类目", async () => {
+    const m = await mount();
+    const helper = "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/scripts/first-product.mjs";
+    const input = JSON.stringify({ title: "得力中性笔", price: "2.50", unit: "支", category: "文具" });
+    const trial = JSON.parse(execFileSync(process.execPath, [helper], { input, encoding: "utf8" })) as {
+      paste: string; reply: string;
+    };
+    m.context["trialPaste"] = trial.paste;
+    const text = runInContext("trialCsv(trialPaste)", m.context);
+    const parsed = convertTabularImport({ kind: "csv", text }, { merchantId: "merchant-001", assisted: { existing: [] } });
+    expect(parsed.ok).toBe(true);
+    const item = parsed.table!.products[0]!;
+    expect(item).toMatchObject({ title: "得力中性笔", unit: "支", price: 2.5, category: "文具", currency: "CNY" });
+    expect(item.stock).toBeUndefined();
+    m.context["trialItem"] = item;
+    expect(runInContext("trialQuote(trialItem)", m.context)).toContain("250.00元");
+    expect(trial.reply).toContain("250.00 元");
+    expect(m.posts).toHaveLength(0);
+  });
+
+  it("只预览当前商品，不提交其他待发布商品", async () => {
+    const m = await mount({ productPages:[{items:[
+      {sku:"SKU-1",title:"杯子",category:"陶瓷杯",status:"active"},
+      {sku:"SKU-2",title:"玻璃杯",category:"玻璃杯",status:"active"}]}]});
+    await runInContext("views.products()",m.context);
+    await runInContext("publishOne(0)",m.context);
+    expect(m.posts.map(p=>p.body)).toEqual([{changes_only:false,selections:[{sku:"SKU-1",category:"陶瓷杯"}]}]);
+    const preview=m.elements["publication-result"]!.innerHTML;
+    expect(preview).toContain("确认发布这 1 件");
+    expect(runInContext("resumeDraft", m.context)).toBe("flp_test_0123456789ab");
+    runInContext("resetPublication()", m.context);
+    expect(runInContext("resumeDraft", m.context)).toBe("");
+    expect(preview).not.toContain("SKU-2");
+    expect(preview).not.toContain("private-note");
+  });
+
   it("导入在表格上方，发布在下方，详细说明通过链接打开", async () => {
     const { context } = await mount();
     const html = (await runInContext("views.products()", context)) as string;

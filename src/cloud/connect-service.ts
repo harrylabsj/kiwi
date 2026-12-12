@@ -51,7 +51,7 @@
  */
 
 import { MERCHANT_DISPLAY_NAME_PLACEHOLDER } from "./merchant-display-name.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 
 import { loadOrCreateA2aSigningIdentity, toJwsSigningIdentity } from "../a2a/signing-key.js";
@@ -461,6 +461,7 @@ export interface MerchantConnectionService {
   getSummary(): Promise<ConnectionSummary>;
   /** 本人配对信息（preparing 阶段）；无会话或已过该阶段返回 null。 */
   getPairing(): ConnectionPairing | null;
+  ownerProof?(enrollmentId: string, challenge: string): string | null;
   /** 已验证绑定（bound/published 且未过期；published 另经 Catalog 复核）；无则 null。 */
   getVerifiedBinding(): Promise<VerifiedBinding | null>;
   /** Locally verified binding identity for the synchronous endpoint challenge. */
@@ -1365,6 +1366,23 @@ class ConnectionServiceImpl implements MerchantConnectionService {
       }
     }
     return "CONNECT_STEP_FAILED";
+  }
+
+  // Bind the portal's short-lived challenge to the exact frozen enrollment.
+  // The device secret and the manual code never cross this interface.
+  ownerProof(enrollmentId: string, challenge: string): string | null {
+    const match = /^v1\.(\d{10})\.[a-f0-9]{32}\.([a-f0-9]{64})\.[a-f0-9]{64}$/.exec(challenge);
+    const now = this.now().getTime();
+    if (!match || Number(match[1]) * 1000 <= now || Number(match[1]) * 1000 > now + 150000) return null;
+    const session = this.selectSession(readEnrollmentStore(this.dataDir));
+    if (!session || session.status !== "preparing" || !(Date.parse(session.expires_at) > now) ||
+        session.enrollment_id !== enrollmentId || session.catalog_origin !== this.client.catalogOrigin ||
+        session.runtime_origin !== this.origin || session.key_thumbprint !== this.keyThumbprint ||
+        !session.device_code || session.preview_digest !== "sha256:" + match[2] ||
+        cardDigest(session.frozen_card) !== session.preview_digest) return null;
+    const key = createHash("sha256").update(session.device_code).digest();
+    const payload = ["kiwi.owner-proof.v1", enrollmentId, this.origin, challenge].join("\n");
+    return createHmac("sha256", key).update(payload).digest("hex");
   }
 
   getPairing(): ConnectionPairing | null {
