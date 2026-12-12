@@ -267,7 +267,7 @@ function buildStatsFixture(dir: string): void {
         buyer_identity: buyer,
         negotiation_id: negotiation,
         exchange_id: "",
-        action: "inquiry",
+        action: messageId === "m3" ? "counter_offer" : messageId === "m2" ? "rfq" : "inquiry",
         skus: ["sku-a"],
         occurred_at: "2026-09-28T09:30:00.000Z",
       });
@@ -612,6 +612,8 @@ describe("WP11 运营报告 API", () => {
       until_exclusive: "2026-09-28",
     });
     expect(report.metrics.distinct_buyers).toMatchObject({ available: true, value: 2, previous: 1, delta: 1 });
+    expect(report.metrics.inquiry_events).toMatchObject({ available: true, value: 2, previous: 1 });
+    expect(report.metrics.inquiry_buyers).toMatchObject({ available: true, value: 2, previous: 1 });
     expect(report.metrics.contact_events).toMatchObject({ available: true, value: 3, previous: 1 });
     expect(report.metrics.negotiations).toMatchObject({ available: true, value: 2, previous: 1 });
     expect(report.metrics.agreements_reached).toMatchObject({ available: true, value: 1, previous: 0 });

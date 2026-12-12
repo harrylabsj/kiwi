@@ -1422,6 +1422,7 @@ export async function bootstrapCloudRuntime(
       // 与 MerchantProductSource 契约同单位，不经换算（金额单位红线）。
       ...(fileProductSource !== undefined && productsFilePath !== undefined
         ? {
+            fileStaffCheck: { list: fileProductSource.list, describeSku: fileProductSource.describeSku },
             products: async (query: PageQuery): Promise<MerchantProductPage> => {
               let records;
               try {

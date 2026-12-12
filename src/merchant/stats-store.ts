@@ -189,18 +189,22 @@ export class MerchantStatsStore {
    * 有界窗口总量（sinceDay 含、untilDayExclusive 不含；运营报告的周期与
    * 对比周期用）。跨日的 distinct 计数在 SQL 内一次完成，不做日桶累加。
    */
-  windowTotals(sinceDay: string, untilDayExclusive: string): ContactTotals {
+  windowTotals(sinceDay: string, untilDayExclusive: string): ContactTotals & { inquiry_events: number; inquiry_buyers: number } {
     const row = this.db
       .prepare(
         `SELECT COUNT(DISTINCT buyer_identity) AS distinct_buyers,
                 COUNT(*) AS contact_events,
+                COUNT(*) FILTER (WHERE action IN ('inquiry', 'rfq')) AS inquiry_events,
+                COUNT(DISTINCT buyer_identity) FILTER (WHERE action IN ('inquiry', 'rfq')) AS inquiry_buyers,
                 COUNT(DISTINCT negotiation_id) AS negotiations
          FROM buyer_contact_events
          WHERE _kiwi_stats_utc_day(occurred_at) >= ? AND _kiwi_stats_utc_day(occurred_at) < ?`,
       )
-      .get(sinceDay, untilDayExclusive) as unknown as TotalsRow;
+      .get(sinceDay, untilDayExclusive) as unknown as ReturnType<MerchantStatsStore["windowTotals"]>;
     return {
       distinct_buyers: row.distinct_buyers,
+      inquiry_events: row.inquiry_events,
+      inquiry_buyers: row.inquiry_buyers,
       contact_events: row.contact_events,
       negotiations: row.negotiations,
     };

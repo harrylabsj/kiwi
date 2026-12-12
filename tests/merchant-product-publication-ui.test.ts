@@ -231,6 +231,94 @@ async function mount(options: MountOptions = {}) {
   return { context, elements, posts, paths, rows, confirmations };
 }
 
+describe("经营首页和店员体检", () => {
+  it("从开店转为经营，按原草稿证据区分预览和未知结果", async () => {
+    const { context, posts } = await mount();
+    const run = (source: string) => runInContext(source, context);
+    run(`var shop = {service_state:'OPERATING',readiness:{ready:true}}, data = {items:[]};
+      var pub = {known:true,published:{},blocked:{}}, card = {published:true};
+      var home = () => storeGuide(shop,data,pub,card);`);
+    expect(run('home()')).toContain('三分钟开店');
+    expect(run(`data.items.push({sku:'A',test:true,status:'active',valid_until:'2099-01-01'});pub.published.A='ACTIVE';home()`)).toContain('测试品不能代替');
+    expect(run('home()')).not.toMatch(/staff-form|已有公开商品/);
+    expect(run(`delete pub.published.A;data.items[0].test=false;home()`)).toContain('尚未公开');
+    expect(run(`pub.known=false;home()`)).toContain('目录展示待核对');
+    expect(run(`pub.known=true;pub.published.A='ACTIVE';home()`)).toContain('目录展示 1 件');
+    expect(run(`shop.service_state='PAUSED';home()`)).toContain('已暂停');
+    expect(run(`resumeDraft='A';pub.pendingPreview='B';home()`)).toContain('核对上次发布');
+    expect(run(`pub.pendingPreview='A';home()`)).toContain('继续查看预览');
+    expect(run('home()')).not.toContain('>添加商品</button>');
+    expect(run(`resetPublication();home()`)).toContain('>添加商品</button>');
+    run(`resumeDraft='A'`);
+    expect(run(`awaitingPublicationRead=true;home()`)).toContain('核对上次发布');
+    for (const guard of ["ROLE='viewer'", "ROLE='owner';WEIXIN_ONLY=true", "WEIXIN_ONLY=false;FILE_PRODUCTS=false"]) {
+      expect(run(`${guard};home()+staffForm(data.items)`)).toBe('');
+    }
+    expect(posts).toEqual([]);
+  });
+
+  it("无法核实的统计不显示为零；筛选包含第七天边界，排除测试、暂停及未知库存", async () => {
+    const { context } = await mount();
+    const run = (source: string) => runInContext(source, context);
+    const figures = run(`managerFigures({window:{basis:'UTC',since:'2026-12-12'},metrics:{
+      inquiry_buyers:{available:false,value:0},inquiry_events:{available:true,value:0},contact_events:{available:true,value:93}
+    }},{approvals:{observable:false,pending:5}})`);
+    expect(figures).toContain('询价买家<strong>待核对');
+    expect(figures).toContain('询价次数<strong>0');
+    expect(figures).toContain('当前待审批<strong>待核对');
+    expect(run(`var p = {status:'active',valid_until:'2026-12-19T00:00:00Z'};
+      var matches = () => ['expiry','emptyStock'].map(key=>homeFilterMatches(p,key,Date.parse('2026-12-12')));matches()`)).toEqual([true,false]);
+    expect(run(`p.stock=0;p.valid_until='2026-12-19T00:00:00.001Z';matches()`)).toEqual([false,true]);
+    expect(run(`p.status='expired';matches()`)).toEqual([true,true]);
+    expect(run(`p.test=true;matches()`)).toEqual([false,false]);
+    expect(run(`p.test=false;p.status='paused';matches()`)).toEqual([false,false]);
+  });
+
+  it("商品读取异常不当空店，离开首页后不回填统计或商品", async () => {
+    const { context, elements } = await mount();
+    const run = (source: string) => runInContext(source, context);
+    run(`current='status';call=async()=>({});mountManager(viewSequence,{})`);
+    await new Promise(resolve => setTimeout(resolve,0));
+    expect(elements['manager-home']!.innerHTML).toContain('未按空店处理');
+    run(`$('manager-home').innerHTML=$('manager-figures').innerHTML='new';
+      call=async()=>({items:[]});mountManager(viewSequence,{});++viewSequence;`);
+    await new Promise(resolve => setTimeout(resolve,0));
+    for (const id of ['manager-home','manager-figures']) expect(elements[id]!.innerHTML).toBe('new');
+  });
+
+  it("体检只接受本次商品的八项完整结果，并转义标题和说明", async () => {
+    const { context } = await mount();
+    const run = (source: string) => runInContext(source, context);
+    const html = run(`var result = {sku:'A',title:'<img>',quantity:12,checked_at:'2026-12-12T00:00:00Z',
+      checks:staffScenarios.map(([id])=>({id,status:'unknown',detail:'<script>'}))};
+      var render = patch=>staffResults({...result,...patch},'A',12);render({})`);
+    expect(html).toContain('未验证 8 项');
+    expect(html).toContain('&lt;img&gt;');
+    expect(html).toContain('&lt;script&gt;');
+    for (const patch of ["sku:'B'",'quantity:1',"checked_at:'bad'",'checks:result.checks.slice(1)',
+      'checks:result.checks.slice().reverse()',"checks:result.checks.map(c=>({...c,status:'constructor'}))", "checks:result.checks.map(c=>({...c,detail:''}))"]) {
+      expect(() => run(`render({${patch}})`)).toThrow();
+    }
+  });
+
+  it("体检只发送一次本地请求，改变输入、店主、绑定或页面后丢弃迟到结果", async () => {
+    const { context } = await mount();
+    const run = (source: string) => runInContext(source, context);
+    run(`var form=$('staff-form'), button={}, calls=[], finish;
+      form.querySelector=()=>button;
+      call=(...args)=>{calls.push(args);return new Promise(resolve=>{finish=resolve})};`);
+    for (const change of ["form.elements.quantity.value='1';clearStaff(form)","form.elements.sku.value='B'", "guideOwner+='x'", "guideScope+='x'", '++viewSequence']) {
+      const pending = run(`calls.length=0;form.elements={sku:{value:'A'},quantity:{value:'12'}};checkStaff(form)`);
+      await run('checkStaff(form)');
+      expect(run('calls')).toEqual([['POST','/staff-check',{sku:'A',quantity:12}]]);
+      run(`${change};$('staff-result').textContent='new';finish(null)`);
+      await pending;
+      expect(run(`$('staff-result').textContent`)).toBe('new');
+      expect(run('button.disabled')).toBe(false);
+    }
+  });
+});
+
 describe("商品发布体验（自动识别变更）", () => {
   it("单句金额不会截断千分位或误用规格；商品表仍按原规则解析", async () => {
     const m = await mount();
@@ -248,7 +336,10 @@ describe("商品发布体验（自动识别变更）", () => {
       ["304 不锈钢保温杯，500ml，售价 68 元", "304 不锈钢保温杯，500ml", 68, "件"],
       ["赠品 0元", "赠品", 0, "件"], ["商品名,单价,单位\n净水器,\"1,000\",台", "净水器", 1000, "台"],
     ] as const) expect(parse(input)).toMatchObject({title,price,unit});
-    for (const input of ["净水器 1，200元", "净水器 1 200元", "净水器 1,20元", "中性笔一盒12支，卖30元", "中性笔 10元 20元", "杯子 -2.50 元", "杯子 1.234元", "采购价 12元", "杯子 1,200元/支 100元"]) {
+    expect(parse("我是做办公文具的，卖得力中性笔，每支 2.5 元，库存 500 支，帮我开一家 AI 店铺。"))
+      .toMatchObject({ title:"得力中性笔",category:"办公文具",price:2.5,unit:"支",stock:500 });
+    expect(parse("净水器每台1,000元，库存0台")).toMatchObject({price:1000,stock:0,unit:"台"});
+    for (const input of ["中性笔每支2.5元，库存3盒", "笔每支2元，库存-1支", "笔每支2元，库存1,000支", "净水器 1，200元", "净水器 1 200元", "净水器 1,20元", "中性笔一盒12支，卖30元", "中性笔 10元 20元", "杯子 -2.50 元", "杯子 1.234元", "采购价 12元", "杯子 1,200元/支 100元"]) {
       m.context.input = input;
       expect(() => runInContext("trialCsv(input)",m.context),input).toThrow();
     }
@@ -270,7 +361,7 @@ describe("商品发布体验（自动识别变更）", () => {
     const csv = runInContext('trialCsv("我卖得力中性笔，每支 2.50 元")', m.context);
     const quote = runInContext('trialQuote({title:"中性笔",price:2.5,unit:"支",currency:"CNY"})', m.context);
     const unknown = runInContext('renderProducts([{sku:"P01",title:"中性笔"}],{canPublish:true,known:false,published:{}})',m.context);
-    const status = runInContext('storeGuide({service_state:"OPERATING",readiness:{ready:false,failed_checks:["products"],product_reason:"PRODUCTS_NOT_CONFIGURED"}})',m.context);
+    const status = runInContext('storeGuide({service_state:"OPERATING",readiness:{ready:false,failed_checks:["products"],product_reason:"PRODUCTS_NOT_CONFIGURED"}},{items:[]},{known:false},null)',m.context);
     expect(csv).toContain('"得力中性笔","2.50","支","CNY"');
     expect(quote).toContain("250.00元");
     expect(() => runInContext('trialCsv("商品 成本 2.50 元")', m.context)).toThrow();
