@@ -35,7 +35,7 @@ function openLauncher(html) {
   const sent = [];
   const child = { postMessage: (packet, target) => sent.push({ packet, target }) };
   let link, receive, now = Date.now();
-  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)];
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)];
   assert.equal(scripts.length, 1, "交接页应只包含一个内联脚本");
   runInNewContext(scripts[0][1], {
     document: { getElementById: (key) => elements[key] },
@@ -87,7 +87,7 @@ test("私有草稿恢复和交接保留试算数量，不改变手动粘贴的�
 });
 
 test("交接页测试识别大小写混合的脚本标签，拒绝多个脚本", () => {
-  const html = makeLauncher(origin, { paste }).replace("<script>", "<SCRIPT>").replace("</script>", "</Script>");
+  const html = makeLauncher(origin, { paste }).replace("<script>", "<SCRIPT>").replace("</script>", "</Script\t\n bar>");
   const launcher = openLauncher(html);
   launcher.receive(launcher.ready);
   assert.equal(launcher.sent[0].packet.paste, paste);
