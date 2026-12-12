@@ -1,7 +1,7 @@
 {
   "format": "kiwi-npm-shipping-source/1",
   "source_base": "e703bc0d67e24a98c417274e46f37d210eff86ac",
-  "reviewed_release": "0.12.46",
+  "reviewed_release": "0.12.47",
   "owner_runtime_default": "dual-off/private",
   "tool": {
     "node": "v22.22.3",
@@ -98,8 +98,8 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:7f717f9241bc95b8d3191fc95450848ff133e84a1b5e14e2d2c0991642add786",
-    "lock_sha256": "sha256:3140cd5dcf28b43c1e65dd788ae377aadee53f45484096607f9ebaf08b4f2570"
+    "package_sha256": "sha256:28a478fb5d46e1d7d758e701005a1ced73bd908e2f5601fcf48411dd3c5082d8",
+    "lock_sha256": "sha256:a0946813bf92f56105de3a7c5d02848f7e77c377f38c8406273c56cd41c46b14"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,11 +258,11 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:3140cd5dcf28b43c1e65dd788ae377aadee53f45484096607f9ebaf08b4f2570"
+      "sha256": "sha256:a0946813bf92f56105de3a7c5d02848f7e77c377f38c8406273c56cd41c46b14"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:7f717f9241bc95b8d3191fc95450848ff133e84a1b5e14e2d2c0991642add786"
+      "sha256": "sha256:28a478fb5d46e1d7d758e701005a1ced73bd908e2f5601fcf48411dd3c5082d8"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
@@ -586,7 +586,7 @@
     },
     {
       "path": "docs/merchant-buddy/merchant-connector-submission-pack.md",
-      "sha256": "sha256:e4c0a6be6c18266264c19795b43d7ffe102e6c829331a4153115fca166e7e27d"
+      "sha256": "sha256:a5629586ed263b2533f569e6e646e3c3a77e71504483d1b7e59f5059c4ae2672"
     },
     {
       "path": "docs/merchant-buddy/merchant-import-and-upgrade-guide.md",
@@ -702,7 +702,7 @@
     },
     {
       "path": "docs/portfolio-release-management.md",
-      "sha256": "sha256:de41f3125bc00be3ad6230944d16f2a329abb2aa6fbbe1ee9b1fdba37741e853"
+      "sha256": "sha256:afaee8402a70e5ea67c78a3432405b398af2892265d06e594df0022519d874f5"
     },
     {
       "path": "docs/protocol/kiwi-negotiation-protocol-1.0-rev1.4.md",
@@ -722,7 +722,7 @@
     },
     {
       "path": "docs/releasing/candidate-batching.md",
-      "sha256": "sha256:aeb7375f8edc0610e15b5f107f5f78bb9a72acfb670794c6386215dfd75b5f1b"
+      "sha256": "sha256:970dc65218d6ba419d4b012f32a7c51489f7f4bcdec49eb556022a605ee7c728"
     },
     {
       "path": "docs/releasing/npm0124-default-workflow.md",
@@ -779,6 +779,10 @@
     {
       "path": "docs/workbuddy-catalog-assistant-candidates.md",
       "sha256": "sha256:d20dbf5d234e8c092f53c05cda4441664917a282324fc38ca2e95b0a687ab61a"
+    },
+    {
+      "path": "docs/workbuddy-first-product.md",
+      "sha256": "sha256:399ba1b7037b39980bb582658e0849da6d1fd038960b3441b974ac7789def799"
     },
     {
       "path": "docs/workbuddy-launch-team-candidates.md",
@@ -1102,7 +1106,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/README.md",
-      "sha256": "sha256:adfef58363c78c601d3d14218049fd8cb5a419652e0e36694a662731aa68a9aa"
+      "sha256": "sha256:eeade260f14c9fe386c8f7b2be8afe665ccaa4a311c7fccac61dd9d2131a83cb"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/avatars/kiwi-merchant-buddy.png",
@@ -1154,7 +1158,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/buddy-app.config.json",
-      "sha256": "sha256:9b86f704305f53a6cede3b8d14cd3aa3a19529612ee112df0e893b5731d4e566"
+      "sha256": "sha256:781a579e053854cfda78c213f96befd92683c7a9dbe499ede6c3bfcc404dfa04"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/CANDIDATE-SOURCE-ARCHIVE-2026-10-30.md",
@@ -1279,6 +1283,22 @@
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.6/skills/kiwi-product-import/references/columns.md",
       "sha256": "sha256:380267926a2396669fb1ab58a1bd2702f9e1839c3633e4d29cbdd01b150f9b23"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7/.codebuddy-plugin/plugin.json",
+      "sha256": "sha256:130f70ee5bac1a422dc9f9d1db33bf9304908217cd916a8ccfe9be9605d82379"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7/README.md",
+      "sha256": "sha256:f753358604351eeb264f99835a17fce3ae36ede20f5b003231c9054cafdc73bd"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7/agents/kiwi-catalog-assistant.md",
+      "sha256": "sha256:c3c97b5c65df8f5891ca606a1002df6990a1ca25d58dcd19d73dd5a07a4d4bf5"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7/avatars/kiwi.png",
+      "sha256": "sha256:3d806761cb946ed4b35eb637f3e89a4b8be88d5308d5ce4dd3f62432c2c128e3"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-catalog-publisher-0.1.0/.codebuddy-plugin/plugin.json",
@@ -3321,12 +3341,32 @@
       "sha256": "sha256:dce9b1e30a0b71ab139978f3b9be1f16f208950e4a1467a10f1c748624d14b11"
     },
     {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4/.codebuddy-plugin/plugin.json",
+      "sha256": "sha256:900447ed9f5df7635b6f5cdf3f651b428a7808b7825b804fafa94e4f159870c4"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4/README.md",
+      "sha256": "sha256:fd82eda8d14de10660428232a9f8f15e167e82c771f4661f7eb5384ba05a9c3c"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4/agents/kiwi-onboarding-advisor.md",
+      "sha256": "sha256:aad48149d5c08fb85d1254f51daa5e44a8e9f68b82ceacf1d7434001970e6b4b"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4/avatars/kiwi.png",
+      "sha256": "sha256:dce9b1e30a0b71ab139978f3b9be1f16f208950e4a1467a10f1c748624d14b11"
+    },
+    {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/build-platform-pack.d.mts",
       "sha256": "sha256:f581b0e187c429160c12dc5c41f786e4be1a0f6121a7ef0bc85f33bbc387ce10"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/build-platform-pack.mjs",
-      "sha256": "sha256:4bcd71da672058a54c8725cf3f24a2a272f713b6a35c9480a2e392709243fb20"
+      "sha256": "sha256:6291f746e62ca1bb76aa844af5dd2e13f5ff132e16208ff72d2ca8343da74a94"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.1.8.3.json",
+      "sha256": "sha256:ccdf6b6d93e451583e8046651ff5c7d573f6cf4c549f9fe153c2e6a90d2f345f"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.platform-import.json",
@@ -3342,11 +3382,11 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/market-draft/market-draft.json",
-      "sha256": "sha256:b20d3e2fb5cca0efb742d0a240285257d145084f814ced4c897073fde1f52fac"
+      "sha256": "sha256:b2f53770f736b6eca85866b60def7fdba25aba9f9a0cf4225edd6509c5431ec0"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/CONTENT-FINGERPRINT.json",
-      "sha256": "sha256:e2fd05886ad58832e252e39905d530592e91678561036aaae60021b41ae05c3f"
+      "sha256": "sha256:4fa01ca6b5d654d9b4b09713c130a9a028a58d59aadefaed2c4cb94569f06919"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/icons/cap-agreement.svg",
@@ -3470,15 +3510,15 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/industry-config.json",
-      "sha256": "sha256:9f8c30aca10222634a3cf43739d8c4850d4ea72794d91ea3a5f545151d090f48"
+      "sha256": "sha256:bc10c9efb9894c6101a0d36c253674a27ed69a7235a7e0b4d44fb2f7581e03ed"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/market.json",
-      "sha256": "sha256:d99da2ca04c92c8b0a00552b01680c499e5cf8cffbd1cd95d7f7527df7bd7516"
+      "sha256": "sha256:6584e7d2da710dc3768c55098c88715b21d126ff6c82f44ec1b9b61699d73dd9"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/platform-pack.zip",
-      "sha256": "sha256:e40ad941da7ac002e8d69ee4e60061438ca859ce374240c37fd6841b98ea6992"
+      "sha256": "sha256:1e9c9d2c0e49786f9162506d235ba2bf45504926ba043ffa942dedefe9d1e6ad"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/platform-export/2026-11-14/README.md",
@@ -3506,7 +3546,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/platform-export/2026-11-24/expected-diffs.json",
-      "sha256": "sha256:6571f7ffe83e6a9bf9e72bb63dcb3cc733889c5197faa911febb451515cb3f40"
+      "sha256": "sha256:93309eee81669c49c0dedb3fa71db6afe28b6bbf078ab66c74d3725f12903e45"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/platform-export/2026-11-24/industry-config.json",
@@ -3603,6 +3643,18 @@
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-cloud-deploy/0.3.2/scripts/transaction.mjs",
       "sha256": "sha256:83787755f5cfb8061af5b272891d124da68a298e90b1fb3193ddf362a94e0225"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/SKILL.md",
+      "sha256": "sha256:26fe276154b56c3e5b3495d76abd3ff636a4b4e9f056e27b1e50052e713ed637"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/references/columns.md",
+      "sha256": "sha256:4ff97809053a17ecc33d3dbc5bd5127e99f2f31f267ef72510d5d5606b9159eb"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/scripts/first-product.mjs",
+      "sha256": "sha256:936d11e20d3c551f30e357840d34b7f069344c350ceeb243f37072e023689e33"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/kiwi-cloud-deploy/SKILL.md",
@@ -3714,11 +3766,11 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-gateway-connector/README.md",
-      "sha256": "sha256:00a0b4d8b26cdd1ed6b06905ded10e859f971c47508fddb7a693705c89e4ae98"
+      "sha256": "sha256:5d46725e09d1e8e2ab0cb9a2497172e7083233fd0a619d3acca6c8844e72ab7d"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-gateway-connector/connector-meta.json",
-      "sha256": "sha256:91eba0c937245d2cfe0621e6fd38b3e2bed0b3ea0078897f53cb983e80914664"
+      "sha256": "sha256:93b6b387dfb90c7be9693e8e66941bea9abe2eb63b52e20bdf83bd2ef4c9a3eb"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-gateway-connector/icon.svg",
@@ -3726,7 +3778,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-gateway-connector/mcp.json",
-      "sha256": "sha256:d063d4ea92298e45bc97436498fc81b753649e031a6bb7c2237149c2d95d2de9"
+      "sha256": "sha256:b5f708b40e24c5623ad56d271d051d4e20f75f83176ba52c6b01474b8b10d0ff"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/README.md",
@@ -4198,7 +4250,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/release-bundle-manifest.json",
-      "sha256": "sha256:2bb2882f9dd5d8d64f0170586bd6fd59d73523c72f922e50e20c8bbb0fbd0e76"
+      "sha256": "sha256:f541e1a44b515c5af6eabaf0652fa31323e394c32e5a2aeab45428da50ac7165"
     },
     {
       "path": "integrations/hosts/workbuddy/stage-embedded-buyer.mjs",
@@ -4206,11 +4258,23 @@
     },
     {
       "path": "integrations/hosts/workbuddy/test/build-asset-zips.test.mjs",
-      "sha256": "sha256:1a4008649531489c6d683f4718cdde37ab910d21eca1836b2dd31a7c895bbff8"
+      "sha256": "sha256:9b24109b62f83c2dc77343b7e1cf902c66a693864a940313b84dd669b53069ab"
     },
     {
       "path": "integrations/hosts/workbuddy/test/existing-app-upgrade.test.mjs",
       "sha256": "sha256:b89c49cade1728c17e067a4c1d269a5e29d0f3b8d17324777e4ad5d1519832dc"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/test/expert-tool-validation.test.mjs",
+      "sha256": "sha256:517223944c10544f10813826113d81d2a4d5f03dd108774b91d6b821557a6149"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/test/first-product.test.mjs",
+      "sha256": "sha256:7058ab2ce63ba1468773de9746fe9fce84836b2508100deda711e4af53739d2a"
+    },
+    {
+      "path": "integrations/hosts/workbuddy/test/freeze-protocol-gate.test.mjs",
+      "sha256": "sha256:4e1cdba26e9e99808982fb38a916137d6871222340f9b77dbf635aa0d7aba902"
     },
     {
       "path": "integrations/hosts/workbuddy/test/verify-expert-audit.mjs",
@@ -4218,11 +4282,11 @@
     },
     {
       "path": "integrations/plugins/kiwi-dsh-plugin/README.md",
-      "sha256": "sha256:92507ef122843e22fc16ebfa34b1d38d66cd088ac18136e9388160ade1a2f24d"
+      "sha256": "sha256:c78631010dd079c00c48cf0b52621a9aefb0b8e1b49dc5e56b5e7ab42a391156"
     },
     {
       "path": "integrations/plugins/kiwi-dsh-plugin/cordis.patch.yml",
-      "sha256": "sha256:27c0d5a81b62709ba9bc74e191165c7a7512a89d464280122d453ab6ac24168b"
+      "sha256": "sha256:9e6bbce32258ac553b139ca63380e6131348f7e2a3d7b596f6340a6d02183f66"
     },
     {
       "path": "integrations/plugins/kiwi-dsh-plugin/lib/index.d.ts",
@@ -4234,7 +4298,7 @@
     },
     {
       "path": "integrations/plugins/kiwi-dsh-plugin/package.json",
-      "sha256": "sha256:616feba7050fafd08c987761f1a78c6c7381a475f012d6220518e17c27ae106b"
+      "sha256": "sha256:7e2b38da6f0f0d1b2dfd0e80adc9f1dbb217f972e940266cf421f5035caa0367"
     },
     {
       "path": "integrations/plugins/kiwi-dsh-plugin/scripts/validate.mjs",
@@ -4246,19 +4310,19 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:3e0ccf2746a8f5d60e0c6136f323f65dfd36b0b02d3c748a7d66647cbe458297"
+      "sha256": "sha256:83e0eee06eed4b0e6827bafa35e354fa035976207a7c4fbf339fd715ccb3e2e1"
     },
     {
       "path": "package.json",
-      "sha256": "sha256:fd47a495e30883ddfc8d219b86ae1f94447549bd710b7b8b5a56bff672a7acc6"
+      "sha256": "sha256:b13d530113406c97b3c795fdb363e309ef5cbf7ae49facf4a0d3933321a3f566"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
-      "sha256": "sha256:74bb39dddf1fd520e3f2c17db246a21223f998eb645250a7161a9420c79cc3c9"
+      "sha256": "sha256:5b317040c39318acf1984a23620e95439ecb05bb52f0c5da7d26593b73b314e8"
     },
     {
       "path": "packages/merchant-cloud/package.json",
-      "sha256": "sha256:99fd5c00b9d5af62746178c9947d7b930570aadb39ebdf5c539bba93f50a0958"
+      "sha256": "sha256:28d3f6bb2e22082b733a426d941adf9de624ab30c1c0c33dc71ee8d85af70b74"
     },
     {
       "path": "packages/merchant-cloud/prepare.mjs",
@@ -4266,11 +4330,11 @@
     },
     {
       "path": "portfolio-products.json",
-      "sha256": "sha256:54181d6c890a9973e6802abe286186c42923d4c1ee39029b7fd89732135967d4"
+      "sha256": "sha256:f1a4c64197b115ff953dcde62f4b8ab6d3fb3c11b601e240509344fa4f5bfd3b"
     },
     {
       "path": "portfolio.lock.json",
-      "sha256": "sha256:df79f9a0b1cc0b8ad82e4cbae1f2d181df0baf6f10abd01ec92831096feb2d4e"
+      "sha256": "sha256:1743c231503869f37863aaca1547e10762f5adaa2d3794bbc167c192c00de2d6"
     },
     {
       "path": "scripts/a236-packed-merchant-assembly.mjs",
@@ -4314,7 +4378,7 @@
     },
     {
       "path": "scripts/build-npm-shipping.mjs",
-      "sha256": "sha256:b553f1d72f00285679d991b7c1f579af241baefb0a39588c32829ef4da6ce953"
+      "sha256": "sha256:35a92614ea2172cfee3ffb922e6973ff61aff47ab98126de690ceacc75a8fded"
     },
     {
       "path": "scripts/build-portfolio-release-index.mjs",
@@ -4386,7 +4450,7 @@
     },
     {
       "path": "scripts/export-shopping-cli-products.mjs",
-      "sha256": "sha256:d22c67cfcb76c71e975ab22009ee5100339feb2e94770fbce220d47f1c6c358f"
+      "sha256": "sha256:a8e50d6d55ae9af6f91a413f8663994f62128fb255a20a12d787182d3f32c8fc"
     },
     {
       "path": "scripts/export-workbuddy-config.d.mts",
@@ -4394,7 +4458,7 @@
     },
     {
       "path": "scripts/export-workbuddy-config.mjs",
-      "sha256": "sha256:ee971145a59ecab54c2393d0ead1c34874b88211450cf4bcc9bfd153f080424a"
+      "sha256": "sha256:0eb1edbe2136f46bb1cd188e7f4a7eb80e09940cb8ab3032f6c0998c0d4741df"
     },
     {
       "path": "scripts/fixtures/enrollment-bridge.py",
@@ -4438,7 +4502,7 @@
     },
     {
       "path": "scripts/lib/npm-shipping.mjs",
-      "sha256": "sha256:d25dfe394929411f92ad898f7dbf600d766fd6daa76deccdd9db20aa885e990f"
+      "sha256": "sha256:6f937385b798c67a8cca161350dea672e6fe54835d73c637a50c797652165180"
     },
     {
       "path": "scripts/lib/portfolio-lock-verify.d.mts",
@@ -4602,7 +4666,7 @@
     },
     {
       "path": "scripts/v1-merchant-connector-acceptance.sh",
-      "sha256": "sha256:7b3699d12bf92bb125d074f1c982ffc37b53ec969ae709356c1ee33ef951ad89"
+      "sha256": "sha256:afde1d706422750e1627578cc460cf207f6e4267557580c8afb8f8c03abb5681"
     },
     {
       "path": "scripts/validate_fixtures.py",
@@ -4618,7 +4682,7 @@
     },
     {
       "path": "scripts/verify-cloud-package-candidate.mjs",
-      "sha256": "sha256:f1c029169c13164ec552a9dc9ff2b58821b404b02b3392e2a9cfcc95c1289f91"
+      "sha256": "sha256:e29cb67152e3536acc2ba9502af057c6a4b1aa754c4f7e36e385d1cca8b94d6f"
     },
     {
       "path": "scripts/verify-contract-vectors.mjs",
@@ -4642,7 +4706,7 @@
     },
     {
       "path": "scripts/verify-npm-shipping-installed.mjs",
-      "sha256": "sha256:36cf0fd07ea93aa471e19d0bf94f5f4087c80834c87f81cb2a6d1573f6e8e35e"
+      "sha256": "sha256:3ffd2f459c03165ce8fa7d5b8e4deda98d6c1506c2fe2bcc567382e9b2dcf4a1"
     },
     {
       "path": "scripts/verify-npm-shipping-runtime.mjs",
@@ -4906,7 +4970,7 @@
     },
     {
       "path": "src/a2a/node.ts",
-      "sha256": "sha256:1fb342bdcbb2669d2857137ffe50135bfadcb139822242d7ed86383ba19989c2"
+      "sha256": "sha256:e15081b4183d578e6d4f34891b02dbd22004fc3775afdfd5eafbc0d10f175f7b"
     },
     {
       "path": "src/a2a/open-inquiry-identity.ts",
@@ -5558,11 +5622,11 @@
     },
     {
       "path": "src/cloud/bootstrap.ts",
-      "sha256": "sha256:1b52cba17d23ed053d31d365358b300df979976eeb77a62242e7ffd553c2f0bd"
+      "sha256": "sha256:7d238f22f05944e639b7466f60f173b9a5ed0b8633e90be835b3a6715ae4759b"
     },
     {
       "path": "src/cloud/catalog-client.ts",
-      "sha256": "sha256:48a100ea43268c95ebf77a17afb135db9f0ff8920e79a4e56e7b658bddf9499f"
+      "sha256": "sha256:ed1dfb1afe2203854d806b72c0199e9b0fcf796cb353f87fd55799f0c9654995"
     },
     {
       "path": "src/cloud/config.ts",
@@ -5570,15 +5634,23 @@
     },
     {
       "path": "src/cloud/connect-service.ts",
-      "sha256": "sha256:d4268cc406a3904773c7b1afb607218eb25bbce72d5482e7d6706d250a247605"
+      "sha256": "sha256:98cdd1dc1b1bd0b0d0d3031311dadcc275a92901e86ee9ff2319cc1a5122f892"
     },
     {
       "path": "src/cloud/file-listing-publication.ts",
-      "sha256": "sha256:d95a309b394d5dcde59449e8253224da25bcc536cd1b1ba3d06487d09659573b"
+      "sha256": "sha256:17a88813355a4d678bc20c42d7bb1eaeea9addbdaa1523c11621ba3c2ac6f56e"
     },
     {
       "path": "src/cloud/http-router.ts",
       "sha256": "sha256:cd605902fa56b80ba3f351fb358dfa3c11cdf8510b91a3d8aa95c7db9dd71016"
+    },
+    {
+      "path": "src/cloud/launch-inquiries.ts",
+      "sha256": "sha256:e411d12a3d3d58c270827ad582fc8e745ad96a867fdf8ebd9bc59aea2c4982d4"
+    },
+    {
+      "path": "src/cloud/listing-buyer-check.ts",
+      "sha256": "sha256:7c19e80afbc35302a299536f41ea72667d0eb408ddd04935e542e494a92402b6"
     },
     {
       "path": "src/cloud/listing-publisher.ts",
@@ -5650,7 +5722,7 @@
     },
     {
       "path": "src/cloud/product-import-tabular.ts",
-      "sha256": "sha256:6e1cd412143fb7749a60ad4fd005ca7cd68a3ef13291ad78553c03ec0bcf13ab"
+      "sha256": "sha256:1e9a29fb231695ddc93e231aa2355f4e876619d4361273c18e60e484db2b6d52"
     },
     {
       "path": "src/cloud/product-source.ts",
@@ -6090,11 +6162,11 @@
     },
     {
       "path": "src/http/merchant-management/api.ts",
-      "sha256": "sha256:b106ad8261f8d65bcaaf48d7ff52598d811b21ba876de6b4f8062874021ba5c1"
+      "sha256": "sha256:76abb0830b3655ceec0ba3d5fb08a6ed1f47b883bc9bfc5b039f2e94895d9df8"
     },
     {
       "path": "src/http/merchant-management/draft-store.ts",
-      "sha256": "sha256:3ead3a53424fb2abaa4173400581709aa808149f204f279a27df78f76e5d7b7f"
+      "sha256": "sha256:51790f82294176b669d9039e0688d6fbf0358d5d141991c02521b995952ebdd8"
     },
     {
       "path": "src/http/merchant-management/event-projection.ts",
@@ -6110,7 +6182,7 @@
     },
     {
       "path": "src/http/merchant-management/page.ts",
-      "sha256": "sha256:bb5dfdd63d60534ceb52952a45b30233124bcfbcf95b4249147e39e37b1b60d6"
+      "sha256": "sha256:c8478928a4b360101ee459f571c8ca87884343c71caccad8045dece3185fd838"
     },
     {
       "path": "src/http/merchant-management/problem-client.ts",
@@ -6718,11 +6790,11 @@
     },
     {
       "path": "src/merchant-gateway/catalog-publications.ts",
-      "sha256": "sha256:80cfed67061be6357c2c403ab2d7aa2285b7eeaaa3943d9e86cb511fa7b91950"
+      "sha256": "sha256:14dd6e53a159c66303b051a86583648e7dc3e1d730e925b736db01c3e7172670"
     },
     {
       "path": "src/merchant-gateway/catalog-tools.ts",
-      "sha256": "sha256:a03ffe56d50b419361fd31b056d18995c0cf59d5b8b0c93cc236436d8bd47ad0"
+      "sha256": "sha256:d262c5b30fed51297f1755fc52a65781e58fe7ee42465114af1c36ff8eaa9c20"
     },
     {
       "path": "src/merchant-gateway/cli.ts",
@@ -6898,7 +6970,7 @@
     },
     {
       "path": "src/merchant/application/service.ts",
-      "sha256": "sha256:cb5ca75e6258cca2536627953b54eb175e006b6cc2234c12b18eb223a4e83821"
+      "sha256": "sha256:3481e3a3c34d9cb55236809a976a8e586bf420b6baff746a14a5056c92524b21"
     },
     {
       "path": "src/merchant/clock-safety.ts",
@@ -7506,9 +7578,9 @@
     },
     {
       "path": "supply-chain.sbom.json",
-      "sha256": "sha256:ea1517c1ed228924080aefff218d3b766abf6ceff63d2474ff6202bc480a2156",
+      "sha256": "sha256:dc1f5841b6b0bdce2b6b293315c89fdc47f5c4891f934dac9aa0fef4788c51e9",
       "digest_policy": "generated-SBOM-only-generated_at-excluded",
-      "raw_sha256": "sha256:46dfb8a3cf4a8eb5c29681e84f87d807e2c75df55801c63b801a486ab37c14e4"
+      "raw_sha256": "sha256:a97db35b0553686f2108d69e28442623f08ccd9b9391eb54c8114a7fe7083b39"
     },
     {
       "path": "tests/a-handoff-intent-binding.test.ts",
@@ -8140,7 +8212,7 @@
     },
     {
       "path": "tests/cloud-file-listing-publication.test.ts",
-      "sha256": "sha256:86131ea21ba5a090b96bbf575d1649d3770ae0e99d506576c8beea2be958a3e3"
+      "sha256": "sha256:02e55371746014dd993026cb80225fd2506d80c3b1e24a1f516eb56f804a9dea"
     },
     {
       "path": "tests/cloud-governance-bootstrap.test.ts",
@@ -8148,7 +8220,7 @@
     },
     {
       "path": "tests/cloud-import-before-binding.test.ts",
-      "sha256": "sha256:da450b0eb648c22d6a1eaba34f80e874f67863741a4cc4098f8b77fcb0129967"
+      "sha256": "sha256:05614f309bfb59034cc392351d6beb033694ff8c642dd34ed85d3368355260ac"
     },
     {
       "path": "tests/cloud-managed-upgrade-artifacts.test.ts",
@@ -8200,7 +8272,7 @@
     },
     {
       "path": "tests/cloud-product-import-tabular.test.ts",
-      "sha256": "sha256:3f8a2620221e19edb1c9f87fb29466962d3b627fcf5837df91df6a0754c1c0a4"
+      "sha256": "sha256:6730edcd737ffd2af9947dc6a87c8e6d1983b9092821c6b26d39ab0fc0f82a17"
     },
     {
       "path": "tests/cloud-product-table.test.ts",
@@ -8228,7 +8300,7 @@
     },
     {
       "path": "tests/connect-service.test.ts",
-      "sha256": "sha256:28ccadc40dec43df526524e1273f502dd6e90419c6570f50e2880ac1ed33963d"
+      "sha256": "sha256:7b87cd0d0867fbc12c126127e87581f1afa6431ed2b5fa43a627325d91e6745a"
     },
     {
       "path": "tests/connector-http.test.ts",
@@ -8456,7 +8528,7 @@
     },
     {
       "path": "tests/handoff-e2e.test.ts",
-      "sha256": "sha256:8a465f8411399aac4102114bdb26e1c8e5a2c2d0a8b1d2b128de0c5db657eb13"
+      "sha256": "sha256:7b0318691c1218ae396415ad3bbe0f0f55f444a1c69c9f68f877b7764a5005f2"
     },
     {
       "path": "tests/handoff-idempotency.test.ts",
@@ -8760,7 +8832,7 @@
     },
     {
       "path": "tests/merchant-catalog-connection-api.test.ts",
-      "sha256": "sha256:10b92694dc60ed376b0b34dda1bb0698b81fa7f36e2e9a260f64fd340ecd3b48"
+      "sha256": "sha256:38f4be9430003aa4993c8760d50e9304b927b6f9b84d9f0fd4f3abf5d5db1422"
     },
     {
       "path": "tests/merchant-client-inventory.test.ts",
@@ -8876,7 +8948,7 @@
     },
     {
       "path": "tests/merchant-gateway-catalog-tools.test.ts",
-      "sha256": "sha256:619bb2445f51ab3d7f3b148ef81b0b56579802de40105304d0bd0631e5da7b44"
+      "sha256": "sha256:aed14cb695dfe8358ffd2d5aaaf3b2c36b8991b08b5f8d29b4d0e36ed51baeee"
     },
     {
       "path": "tests/merchant-gateway-cli.test.ts",
@@ -8904,7 +8976,7 @@
     },
     {
       "path": "tests/merchant-gateway-merchant-stats.test.ts",
-      "sha256": "sha256:f7bc7365887158b1f60c41b3433d1292271d50d3d38bec67f411e27edf3c7bf9"
+      "sha256": "sha256:9b3cea1d243e5f00f17a5c5b4210435477ae869ccf956f02eafa3b70623fc486"
     },
     {
       "path": "tests/merchant-gateway-pinned-fetch.test.ts",
@@ -8988,7 +9060,7 @@
     },
     {
       "path": "tests/merchant-management-page-connect-flow.test.ts",
-      "sha256": "sha256:3bc80089d3bac4a6bac6478af7bce6a024f0d21673789b27512edd429d22c24f"
+      "sha256": "sha256:0ba69750b3d1e5428c9ed50a2afb9b2aa5d83dffc05738320c50fc1131d37511"
     },
     {
       "path": "tests/merchant-management-page-csrf.test.ts",
@@ -9108,7 +9180,7 @@
     },
     {
       "path": "tests/merchant-product-publication-ui.test.ts",
-      "sha256": "sha256:8287ab0ebf0dd2a3520c5dcb4ac29f614a014e7d25b25db66bd681b15bcd4507"
+      "sha256": "sha256:95c4b8849009085393ecf10a39f9bfac7e2c326da6b35c3bf62b758b3db3073f"
     },
     {
       "path": "tests/merchant-promotion-broadcast-recovery.test.ts",
@@ -9436,7 +9508,7 @@
     },
     {
       "path": "tests/npm-shipping-contract.test.ts",
-      "sha256": "sha256:8120643ab776e591230249f29cfe33804c8724d0c3ea0ae4011cbcc983c9d89d"
+      "sha256": "sha256:d81e05428891c06ccda9c289c5c523994db8686bfcc920da2555b19e66ef056a"
     },
     {
       "path": "tests/onboarding-local-fallback.test.ts",
@@ -9724,7 +9796,7 @@
     },
     {
       "path": "tests/shopping-cli-export.test.ts",
-      "sha256": "sha256:23be7ef3f93eaaf5ed2f7547cf448461f0c183094d9ab57d7654d4dd332b3462"
+      "sha256": "sha256:039d97af4880bbfa5899dc35599591dd6d30ef2712534fe3a8fb9ccc9fb99145"
     },
     {
       "path": "tests/source-governance.test.ts",
@@ -9896,7 +9968,7 @@
     },
     {
       "path": "tests/workbuddy-buddy-app-config.test.ts",
-      "sha256": "sha256:10f267c02a81464823df8097e895a8a1d49f34cb668fd05e68501d17281e8cb9"
+      "sha256": "sha256:c71c401647f6f4737408ef1b5ab765dd3a82603f4b73e7f610f776f747ccf0d1"
     },
     {
       "path": "tests/workbuddy-cloud-deploy-guide.test.ts",
@@ -9932,7 +10004,7 @@
     },
     {
       "path": "tests/workbuddy-export-config.test.ts",
-      "sha256": "sha256:93d88742701d5a90a3ab86aec4cc61f615b53629c2c246c7a31229fcd54ccf65"
+      "sha256": "sha256:fffd32c7a2b37e24048b1c051a9285d1155da34fd1bf9f0a500cde4c44ce2297"
     },
     {
       "path": "tests/workbuddy-export-diff.test.ts",
@@ -9940,11 +10012,15 @@
     },
     {
       "path": "tests/workbuddy-gateway-connector.test.ts",
-      "sha256": "sha256:b5d4cecc49f4ee1783b6be91cbec998b37ee2755a9cd64946ea3a40fbb6f4e24"
+      "sha256": "sha256:2b937e6ed6f1194757a0dda53c1b9888ac6bb82db21451dee4c2d393bbb3198e"
     },
     {
       "path": "tests/workbuddy-insights-week.test.ts",
       "sha256": "sha256:81b33bbfd202f23de4a4bd4e0582a6bc0c2500d9473ef3d81cd6a82de14559dc"
+    },
+    {
+      "path": "tests/workbuddy-launch-inquiries.test.ts",
+      "sha256": "sha256:099b60b9ef4bca9e055da18ec9c014e954c5252d8d6f270ed568b6b067ce5274"
     },
     {
       "path": "tests/workbuddy-merchant-connector.test.ts",
@@ -9968,7 +10044,7 @@
     },
     {
       "path": "tests/workbuddy-platform-pack.test.ts",
-      "sha256": "sha256:0bed56dedacd9957056e363554f2c5fcb424eb720cfc4051d2753f5b67c0d853"
+      "sha256": "sha256:05d44e1e030cb465586fdce6e90cc08e4e6e9ac5b95b015b27d1afd662bde8e6"
     },
     {
       "path": "tests/workbuddy-rfq-connector.test.ts",
