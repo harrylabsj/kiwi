@@ -36,8 +36,8 @@ node scripts/verify-release-acceptance.mjs --file "$POST_DEPLOY_RECEIPT"
 | `hermes-plugin-kiwi` | Hermes 仓库 `plugin.json` | GitHub 插件仓库 + Hermes 上游目录 | 仓库 tag v1.3.1（pin `@harrylabsj/kiwi@0.12.32`）；目录 pin 走单独 SHA-bump PR | 固定仓库 SHA、插件校验、新会话冒烟、上游目录 PR |
 | `kiwi-catalog-admin` | 私有仓库 `pyproject.toml` | 私有 Git tag，不发 PyPI | v0.2.0 已打 tag；生产部署待完成 | Catalog 0.5.x 兼容、Ruff/mypy/pytest、私有仓库 CI |
 | `workbuddy-procurement-expert` | 专家包 `.codebuddy-plugin/plugin.json` | WorkBuddy 专家审核 | 本地候选 1.1.0；平台最近记录 v1.0.0 | 打包校验、WorkBuddy 预览和平台审核 |
-| `workbuddy-merchant-app` | `buddy-app.config.json` | WorkBuddy App Builder | 本地草稿 1.8.0；没有平台应用 ID | 应用级授权/回调、预览和平台审核 |
-| `workbuddy-merchant-connector` | `connector-meta.json` | WorkBuddy 连接器审核 | v1.2.0 七工具送审候选包，尚未上传 | 专用测试账号、OAuth/MCP 预览和平台审核 |
+| `workbuddy-merchant-app` | `buddy-app.config.json` | WorkBuddy App Builder | [1.8.3 导入候选](workbuddy-first-product.md)，待核对原应用并预览 | 应用级授权/回调、预览和平台审核 |
+| `workbuddy-merchant-connector` | `connector-meta.json` | WorkBuddy 连接器审核 | v1.3.0 候选包，含 8 个工具，尚未上传 | 专用测试账号、OAuth/MCP 预览和平台审核 |
 | `workbuddy-kiwi-sourcing-connector` | WorkBuddy 平台现有资产 | WorkBuddy 连接器更新 | v1.0.0，资产 `oc_bd73f860e3e2b5d3` 已发布；本地没有源包，runtime pin 仍记为 Kiwi 0.8.0 | 先恢复可维护源码，验证升级兼容后再申请平台更新 |
 
 WorkBuddy 的状态依据本地平台核验记录，构建候选不代表已上传、审核通过或发布。Buddy 配置 JSON 是人工配置草稿，不是 WorkBuddy 官方导出文件。`kiwi-rfq-workbench` 是另一个尚未列入这十种产品的测试/工作台连接器，不随这份基线自动发布。

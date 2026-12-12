@@ -190,7 +190,7 @@
       "release_controller": "WorkBuddy app builder; manual configuration",
       "artifact": "release/workbuddy/kiwi-merchant-buddy-config-1.8.3.json",
       "platform_asset_id": null,
-      "state": "local configuration draft; app creation review blocked",
+      "state": "1.8.3 import candidate prepared for in-place WorkBuddy preview and review",
       "gates": [
         "platform app authorization and callback",
         "preview",
@@ -200,7 +200,7 @@
     {
       "id": "workbuddy-merchant-connector",
       "name": "WorkBuddy merchant connector",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "version_source": {
         "type": "json",
         "scope": "central",
@@ -209,9 +209,9 @@
       },
       "channel": "WorkBuddy connector review",
       "release_controller": "WorkBuddy platform submission",
-      "artifact": "release/workbuddy/kiwi-merchant-gateway-connector-1.2.0.zip",
+      "artifact": "release/workbuddy/kiwi-merchant-gateway-connector-1.3.0.zip",
       "platform_asset_id": "oc_0053ad85c92a6587",
-      "state": "review pending; observed 2026-10-13 (snapshot only; not live)",
+      "state": "1.3.0 candidate with 8 tools prepared for WorkBuddy preview and review",
       "gates": [
         "package validation",
         "dedicated test account",
