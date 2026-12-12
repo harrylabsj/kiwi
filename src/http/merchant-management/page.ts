@@ -453,18 +453,42 @@ function restorePublication(sequence) {
   return readPublication(sequence, false);
 }
 function rememberCheck(draft, results) {
-  var skus = results.filter(function(r) { return r.status === "succeeded" && r.listing_id; })
-    .map(function(r) { return r.sku; });
-  lastCheck = skus.length ? {id:draft.draft_id,skus:skus} : null;
+  var revisions = new Map(draft.items.map(function(item) { return [item.sku,item.listing_digest]; }));
+  var skus = [], items = Object.create(null);
+  results.forEach(function(r) {
+    if (r.status !== "succeeded" || !r.listing_id || !revisions.has(r.sku)) return;
+    // Reconciliation may insert earlier SKUs, so array positions cannot identify prior checks.
+    var prior = lastCheck && lastCheck.items && lastCheck.items[r.sku];
+    var version = revisions.get(r.sku) || draft.draft_id;
+    items[r.sku] = prior && prior.listing === r.listing_id && prior.version === version ? prior :
+      {listing:r.listing_id,version:version};
+    skus.push(r.sku);
+  });
+  lastCheck = skus.length ? {id:draft.draft_id,skus:skus,items:items} : null;
   rememberStep("check",lastCheck ? JSON.stringify(lastCheck) : "");
 }
 function checkId(index) { return index ? "buyer-check-" + index : "buyer-check"; }
 function verificationHint() {
   if (!lastCheck) return "";
   return lastCheck.skus.map(function(sku,index) {
-    return '<section id="' + checkId(index) + '" aria-live="polite"><h3>买家端验证 · ' + esc(sku) +
-      '</h3><p>商品已发布，搜索和询价待核验。</p><button class="act" onclick="checkBuyer(false,' + index + ')">核对搜索结果</button></section>';
+    var item = lastCheck.items && lastCheck.items[sku];
+    var body = item && item.result ? renderBuyerResult(sku,index,item.result,true) :
+      '<h3>买家端验证 · ' + esc(sku) + '</h3><p>商品已发布，搜索和询价待核验。</p>' +
+      '<button class="act" onclick="checkBuyer(false,' + index + ')">核对搜索结果</button>';
+    return '<section id="' + checkId(index) + '" aria-live="polite">' + body + '</section>';
   }).join("");
+}
+function renderBuyerResult(sku,index,r,historical) {
+  var text = r.search === "found" ? "买家搜索已命中本店商品" :
+    r.search === "not_found" ? "按商品名搜索，前 50 条暂未命中本店商品" : "买家搜索结果待核验";
+  var label = {not_sent:"尚未实测询价", unavailable:"暂不能测试，请核对开放询价和店铺状态", received:"测试询价已收到任务回执，报价内容需单独核对",
+    failed:"测试询价失败",unknown:"测试结果待核验，请勿重复发送"}[r.inquiry];
+  return '<h3>买家端验证 · ' + esc(sku) + '</h3><p>' + (historical ? '上次核对：' : '') + text + ' · ' + esc(label || "状态待核验") +
+    (r.receipt ? ' · ' + esc(r.receipt) : '') + '</p><p class="muted">搜索核对时间 ' + esc(new Date(r.checked_at).toLocaleString()) +
+    (r.sent_at ? ' · 询价时间 ' + esc(new Date(r.sent_at).toLocaleString()) : '') + '</p>' +
+    (!historical && r.search === "found" && (r.inquiry === "not_sent" || r.inquiry === "unavailable")
+      ? '<button type="button" class="act primary" onclick="checkBuyer(true,' + index + ')">发一次测试询价</button> ' : '') +
+    '<button type="button" class="act" onclick="checkBuyer(false,' + index + ')">重新核对搜索</button>';
 }
 async function checkBuyer(send, index) {
   if (index === undefined) index = 0;
@@ -477,17 +501,13 @@ async function checkBuyer(send, index) {
     var r = await call("POST","/products/publication-drafts/" + encodeURIComponent(ref.id) + "/buyer-check",
       {sku:sku, confirm_test_inquiry:send === true});
     if (ref !== lastCheck) return;
-    if (!r || r.sku !== sku) throw new Error("验证回执不匹配");
-    var text = r.search === "found" ? "买家搜索已命中本店商品" :
-      r.search === "not_found" ? "按商品名搜索，前 50 条暂未命中本店商品" : "买家搜索结果待核验";
-    var label = {not_sent:"尚未实测询价", unavailable:"暂不能测试，请核对开放询价和店铺状态", received:"测试询价已收到任务回执，报价内容需单独核对",
-      failed:"测试询价失败",unknown:"测试结果待核验，请勿重复发送"}[r.inquiry];
-    box.innerHTML = '<h3>买家端验证 · ' + esc(sku) + '</h3><p>' + text + ' · ' + esc(label || "状态待核验") +
-      (r.receipt ? ' · ' + esc(r.receipt) : '') + '</p><p class="muted">搜索核对时间 ' + esc(new Date(r.checked_at).toLocaleString()) +
-      (r.sent_at ? ' · 询价时间 ' + esc(new Date(r.sent_at).toLocaleString()) : '') + '</p>' +
-      (r.search === "found" && (r.inquiry === "not_sent" || r.inquiry === "unavailable")
-        ? '<button type="button" class="act primary" onclick="checkBuyer(true,' + index + ')">发一次测试询价</button> ' : '') +
-      '<button type="button" class="act" onclick="checkBuyer(false,' + index + ')">重新核对搜索</button>';
+    var item = ref.items && ref.items[sku];
+    if (!r || r.sku !== sku || (item && item.listing !== r.listing_id)) throw new Error("验证回执不匹配");
+    if (item) {
+      item.result = {search:r.search,inquiry:r.inquiry,checked_at:r.checked_at,sent_at:r.sent_at,receipt:r.receipt};
+      rememberStep("check",JSON.stringify(ref));
+    }
+    box.innerHTML = renderBuyerResult(sku,index,r,false);
   } catch (_) {
     if (ref !== lastCheck) return;
     box.innerHTML = '<h3>买家端验证 · ' + esc(sku) + '</h3><p>买家端结果待核验，发布回执已保留。请勿重复发送。</p>' +
@@ -1333,10 +1353,16 @@ function lockPublicationSelection(locked) {
   var batch = $("pub-submit");
   if (batch) batch.disabled = locked;
 }
-function showPublicationResult(html) {
+var showBuyerChecks = false;
+function publicationPanel() {
+  var includeChecks = publicationResult ? showBuyerChecks : !resumeDraft;
+  return publicationResult + (includeChecks ? verificationHint() : "");
+}
+function showPublicationResult(html, includeChecks) {
   publicationResult = html;
+  showBuyerChecks = !!includeChecks;
   var result = $("publication-result");
-  if (result) result.innerHTML = html;
+  if (result) result.innerHTML = publicationPanel();
 }
 function resetPublication() {
   if (publicationBusy) return;
@@ -1346,12 +1372,14 @@ function resetPublication() {
   rememberStep("publication", "");
   rememberStep("sku", "");
   lockPublicationSelection(false);
-  showPublicationResult(verificationHint());
+  showPublicationResult("");
 }
 function renderPublicationReceipts(receipts, heading, counts) {
   var rows = (receipts || []).map(function (r) {
     var label = r.status === "succeeded" ? "已确认" : r.status === "pending" ? "待确认" : "失败";
-    return "<tr><td>" + esc(r.sku) + "</td><td>" + esc(label) + "</td><td>" + esc(r.code || r.listing_id || "-") + "</td></tr>";
+    var detail = r.code === "LISTING_INACTIVE" ? "商品已撤回或暂停，本次发布已停止。请先在商品管理中核对状态，恢复后重新预览。" :
+      r.code === "PUBLISH_UNCERTAIN" ? "尚未收到明确回执，请仅核对发布结果，不要重复发布。" : r.code || r.listing_id || "-";
+    return "<tr><td>" + esc(r.sku) + "</td><td>" + esc(label) + "</td><td>" + esc(detail) + "</td></tr>";
   }).join("");
   return "<h3>" + esc(heading) + "</h3>" + (counts ? "<p>" + esc(counts) + "</p>" : "") +
     '<div class="table-scroll"><table><tr><th>SKU</th><th>结果</th><th>说明</th></tr>' + rows + "</table></div>";
@@ -1555,7 +1583,7 @@ function renderProducts(items, publication) {
     '<a href="/merchant/product-help.html" target="_blank" rel="noopener">使用说明</a></div><div id="presult" aria-live="polite"></div>';
   var publishControls = canPublish
     ? (known && list.length > 0 ? '<button type="button" class="act" id="pub-submit" onclick="publishProducts()">预览待发布商品</button>' : '') +
-      '<div id="publication-result" role="status">' + (publicationResult || (lastCheck && !resumeDraft ? verificationHint() : "")) + '</div>'
+      '<div id="publication-result" role="status">' + publicationPanel() + '</div>'
     : "";
   var truncated = pub.truncated ? '<p class="muted">此处仅显示前 ' + list.length + ' 件商品。发布预览会检查全表，缺类目的商品会单独列出，不影响其他商品。</p>' : '';
   return '<section class="card">' + trialControls(!list.length) + importControls + '<div id="pub-first">' + singleStep(list, pub) + '</div><h2>商品列表（' + list.length + '）</h2>' + truncated + summary +
@@ -2583,7 +2611,9 @@ function publicationRecoveryControls() {
     '<button type="button" class="act" onclick="resetPublication()">返回商品列表</button>';
 }
 function presentPublication(draft, receipts, heading, counts) {
-  var done = receipts.length === draft.items.length && receipts.every(function(r) { return r.status === "succeeded"; });
+  var done = receipts.length === draft.items.length && receipts.every(function(r) {
+    return r.status === "succeeded" || (r.status === "failed" && r.code === "LISTING_INACTIVE");
+  });
   var uncertain = needsReconciliation(receipts), expired = publicationExpired(draft);
   var attempted = !!counts || receipts.some(function(r) { return r.status !== "pending" || r.code; });
   var html = renderPublicationReceipts(receipts,heading,counts);
@@ -2597,13 +2627,16 @@ function presentPublication(draft, receipts, heading, counts) {
     rememberStep("publication", "");
     rememberStep("sku", "");
     if (!done) html += "<p>预览已过期，请核实回执后再预览。</p>";
+    if (receipts.some(function(r) { return r.code === "LISTING_INACTIVE"; })) {
+      html += '<button type="button" class="act" onclick="resetPublication()">返回商品列表</button>';
+    }
   } else if (attempted) {
     html += publicationRecoveryControls();
   } else {
     html = "<p>已找回未提交的预览，请核对后再确认。</p>" +
       renderPublicationPreview({draft:draft,single:draft.items.length === 1});
   }
-  showPublicationResult(html + verificationHint());
+  showPublicationResult(html, true);
   lockPublicationSelection(!!publicationDraft);
 }
 async function commitPublication() {
@@ -2631,8 +2664,8 @@ async function commitPublication() {
   } catch (err) {
     if (draft !== publicationDraft) return;
     showPublicationResult("<p>" + esc(err.message) + "</p>" +
-      (publicationReceipts.length ? renderPublicationReceipts(publicationReceipts,"上次发布回执") + verificationHint() : "") +
-      publicationRecoveryControls());
+      (publicationReceipts.length ? renderPublicationReceipts(publicationReceipts,"上次发布回执") : "") +
+      publicationRecoveryControls(), publicationReceipts.length > 0);
   } finally { publicationBusy = false; }
 }
 function checkPublication() { return readPublication(viewSequence, false); }
