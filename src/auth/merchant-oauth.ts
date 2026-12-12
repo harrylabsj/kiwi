@@ -77,6 +77,8 @@ export function workbuddyCallbackUri(source: string): string {
 export interface OAuthCallbackPolicy {
   expectedCallbackUri?: string;
   allowLoopbackFallback?: boolean;
+  /** 只供 WorkBuddy 商家共享网关启用。已有显式回调配置时仍按配置锁定。 */
+  allowWorkBuddyCloud?: boolean;
 }
 
 /** 解析生效的期望回调地址（显式配置优先，否则按 source 派生）。 */
@@ -85,6 +87,32 @@ export function expectedCallbackUri(
   policy: OAuthCallbackPolicy = {},
 ): string {
   return policy.expectedCallbackUri ?? workbuddyCallbackUri(connectorSource);
+}
+
+/**
+ * WorkBuddy 开放平台的远程连接器会从云端动态注册 HTTPS 回调。
+ * https://open.workbuddy.cn/docs/connector （授权服务端加白）
+ * 只在注册时检查厂商域名。注册后仍按该客户端登记的整条 URI 精确匹配。
+ * client_name 是自报元数据，不能用来替代店主登录、同意、scope 或 PKCE。
+ */
+function workBuddyCloudCallback(uri: string, clientName: unknown): boolean {
+  if (clientName !== "WorkBuddy Connector" && clientName !== "CodeBuddy") return false;
+  // 只允许规范的 HTTPS URL 和回调路径，拒绝重定向参数、转义分隔符与非默认端口。
+  if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9_./~-]+$/.test(uri)) return false;
+  try {
+    const url = new URL(uri);
+    if (url.href !== uri || url.pathname.includes("//")) return false;
+    const host = url.hostname;
+    if (host.length > 253 || !host.split(".").every(label =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
+    )) return false;
+    const permittedHost = host === "copilot.tencent.com"
+      || host === "staging-codebuddy.tencent.com"
+      || [".workbuddy.cn", ".codebuddy.cn", ".workbuddy.ai"].some(suffix => host.endsWith(suffix));
+    return permittedHost && /(?:^|[/_-])callback(?:[/_-]|$)/i.test(url.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** redirect_uri 白名单判定：期望回调（source 派生或显式配置） 或 http loopback 回退。 */
@@ -944,12 +972,15 @@ export class MerchantOAuthServer {
       if ((uri as string).length > 2048) {
         return oauthError(400, "invalid_redirect_uri", "redirect_uri 过长");
       }
-      if (!isAllowedRedirectUri(uri, this.connectorSource, this.callbackPolicy)) {
+      const cloud = this.merchantId === undefined && this.connectorSource === "kiwi-merchant"
+        && this.callbackPolicy.allowWorkBuddyCloud === true
+        && this.callbackPolicy.expectedCallbackUri === undefined
+        && workBuddyCloudCallback(uri, input.client_name);
+      if (!cloud && !isAllowedRedirectUri(uri, this.connectorSource, this.callbackPolicy)) {
         return oauthError(
           400,
           "invalid_redirect_uri",
-          `redirect_uri 不在白名单（期望 ${expectedCallbackUri(this.connectorSource, this.callbackPolicy)}` +
-            `${this.callbackPolicy.allowLoopbackFallback === false ? "，不允许 loopback 回退" : " 或 http loopback"}）：${uri}`,
+          "redirect_uri 不在此连接器的回调白名单中",
         );
       }
     }

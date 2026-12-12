@@ -183,6 +183,15 @@ kiwi merchant gateway serve \
 - 令牌只经该页面提交（不进对话/模型），落库前 AES-256-GCM 加密；解绑即删除地址与凭据，目录资料不受影响。
 - 服务单元见 `deploy/gateway/kiwi-gateway.service.template`（把 `__PREFIX__` / `__PUBLIC_URL__` / `__CATALOG_URL__` 替换后安装）。
 
+### WorkBuddy 云端连接自测
+
+WorkBuddy 的[动态注册说明](https://open.workbuddy.cn/docs/connector)规定由平台生成 HTTPS 回调。商家连接器 v1.3.0 的自测需在新版网关生效后进行。桌面私有协议和本机回调继续可用。
+
+- 仅为公网入口 `https://merchant.kiwi.harrylabsj.com` 的共享 `kiwi-merchant` 连接器启用云端回调。显式指定 `--callback-uri` 时仍按原配置限制。自托管实例和买家连接器不启用。
+- 动态注册客户端名须为 `WorkBuddy Connector` 或 `CodeBuddy`。仅接受平台列明的五组主机，限制为规范 HTTPS 回调路径，排除用户信息、自定义端口、查询参数和片段。一次提交中任一地址不合规则整组拒绝。
+- 域名规则只在登记回调时使用。完成登录和店主同意后，授权和换码都必须精确匹配该客户端已经登记的地址并通过 PKCE 校验。应用级的登录回调仍单独管理。
+- 发布时用原连接器的「更新版本」进入「连接自测」，用专用测试店验证。自测成功后再核对连接器 ID、八个工具和可见范围并提交。不要将授权码或登录链接写入发布记录。
+
 ## 5. 商家实例配置
 
 ```sh
