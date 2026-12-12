@@ -50,7 +50,7 @@ describe("export-shopping-cli-products", () => {
 
   it("导出的 CSV 可直接通过 Kiwi 导入校验（含 BOM/表头/字段映射/默认有效期）", () => {
     const rows = [
-      shoppingCliRow({ description: '含充电盒, 质保一年' }),
+      shoppingCliRow({ category: '数码, 音频', description: '含充电盒, 质保一年' }),
       shoppingCliRow({ sku: "SC-002", title: "有线耳机", price: 49.5, stock: 0, updated_at: "2026-08-01T08:00:00Z", description: "" }),
     ];
     const { csv } = buildShoppingCliExportCsv(rows, { now: () => FIXED_NOW, validDays: 365 });
@@ -65,6 +65,7 @@ describe("export-shopping-cli-products", () => {
       price: 199,
       stock: 500,
       supply_note: "含充电盒, 质保一年",
+      category: "数码, 音频",
       updated_at: "2026-09-20T10:00:00.000Z",
       valid_until: "2027-09-28T23:59:59.000Z",
       status: "active",
