@@ -95,23 +95,35 @@ export function expectedCallbackUri(
  * 只在注册时检查厂商域名。注册后仍按该客户端登记的整条 URI 精确匹配。
  * client_name 是自报元数据，不能用来替代店主登录、同意、scope 或 PKCE。
  */
-function workBuddyCloudCallback(uri: string, clientName: unknown): boolean {
-  if (clientName !== "WorkBuddy Connector" && clientName !== "CodeBuddy") return false;
+function workBuddyCallbackRejection(
+  uri: string,
+  clientName: unknown,
+): "client_name" | "scheme" | "query" | "fragment" | "format" | "host" | "path" | undefined {
+  if (clientName !== "WorkBuddy Connector" && clientName !== "CodeBuddy") return "client_name";
+  if (!uri.startsWith("https://")) return "scheme";
+  if (uri.includes("?")) return "query";
+  if (uri.includes("#")) return "fragment";
   // 只允许规范的 HTTPS URL 和回调路径，拒绝重定向参数、转义分隔符与非默认端口。
-  if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9_./~-]+$/.test(uri)) return false;
+  if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9_./~-]+$/.test(uri)) return "format";
   try {
     const url = new URL(uri);
-    if (url.href !== uri || url.pathname.includes("//")) return false;
+    if (url.href !== uri || url.pathname.includes("//")) return "format";
     const host = url.hostname;
     if (host.length > 253 || !host.split(".").every(label =>
       /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
-    )) return false;
+    )) return "host";
     const permittedHost = host === "copilot.tencent.com"
       || host === "staging-codebuddy.tencent.com"
       || [".workbuddy.cn", ".codebuddy.cn", ".workbuddy.ai"].some(suffix => host.endsWith(suffix));
-    return permittedHost && /(?:^|[/_-])callback(?:[/_-]|$)/i.test(url.pathname);
+    if (!permittedHost) return "host";
+    // 质量评测使用 CodeBuddy 的商家专用 connect 路由，发布自测仍走 callback。
+    const evaluation = clientName === "CodeBuddy"
+      && /^[a-z0-9-]+\.workbuddy\.cn$/.test(host)
+      && /^\/(?:[A-Za-z0-9_.~-]+\/){3}connector\/oauth\/kiwi-merchant\/connect$/.test(url.pathname);
+    if (evaluation) return undefined;
+    return /(?:^|[/_-])callback(?:[/_-]|$)/i.test(url.pathname) ? undefined : "path";
   } catch {
-    return false;
+    return "format";
   }
 }
 
@@ -972,16 +984,16 @@ export class MerchantOAuthServer {
       if ((uri as string).length > 2048) {
         return oauthError(400, "invalid_redirect_uri", "redirect_uri 过长");
       }
-      const cloud = this.merchantId === undefined && this.connectorSource === "kiwi-merchant"
+      if (isAllowedRedirectUri(uri, this.connectorSource, this.callbackPolicy)) continue;
+      const cloudEnabled = this.merchantId === undefined && this.connectorSource === "kiwi-merchant"
         && this.callbackPolicy.allowWorkBuddyCloud === true
-        && this.callbackPolicy.expectedCallbackUri === undefined
-        && workBuddyCloudCallback(uri, input.client_name);
-      if (!cloud && !isAllowedRedirectUri(uri, this.connectorSource, this.callbackPolicy)) {
-        return oauthError(
-          400,
-          "invalid_redirect_uri",
-          "redirect_uri 不在此连接器的回调白名单中",
-        );
+        && this.callbackPolicy.expectedCallbackUri === undefined;
+      const message = "redirect_uri 不在此连接器的回调白名单中";
+      if (!cloudEnabled) return oauthError(400, "invalid_redirect_uri", message);
+      const reason = workBuddyCallbackRejection(uri, input.client_name);
+      // 质量评测页仅展示注册失败原因。只返回固定分类，不回显客户端名、地址或参数。
+      if (reason !== undefined) {
+        return oauthError(400, "invalid_redirect_uri", `${message} [${reason}]`);
       }
     }
     const client = this.store.registerClient({

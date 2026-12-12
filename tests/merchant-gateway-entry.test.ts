@@ -9,7 +9,7 @@
  * 失败路径：商家在目录拒绝（access_denied）、兑换失败（server_error）、
  * resume 被指向站外（400）、无 token 调用（401 + resource_metadata）。
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -30,6 +30,8 @@ import {
   type GatewayEntryServerHandle,
 } from "../src/merchant-gateway/entry-server.js";
 import { InstanceRegistrationStore } from "../src/merchant-gateway/instance-registration.js";
+import { MerchantPublicationClient } from "../src/merchant-gateway/catalog-publications.js";
+import { buildCatalogTools } from "../src/merchant-gateway/catalog-tools.js";
 import { GatewayCredentialVault } from "../src/merchant-gateway/credential-vault.js";
 import { TenantBackendRegistry } from "../src/merchant-gateway/tenant-registry.js";
 
@@ -194,7 +196,7 @@ function entryTools(boundMerchantId: string) {
   };
 }
 
-async function startEntry(): Promise<EntryStack> {
+async function startEntry({ workBuddyCloud = false } = {}): Promise<EntryStack> {
   const dir = mkdtempSync(path.join(tmpdir(), "kiwi-gateway-entry-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const db = new DatabaseSync(path.join(dir, "oauth.sqlite"));
@@ -224,7 +226,8 @@ async function startEntry(): Promise<EntryStack> {
       resource: `${issuer}/mcp`,
       connectorSource: "kiwi-merchant",
       multiMerchant: true,
-      scopes: ["catalog:read", "catalog:write"],
+      scopes: ["catalog:read", "catalog:write", "merchant:read", "merchant:write"],
+      callbackPolicy: { allowWorkBuddyCloud: workBuddyCloud },
       loginPath: "/connect",
     }),
     sessions: new MerchantAdminSessions({ db }),
@@ -261,7 +264,7 @@ async function startEntry(): Promise<EntryStack> {
         };
       },
     },
-    credentials: {
+    credentials: workBuddyCloud ? vault : {
       put: (merchantId, token, expiresAt) => {
         credentials.set(merchantId, { token, expiresAt });
       },
@@ -270,7 +273,16 @@ async function startEntry(): Promise<EntryStack> {
         credentials.delete(merchantId);
       },
     },
-    toolsFor: (authorization) => entryTools(authorization?.merchant_id ?? ""),
+    toolsFor: (authorization) => {
+      const merchantId = authorization?.merchant_id ?? "";
+      if (!workBuddyCloud) return entryTools(merchantId);
+      if (!merchantId) return undefined;
+      return buildCatalogTools(merchantId, {
+        client: new MerchantPublicationClient({ baseUrl: catalog.url }),
+        credentials: vault,
+        portalBaseUrl: catalog.url,
+      });
+    },
     host: "127.0.0.1",
     port,
   });
@@ -287,13 +299,19 @@ export interface BindResult {
 }
 
 /** 走到「已建立商家会话 + 已同意授权 + 拿到 token」为止的完整客户端流程。 */
-async function connectAndAuthorize(stack: EntryStack): Promise<BindResult> {
+async function connectAndAuthorize(
+  stack: EntryStack,
+  {
+    redirectUri = workbuddyCallbackUri("kiwi-merchant"),
+    scope = "catalog:read catalog:write",
+    clientName = "WorkBuddy",
+  } = {},
+): Promise<BindResult> {
   const { issuer } = stack;
-  const redirectUri = workbuddyCallbackUri("kiwi-merchant");
   const reg = await fetch(`${issuer}/oauth/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "WorkBuddy", redirect_uris: [redirectUri] }),
+    body: JSON.stringify({ client_name: clientName, redirect_uris: [redirectUri] }),
   });
   expect(reg.status).toBe(201);
   const client = (await reg.json()) as { client_id: string };
@@ -301,7 +319,7 @@ async function connectAndAuthorize(stack: EntryStack): Promise<BindResult> {
     response_type: "code",
     client_id: client.client_id,
     redirect_uri: redirectUri,
-    scope: "catalog:read catalog:write",
+    scope,
     state: "wb-state",
     code_challenge: CODE_CHALLENGE,
     code_challenge_method: "S256",
@@ -350,7 +368,10 @@ async function connectAndAuthorize(stack: EntryStack): Promise<BindResult> {
     redirect: "manual",
   });
   expect(submit.status).toBe(302);
-  const code = new URL(submit.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const redirect = new URL(submit.headers.get("location") ?? "");
+  expect(redirect.searchParams.get("state")).toBe("wb-state");
+  expect(redirect.href.split("?")[0]).toBe(redirectUri);
+  const code = redirect.searchParams.get("code") ?? "";
   expect(code).not.toBe("");
 
   // 6. 换 token。
@@ -365,7 +386,9 @@ async function connectAndAuthorize(stack: EntryStack): Promise<BindResult> {
       code_verifier: CODE_VERIFIER,
     }).toString(),
   });
-  const tokenBody = (await token.json()) as { access_token?: string; error?: string };
+  expect(token.status).toBe(200);
+  const tokenBody = (await token.json()) as { access_token?: string; scope: string };
+  expect(tokenBody.scope).toBe(scope);
   return {
     clientId: client.client_id,
     redirectUri,
@@ -547,6 +570,31 @@ describe("商家连接器入口：连接与授权闭环", () => {
       (called.body.result as { content: Array<{ text: string }> }).content[0]?.text ?? "{}",
     ) as { merchant_id?: string };
     expect(payload.merchant_id).toBe(MERCHANT_ID);
+  });
+
+  it.each([
+    ["WorkBuddy Connector", "https://copilot.tencent.com/api/v2/mcp/oauth/callback"],
+    ["CodeBuddy", "https://quality.workbuddy.cn/one/two/three/connector/oauth/kiwi-merchant/connect"],
+  ])("%s HTTPS 回调完成授权后，按连接器声明的权限发现全部目录工具", async (clientName, redirectUri) => {
+    const bundle = path.resolve("integrations/hosts/workbuddy/kiwi-merchant-gateway-connector");
+    const meta = JSON.parse(readFileSync(path.join(bundle, "connector-meta.json"), "utf8"));
+    const mcp = JSON.parse(readFileSync(path.join(bundle, "mcp.json"), "utf8"));
+    const { scopes } = meta.server_auth.data.mcp_oauth;
+    expect(scopes).toBe("catalog:read catalog:write");
+    const stack = await startEntry({ workBuddyCloud: true });
+    // 回跳由测试客户端截获，目录和网关均仅在本机运行。
+    const bound = await connectAndAuthorize(stack, {
+      clientName,
+      redirectUri,
+      scope: scopes,
+    });
+    expect(stack.vault.get(MERCHANT_ID)?.token).toBe("cmt_test-credential");
+    const listed = await mcpRequest(stack.issuer, bound.accessToken, "tools/list");
+    expect(listed.status).toBe(200);
+    const { tools } = listed.body.result as { tools: unknown[] };
+    expect(mcp.tools).toHaveLength(8);
+    expect(tools).toHaveLength(mcp.tools.length);
+    expect(tools).toEqual(expect.arrayContaining(mcp.tools));
   });
 
   it("无 token 调用 /mcp 返回 401 并指引 resource_metadata", async () => {
