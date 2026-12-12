@@ -65,6 +65,21 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
       assert.match(draft.reply,/250\.00 元/);
       assert.equal(draft.paste,'商品名\t单价\t单位\t类目\n中性笔\t2.50\t支\t文具');
     }
+    const gateway=join(out,'oc_0053ad85c92a6587-v1.3.0.zip');
+    const readGatewayJson=file=>{
+      const entry=spawnSync('unzip',['-p',gateway,file],{encoding:'utf8'});
+      assert.equal(entry.status,0,entry.stderr);
+      return JSON.parse(entry.stdout);
+    };
+    const meta=readGatewayJson('connector-meta.json');
+    const mcp=readGatewayJson('mcp.json');
+    assert.equal(meta.source,'kiwi-merchant');
+    assert.equal(meta.auth_mode,'server-side');
+    assert.deepEqual(meta.server_auth,{
+      auth_type:'mcp_oauth',
+      data:{mcp_oauth:{server_url:mcp.mcpServers[meta.source].url,scopes:'catalog:read catalog:write'}}
+    });
+    assert.equal(mcp.tools.length,8);
     const quoteDir=join(temp,'quote-018');
     const quoteArchive=join(out,'oe_a2d0c6cc725719bd-v0.1.8.zip');
     const extracted=spawnSync('unzip',['-q',quoteArchive,'-d',quoteDir],{encoding:'utf8'});

@@ -222,10 +222,10 @@
       "id": "oc_0053ad85c92a6587",
       "name": "Kiwi商家运营",
       "platform_version": "1.3.0",
-      "observed_state": "Uploaded to WorkBuddy on 2026-12-12. Connection self-test pending.",
+      "observed_state": "Server-side OAuth package parsed by WorkBuddy on 2026-12-12. Check the release ledger for self-test and review status.",
       "source": "kiwi-merchant-gateway-connector",
       "source_version": "1.3.0",
-      "mapping": "adds explicit activation and receipt timestamps; verify asset ID before upload",
+      "mapping": "Adds activation and receipt timestamps. Requests only the two catalog scopes via WorkBuddy dynamic OAuth registration.",
       "bundle_mode": "native-package",
       "builder": "package-gateway-connector.mjs"
     },

@@ -65,7 +65,7 @@ function bilingual(value, field) {
 const meta = readJson("connector-meta.json");
 assert.equal(meta.source, "kiwi-merchant", "通用商家连接器 source 须为 kiwi-merchant");
 assert.equal(meta.type, "mcp");
-assert(!("auth_mode" in meta), "OAuth 包省略 auth_mode（走平台内置 OAuth 流程）");
+assert.equal(meta.auth_mode, "server-side", "远程网关须由 WorkBuddy 发起服务端 OAuth");
 assert(/^\d+\.\d+\.\d+$/.test(meta.version), "version 必须语义化");
 assert(
   /^\d+\.\d+\.\d+$/.test(meta.minWorkbuddyVersion),
@@ -91,6 +91,16 @@ assert(/^[a-z0-9-]+$/.test(serverName), "mcpServers 键名必须 kebab-case");
 assert.equal(server.type, "streamableHttp");
 assert.equal(server.timeout, 30000, "timeout 30000（30s 上限）");
 assert(!("headers" in server), "OAuth 包不得配置 Authorization 头（走 OAuth 流程）");
+// https://open.workbuddy.cn/docs/connector — 动态注册由平台完成，包内不预填客户端信息。
+assert.equal(serverName, meta.source, "MCP 服务名须与连接器来源一致");
+assert.deepEqual(
+  meta.server_auth,
+  {
+    auth_type: "mcp_oauth",
+    data: { mcp_oauth: { server_url: server.url, scopes: "catalog:read catalog:write" } },
+  },
+  "server_auth 必须使用同一网关的动态 OAuth，只申请目录读写权限",
+);
 
 let parsedUrl;
 try {
@@ -104,6 +114,7 @@ assert.equal(parsedUrl.protocol, "https:", "url 必须 https");
 assert.equal(parsedUrl.pathname, "/mcp", "url 路径必须是 /mcp");
 assert.equal(parsedUrl.search, "", "url 不得携带查询串");
 assert.equal(parsedUrl.username, "", "url 不得内嵌凭据");
+assert.equal(server.url, `https://${parsedUrl.hostname}/mcp`, "只允许标准网关地址");
 assert(
   !FORBIDDEN_INSTANCE_HOSTS.has(parsedUrl.hostname) && !parsedUrl.hostname.endsWith(".veyquo.com"),
   `url 指向商家自有实例域名（${parsedUrl.hostname}）；通用商家入口必须是网关地址`,
