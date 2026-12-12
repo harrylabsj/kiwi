@@ -193,7 +193,8 @@ async function mount(options: MountOptions = {}) {
         posts.push({path,body});
         if (path.endsWith("/buyer-check")) {
           if (options.buyerFailed) return Response.json({}, {status:503});
-          return Response.json({sku:body["sku"],search:"found",inquiry:body["confirm_test_inquiry"] ? "received" : "not_sent",checked_at:"2026-12-01T00:00:00Z"});
+          const listing = RECEIPT.results.find(r => r.sku === body["sku"]);
+          return Response.json({sku:body["sku"],listing_id:listing?.listing_id,search:"found",inquiry:body["confirm_test_inquiry"] ? "received" : "not_sent",checked_at:"2026-12-01T00:00:00Z"});
         }
         if (options.reconcileFailed) return Response.json({message:"核对失败"}, {status:503});
         return Response.json({draft:options.draft ?? DRAFT, found:true, receipts:options.reconciled ?? RECEIPT.results});
@@ -478,7 +479,9 @@ describe("按店主和绑定续办发布", () => {
     options.statusFailed = true;
     await runInContext("commitPublication()",m.context);
     expect(m.elements["publication-result"]!.innerHTML).toContain("买家端验证 · SKU-1");
-    expect(m.elements["publication-result"]!.innerHTML).toContain("LISTING_INACTIVE");
+    expect(m.elements["publication-result"]!.innerHTML).toContain("已撤回或暂停");
+    expect(m.elements["publication-result"]!.innerHTML).not.toContain("LISTING_INACTIVE");
+    expect(m.elements["publication-result"]!.innerHTML).not.toContain("继续本次发布");
     expect(m.elements["pub-summary"]!.innerHTML).toContain("暂不可读取");
     await runInContext("commitPublication()",m.context);
     expect(m.posts).toHaveLength(2);
@@ -490,6 +493,57 @@ describe("按店主和绑定续办发布", () => {
     await runInContext("viewRecentPublication()",n.context);
     expect(n.elements["publication-result"]!.innerHTML).toContain("仅核对发布结果");
     expect(n.posts).toHaveLength(0);
+  });
+
+  it("撤回后停止重试并解除预览锁，但批次里仍有可重试项时允许继续", async () => {
+    const inactive = {sku:"SKU-1",status:"failed",code:"LISTING_INACTIVE"};
+    const m = await mount({recentDraft:DRAFT.draft_id, draft:{...DRAFT,items:DRAFT.items.slice(0,1)}, receipts:[inactive],
+      published:[{sku:"SKU-1",publication_state:"WITHDRAWN"}]});
+    await runInContext("views.products()",m.context);
+    await runInContext("viewRecentPublication()",m.context);
+    const html = m.elements["publication-result"]!.innerHTML;
+    expect(html).toContain("已撤回或暂停");
+    expect(html).toContain("返回商品列表");
+    expect(html).not.toContain("commitPublication()");
+    expect(runInContext("[publicationDraft,resumeDraft]",m.context)).toEqual([null,""]);
+    await runInContext("commitPublication()",m.context);
+    expect(m.posts).toHaveLength(0);
+    const retry = await mount({recentDraft:DRAFT.draft_id,receipts:[inactive,{sku:"SKU-2",status:"pending"}]});
+    await runInContext("views.products()",retry.context);
+    await runInContext("viewRecentPublication()",retry.context);
+    expect(retry.elements["publication-result"]!.innerHTML).toContain("继续本次发布");
+  });
+
+  it("对账插入另一成功项后按版本恢复原商品核对结果和时间，不重查、不串项", async () => {
+    const draft = {...DRAFT, items:DRAFT.items.map(item => ({...item, listing_digest:"sha256:"+"a".repeat(64)}))};
+    const options = {scope:"scope",storage:new Map<string,string>(),recentDraft:DRAFT.draft_id,draft,
+      receipts:[{...uncertain,sku:"SKU-1"},RECEIPT.results[1]!]};
+    const m = await mount(options);
+    await runInContext("views.products()",m.context);
+    await runInContext("viewRecentPublication()",m.context);
+    const result = m.elements["publication-result"]!;
+    expect(result.innerHTML).not.toContain("PUBLISH_UNCERTAIN");
+    await runInContext("checkBuyer(false,0)",m.context);
+    expect(await runInContext("views.products()",m.context)).toContain("上次核对：买家搜索已命中本店商品");
+    await runInContext("reconcilePublication()",m.context);
+    const time = new Date("2026-12-01T00:00:00Z").toLocaleString();
+    expect(result.innerHTML).toContain("搜索核对时间 " + time);
+    expect(result.innerHTML).toMatch(/SKU-1<\/h3>.*待核验.*SKU-2<\/h3>.*买家搜索已命中本店商品/);
+    expect(result.innerHTML).toContain("checkBuyer(false,1)");
+    expect(m.posts.map(p=>p.path)).toEqual([path+"/buyer-check",path+"/reconcile"]);
+    const restored = await mount(options);
+    expect(await runInContext("views.products()",restored.context)).toContain("搜索核对时间 " + time);
+    expect(restored.posts).toHaveLength(0);
+    const changed = await mount({...options,scope:"new-scope"});
+    expect(await runInContext("views.products()",changed.context)).not.toContain(time);
+    for (const change of ["listing", "digest"]) {
+      const n = await mount({...options,storage:new Map(options.storage),
+        draft: change === "digest" ? {...draft,items:draft.items.map(item=>({...item,listing_digest:"sha256:"+"b".repeat(64)}))} : draft,
+        receipts: change === "listing" ? RECEIPT.results.map(r=>({...r,listing_id:"other"})) : RECEIPT.results});
+      await runInContext("views.products()",n.context);
+      await runInContext("viewRecentPublication()",n.context);
+      expect(n.elements["publication-result"]!.innerHTML).not.toContain(time);
+    }
   });
 
   it("更新商品表、预览过期后仍能仅核对实际待确认项，失败保留回执，永不重发", async () => {
