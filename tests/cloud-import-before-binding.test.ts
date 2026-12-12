@@ -30,6 +30,7 @@ import { MutableServiceState } from "../src/http/merchant-management/service-sta
 import {
   bindProductTableToCatalog,
   commitProductTable,
+  ensureInitialEmptyProductTable,
   createFileProductSource,
   loadProductTableSnapshot,
   type CloudProductTable,
@@ -115,6 +116,7 @@ let server: Server;
 let base: string;
 
 beforeAll(async () => {
+  ensureInitialEmptyProductTable(productsFile, OWNER);
   server = createServer(createMerchantManagementApiHandler(options));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -218,6 +220,13 @@ describe("WP17 语义统一：绑定前导入 → 绑定 → 可报价", () => {
     expect((await postJson("/merchant/api/v1/products/import-drafts",auth,{table:data.table,source_digest:"stale"})).status).toBe(409);
     expect((await postJson("/merchant/api/v1/products/import-drafts",auth,{table:data.table,source_digest:data.source_digest})).status).toBe(200);
     expect(options.productsImport!.currentTable().records).toHaveLength(0);
+    const second = await login();
+    const res = await fetch(base + "/merchant/api/products?limit=100", {headers:{cookie:second.cookie}});
+    expect(res.status).toBe(200);
+    const restored = await res.json() as {pending_product: {table:CloudProductTable}};
+    expect(restored.pending_product.table.products).toEqual(data.table.products);
+    expect(options.drafts.latestProduct(OWNER, "admin:other")).toBeUndefined();
+    expect(options.drafts.latestProduct("other", "admin:" + OWNER)).toBeUndefined();
   });
   it("绑定前：import-parse 产物只带 runtime_owner_id；伪造 merchant_id 被服务端剥离；导入即保存但不可报价", async () => {
     const auth = await login();
@@ -293,6 +302,24 @@ describe("WP17 语义统一：绑定前导入 → 绑定 → 可报价", () => {
     expect(createFileProductSource({ file: productsFile, merchantId: OWNER }).describeSku("BIND-001"))
       .toEqual({ available: false, code: "CATALOG_BINDING_REQUIRED" });
     expect((await fetch(base + "/merchant/api/products")).status).toBe(401);
+  });
+
+  it("更新明确指出价格和库存的覆盖，原库存 0 与未知分开标注", async () => {
+    const auth = await login();
+    const original = JSON.parse(readFileSync(productsFile, "utf8")) as CloudProductTable;
+    const rows = original.products.map(p => ({ ...p, price: 10, stock:undefined }));
+    const result = await postJson("/merchant/api/v1/products/import-drafts", auth, {table:{...original,products:rows}});
+    expect(result.status).toBe(200);
+    expect(result.json.preview).toMatchObject({
+      stock_cleared:["BIND-001","BIND-002"],
+      changes:[
+        {sku:"BIND-001",prior_stock:5,prior_price:29.9,fields:expect.arrayContaining(["price","stock"])},
+        {sku:"BIND-002",prior_stock:0,prior_price:3.5,fields:expect.arrayContaining(["price","stock"])},
+      ],
+    });
+    expect(JSON.parse(readFileSync(productsFile,"utf8"))).toEqual(original);
+    const changed = await fetch(base + "/merchant/api/products?limit=100", {headers:{cookie:auth.cookie}});
+    expect(await changed.json()).not.toHaveProperty("pending_product");
   });
 
   it("绑定：Catalog 确认后商品表盖确认 merchant_id，即刻可报价", async () => {

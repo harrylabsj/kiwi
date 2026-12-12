@@ -1,14 +1,15 @@
 # kiwi-merchant-gateway-connector — 商家连接器（「Kiwi 商家运营」）包
 
-状态：WP22 准备 v1.2.0 送审候选包（7 个目录工具，含 `kiwi_catalog_get_service_status`）；尚未上传 WorkBuddy、尚无 v1.2.0 资产 ID。历史 v1.1.1 资产 `oc_0053ad85c92a6587` 状态需在平台核对，不能视为 v1.2.0 审核通过。详见[上架素材包](../../../../docs/merchant-buddy/merchant-connector-submission-pack.md)。
+本地候选 v1.3.0 增加开通记录工具，8 个目录工具已配套。历史 v1.2.0 的 7 个工具和原资产 ID 以仓库记录与平台核对为准。本候选尚未上传。
 
-> **版本迁移记录**：原 v1.0.0 包只有 5 个工具。同 ID 重传 v1.1.0 未持久化；之后创建的新资产也已撤回。历史 v1.1.1 曾使用当时新资产 ID；WP22 当前准备 v1.2.0 新候选，需平台生成新 ID；WorkBuddy 用户侧工具可见性仍待审核通过后验证。
+升级时保留原 OAuth 来源。若平台要求新资产 ID，核对新绑定后再导入应用配置。旧连接器仍可只读查询，缺失的验证数据保持待核验。
 
-指向 **Kiwi 商家连接器网关**（多商家共享入口，`https://merchant.kiwi.harrylabsj.com/mcp`，远程 HTTPS MCP + OAuth）。商家在 OAuth 授权页完成目录注册/登录后，网关按已验证 `merchant_id` 提供目录能力（本包静态声明的 7 个工具）：
+指向 **Kiwi 商家连接器网关**（多商家共享入口，`https://merchant.kiwi.harrylabsj.com/mcp`，远程 HTTPS MCP + OAuth）。商家在 OAuth 授权页完成目录注册/登录后，网关按已验证 `merchant_id` 提供目录能力（本包静态声明的 8 个工具）：
 
 | 工具 | 用途 |
 | --- | --- |
-| `kiwi_catalog_get_service_status` | **服务状态**：开通进度、名片发布/验证级别、心跳新鲜度及商品已用/总名额；只有名片已发布且心跳新鲜才可称为「已上线」 |
+| `kiwi_catalog_begin_launch` | 店主选择开通后记录首次进入和套餐接待能力。无商品、部署或发布权限 |
+| `kiwi_catalog_get_service_status` | **服务状态**：开通进度、名片发布/验证级别、心跳新鲜度及商品已用/总名额；分别显示首发、实际搜索、测试询价回执和首次真实询价的时间。暂停时优先说明暂停 |
 | `kiwi_catalog_get_merchant_profile` | 连接状态与公开资料管理入口 |
 | `kiwi_catalog_get_merchant_stats` | **经营汇总**：关注者总数 + 公开资料总浏览量 + 各资料的状态与浏览量（匿名聚合：无身份、无名单、无群发通道） |
 | `kiwi_catalog_save_publication_draft` | 保存私有草稿 |
@@ -30,7 +31,7 @@
 
 ```sh
 node integrations/hosts/workbuddy/package-gateway-connector.mjs --check
-node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/kiwi-merchant-gateway-1.2.0.zip
+node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/kiwi-merchant-gateway-1.3.0.zip
 ```
 
 脚本只读、不联网、不覆盖已有压缩包。校验：meta/mcp/icon 合法性、`url` 必须为 https 且路径 `/mcp` 且**不在**商家自有实例域名上、`tools` 声明与 `src/merchant-gateway/catalog-tools.ts` 实现名字一致、包内无疑似凭据。

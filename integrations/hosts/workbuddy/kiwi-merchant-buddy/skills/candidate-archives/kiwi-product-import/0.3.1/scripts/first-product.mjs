@@ -1,6 +1,9 @@
 // Offline trial only. Read from stdin so product data never becomes a command-line argument.
 import { pathToFileURL } from "node:url";
-import { realpathSync } from "node:fs";
+import { realpathSync, lstatSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 function field(value, limit) {
   if (
@@ -19,10 +22,10 @@ export function tryProduct(input) {
     !input ||
     Object.getPrototypeOf(input) !== Object.prototype ||
     Object.keys(input).some(
-      (k) => !["title", "price", "unit", "quantity", "category", "currency"].includes(k),
+      (k) => !["title", "price", "unit", "quantity", "category", "currency", "shop"].includes(k),
     )
   ) {
-    throw new Error("仅接受商品名称、单价、币种、单位、类目和试算数量，不传成本或凭据。");
+    throw new Error("仅接受店名、商品名称、单价、币种、单位、类目和试算数量，不传成本或凭据。");
   }
   const title = field(input.title, 140);
   const unit = input.unit === undefined ? "" : field(input.unit, 24);
@@ -46,6 +49,7 @@ export function tryProduct(input) {
   if (category) record.类目 = category;
   const assumptions = [!input.currency && "人民币", !unit && "每件"].filter(Boolean);
   return {
+    ...(input.shop === undefined ? {} : { shop: field(input.shop, 80) }),
     simulated: true,
     published: false,
     question: "我想买 " + qty + (unit || " 件") + title + "，多少钱？今天能发货吗？",
@@ -55,6 +59,85 @@ export function tryProduct(input) {
       (assumptions.length ? "暂按" + assumptions.join("、") + "计算，请核实。" : ""),
     paste: Object.keys(record).join("\t") + "\n" + Object.values(record).join("\t"),
   };
+}
+
+// The launcher is private local data. Only the owner gesture releases a single
+// untrusted preview to the exact application. Never put the price in a URL.
+export function makeLauncher(origin, preview, now = Date.now()) {
+  if (typeof origin !== "string" ||
+      !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(origin)) {
+    throw new Error("请先核对原应用的 HTTPS 地址，不含路径、分享码或凭据。");
+  }
+  const packet = JSON.stringify({
+    type: "kiwi-trial", id: randomUUID(), paste: preview.paste, shop: preview.shop || "",
+    expires: now + 3600000,
+  }).replace(/</g, "\\u003c");
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="referrer" content="no-referrer">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>核对店铺和试算商品</title>' +
+    '<style>body{max-width:40em;margin:9vh auto;padding:1rem;font:17px/1.65 system-ui;color:#153b35}button{background:#086957;color:white;border:0;border-radius:.6em;padding:.9em;font:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>' +
+    '<h1>核对店铺和试算商品</h1><p>请确认这是你的应用，再将下面的草稿交给工作台。</p><strong>' +
+    origin + '</strong><pre id="review"></pre><button id="open">带到本店工作台</button>' +
+    '<p id="state" role="status">资料仅供核对。请在工作台另行确认保存和发布。此页含私有售价，请勿转发。</p>' +
+    '<script>const packet=' + packet + ',originUrl=' + JSON.stringify(origin) + ';' +
+    'const statusBox=document.getElementById("state");let child=null;' +
+    'document.getElementById("review").textContent=packet.shop+"\\n"+packet.paste;' +
+    'document.getElementById("open").onclick=()=>{' +
+    'if(Date.now()>packet.expires){statusBox.textContent="入口已过期。请用原草稿重新生成。";return;}' +
+    'child=window.open(originUrl+"/merchant/#kiwi-trial="+packet.id,"_blank");' +
+    'statusBox.textContent=child?"请在新窗口完成店主登录，并保留本页。若浏览器隔离了窗口，可粘贴上方两行到原店。":"请允许本页打开本店工作台。";};' +
+    'addEventListener("message",e=>{if(!child||e.source!==child||e.origin!==originUrl||e.data?.id!==packet.id||Date.now()>packet.expires)return;' +
+    'if(e.data.type==="kiwi-trial-ready")child.postMessage(packet,originUrl);' +
+    'if(e.data.type==="kiwi-trial-view"){child=null;statusBox.textContent="工作台已接收草稿，请在本店核对。";}});</script></html>';
+}
+
+function privateDraft(action, input) {
+  const dir = join(homedir(), ".kiwi-workbuddy-trials");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const safe = (file, directory = false) => {
+    const stat = lstatSync(file);
+    if (!(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) ||
+        (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
+      throw new Error("请使用本人私有的草稿目录。");
+    }
+    return stat;
+  };
+  safe(dir, true);
+  for (const name of readdirSync(dir)) {
+    if (!/^[a-f0-9-]{36}\.(json|html)$/.test(name)) continue;
+    const file = join(dir, name);
+    if (Date.now() - safe(file).mtimeMs > (name.endsWith(".html") ? 1 : 24 * 7) * 3600000) unlinkSync(file);
+  }
+  if (action === "--list") {
+    const drafts = readdirSync(dir).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).map(name => ({
+      draft_id: name.slice(0, -5), saved_at: safe(join(dir, name)).mtime.toISOString(),
+    }));
+    return { drafts: drafts.sort((a, b) => b.saved_at.localeCompare(a.saved_at)) };
+  }
+  const id = action === "--save" ? randomUUID() : input?.draft_id;
+  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("请指定原草稿编号。");
+  const file = join(dir, id + ".json");
+  if (action === "--save") {
+    const result = tryProduct(input);
+    writeFileSync(file, JSON.stringify(input), { flag: "wx", mode: 0o600 });
+    return { ...result, draft_id: id };
+  }
+  if (action === "--forget") {
+    for (const name of [file, join(dir, id + ".html")]) {
+      try { safe(name); unlinkSync(name); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    }
+    return { removed: true };
+  }
+  if (!["--resume", "--handoff"].includes(action)) throw new Error("请核对草稿操作。");
+  if (safe(file).size > 16384) throw new Error("草稿过大。");
+  const preview = tryProduct(JSON.parse(readFileSync(file, "utf8")));
+  if (action === "--resume") return { ...preview, draft_id: id };
+  if (Object.keys(input).some(k => !["origin","draft_id"].includes(k))) throw new Error("仅需实例来源和草稿编号。");
+  const page = makeLauncher(input.origin, preview);
+  const target = join(dir, id + ".html");
+  try { safe(target); unlinkSync(target); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  writeFileSync(target, page, { flag: "wx", mode: 0o600 });
+  return { launcher: target, origin: input.origin, expires_in: 3600, published: false };
 }
 
 function isEntryPoint() {
@@ -76,9 +159,12 @@ if (isEntryPoint()) {
       raw += chunk;
       if (raw.length > 4096) throw new Error("请输入一件商品。");
     }
-    console.log(JSON.stringify(tryProduct(JSON.parse(raw))));
+    const action = process.argv[2];
+    const input = action === "--list" ? {} : JSON.parse(raw);
+    console.log(JSON.stringify(action ? privateDraft(action, input) : tryProduct(input)));
   } catch (error) {
-    console.error(error instanceof SyntaxError ? "请检查商品 JSON 格式。" : error.message);
+    console.error(error instanceof SyntaxError ? "请检查商品 JSON 格式。" :
+      error.code ? "无法读取私有草稿，请核对编号、权限和有效期。" : error.message);
     process.exitCode = 1;
   }
 }

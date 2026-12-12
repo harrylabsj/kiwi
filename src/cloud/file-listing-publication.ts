@@ -100,6 +100,8 @@ export interface FileListingPublicationOptions {
   now?: () => Date;
   /** 预览有效期（毫秒；缺省 15 分钟）。 */
   previewTtlMs?: number;
+  /** Store a local proof of this exact signed session before sending an owner test. */
+  reserveTest?: (messageId: string, identity: string) => void;
   /** fresh_until 窗口（天；缺省/上限均为 30，另受商品有效期约束）。 */
   freshDays?: number;
 }
@@ -175,7 +177,7 @@ interface StoredReceipts {
   draft_id: string;
   updated_at: string;
   /** sku → 回执；attempts 仅内部续办观察用，不进对外投影。 */
-  items: Record<string, { status: FileListingReceiptItem["status"]; listing_id?: string; code?: string; attempts: number }>;
+  items: Record<string, { status: FileListingReceiptItem["status"]; listing_id?: string; publishedDigest?: string; code?: string; attempts: number }>;
 }
 
 function requireNonEmptyText(value: unknown, field: string, code: string): string {
@@ -290,8 +292,9 @@ export function createFileListingPublicationService(options: FileListingPublicat
   commit: (draftId: string, expectedDigest: string) => Promise<FileListingCommitResult>;
   getDraft: (draftId: string) => Promise<FileListingDraftView>;
   /** 目录中当前仍公开（非 WITHDRAWN）的商品 SKU，供管理页标注发布状态。 */
-  listPublished: () => Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string }>;
+  listPublished: () => Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string; pending_preview_id?: string }>;
   checkBuyer?: (id: string, sku: string, send: boolean) => Promise<BuyerCheck>;
+  recordLaunch?: (event: "saved" | "customer_inquiry" | "stock_overwritten") => void;
 } {
   const now = options.now ?? (() => new Date());
   const previewTtlMs = options.previewTtlMs ?? 15 * 60_000;
@@ -392,6 +395,36 @@ export function createFileListingPublicationService(options: FileListingPublicat
 
   type ActiveBinding = Awaited<ReturnType<typeof requireActiveBinding>>;
 
+  type Signal = Parameters<CatalogClient["reportLaunchSignal"]>[2];
+  const sentSignals = new Set<string>();
+  async function report(binding: ActiveBinding, signal: Signal): Promise<boolean> {
+    const key = [binding.bindingId, signal.event, signal.listing_id, signal.digest].join("|");
+    if (sentSignals.has(key)) return true;
+    if (sentSignals.size > 1000) sentSignals.clear();
+    sentSignals.add(key);
+    try {
+      await client.reportLaunchSignal({
+        catalogAgentId:binding.agentId, merchantId:binding.merchantId,
+        bindingId:binding.bindingId, keyId:binding.keyId,
+      },binding.signingIdentity,signal);
+      return true;
+    } catch {
+      sentSignals.delete(key);
+      return false; // Missing telemetry must never change a receipt.
+    }
+  }
+
+  const recording = new Set<string>();
+  let customerBinding: string | undefined;
+  function recordLaunch(event: "saved" | "customer_inquiry" | "stock_overwritten") {
+    if (!options.reserveTest || recording.has(event) || (event === "customer_inquiry" && customerBinding !== undefined)) return;
+    recording.add(event);
+    void requireActiveBinding().then(async binding => {
+      const recorded = await report(binding, {event, listing_id:"", digest:""});
+      if (event === "customer_inquiry" && recorded) customerBinding = binding.bindingId;
+    }).catch(() => {}).finally(() => { recording.delete(event); });
+  }
+
   // This is an index, not a receipt. It is deliberately scoped to the verified
   // binding, never a caller-supplied tenant or a global last-used draft.
   function latestPublication(binding: ActiveBinding): string {
@@ -400,14 +433,17 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return path.join(publicationDir(options.dataDir, "receipts"), "recent-" + scope + ".json");
   }
 
-  function recentDraftId(binding: ActiveBinding): string | undefined {
+  function recentDraftId(binding: ActiveBinding, preview = false): string | undefined {
     try {
-      const file = latestPublication(binding);
+      const file = latestPublication(binding) + (preview ? ".preview" : "");
       if (!existsSync(file)) return;
       assertPrivateFile(file, "最近发布索引");
       const id = readJsonFile(file);
       if (typeof id !== "string" || !DRAFT_ID_PATTERN.test(id)) return;
-      const { binding: prior } = loadDraft(id);
+      const draft = loadDraft(id);
+      if (preview && (Date.parse(draft.expires_at) <= now().getTime() ||
+          draft.products_digest !== loadTable().digest || existsSync(receiptsPath(id)))) return;
+      const {binding:prior} = draft;
       if (prior.merchant_id === binding.merchantId && prior.agent_id === binding.agentId &&
           prior.binding_id === binding.bindingId && prior.runtime_origin === binding.runtimeOrigin &&
           prior.key_id === binding.keyId) return id;
@@ -473,6 +509,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     };
     const draft: StoredDraft = { ...base, digest: previewDigest(base) };
     writeAtomic(draftPath(draftId), draft, "发布草稿");
+    writeAtomic(latestPublication(binding) + ".preview", draftId, "待核对的商品预览");
     return deepClone(draft);
   }
 
@@ -584,7 +621,13 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const localRows = new Map(snapshot.records.map(row => [row.sku, row]));
     const receiptsFile = receiptsPath(draftId);
     let receipts = loadReceipts(draftId);
-    // Only an explicitly confirmed operation is discoverable from another tab.
+    let remote: Record<string,unknown>[] | undefined;
+    if (options.discoveryOnly && Object.values(receipts.items).some(r => r.status === "pending")) {
+      // A transport timeout is not a rejection. Reconcile the exact frozen
+      // content via signed self-list; do not resubmit an ambiguous write.
+      try { remote = (await readPublished(binding)).results; } catch { remote = []; }
+    }
+    // Confirmed operations have a separate index from unsubmitted previews.
     // Persist before network I/O so an uncertain outcome can be reconciled.
     writeAtomic(latestPublication(binding), draftId, "最近发布索引");
     const results: FileListingReceiptItem[] = [];
@@ -599,6 +642,24 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (previous?.status === "succeeded") {
         succeeded += 1;
         results.push({ sku: item.sku, status: "succeeded", listing_id: previous.listing_id });
+        continue;
+      }
+      if (options.discoveryOnly && previous?.status === "pending") {
+        const hit = remote?.find(row => row["source_product_ref"] === item.sku &&
+          row["publication_state"] === "ACTIVE" && row["listing_digest"] === item.listing_digest.slice(7) &&
+          typeof row["listing_id"] === "string" && row["listing_id"]);
+        if (hit) {
+          const listing = String(hit["listing_id"]);
+          receipts.items[item.sku] = {status:"succeeded", listing_id:listing,
+            publishedDigest:String(hit["listing_digest"]), attempts:previous.attempts};
+          receipts.updated_at = now().toISOString();
+          writeAtomic(receiptsFile,receipts,"发布回执");
+          results.push({sku:item.sku,status:"succeeded",listing_id:listing});
+          succeeded++;
+        } else {
+          results.push({sku:item.sku,status:"pending",code:"PUBLISH_UNCERTAIN"});
+          pending++;
+        }
         continue;
       }
       const product = localRows.get(item.sku);
@@ -618,6 +679,11 @@ export function createFileListingPublicationService(options: FileListingPublicat
         continue;
       }
       const attempts = (previous?.attempts ?? 0) + 1;
+      if (options.discoveryOnly) {
+        receipts.items[item.sku] = {status:"pending", code:"PUBLISH_UNCERTAIN", attempts};
+        receipts.updated_at = now().toISOString();
+        writeAtomic(receiptsFile,receipts,"发布回执");
+      }
       try {
         const receipt = await client.publishSignedListing(
           {
@@ -631,7 +697,8 @@ export function createFileListingPublicationService(options: FileListingPublicat
           binding.signingIdentity,
         );
         succeeded += 1;
-        receipts.items[item.sku] = { status: "succeeded", listing_id: receipt.listingId, attempts };
+        receipts.items[item.sku] = { status: "succeeded", listing_id: receipt.listingId, attempts,
+          ...(receipt.publishedDigest ? {publishedDigest:receipt.publishedDigest} : {}) };
         results.push({ sku: item.sku, status: "succeeded", listing_id: receipt.listingId });
       } catch (err) {
         const remoteCode = (err as Partial<CatalogClientError>)?.remoteCode;
@@ -787,11 +854,22 @@ export function createFileListingPublicationService(options: FileListingPublicat
     throw new FileListingPublicationError("CATALOG_LISTINGS_INCOMPLETE", "Kiwi网关商品记录超过 100 页，无法完整核对发布状态");
   }
 
-  async function listPublished(): Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string }> {
+  async function listPublished(): Promise<{ results: FileListingPublishedItem[]; slots?: SignedListingPage["slots"]; recent_draft_id?: string; pending_preview_id?: string }> {
     const binding = await requireActiveBinding();
     const { results: records, slots } = await readPublished(binding);
+    if (customerBinding !== binding.bindingId) customerBinding = undefined;
     const recent = recentDraftId(binding);
-    return { ...(slots ? { slots } : {}), ...(recent ? { recent_draft_id: recent } : {}), results: records.map((record) => ({
+    const pending = recentDraftId(binding, true);
+    if (options.reserveTest) {
+      try {
+        const local = loadTable().records;
+        if (local.some(p => !p.test)) void report(binding,{event:"saved",listing_id:"",digest:""});
+        const live = new Set(records.filter(r => r["publication_state"] === "ACTIVE").map(r => r["source_product_ref"]));
+        if (local.some(p => p.test && live.has(p.sku))) void report(binding,{event:"test_published",listing_id:"",digest:""});
+      } catch { /* Reading the private table must not obscure public status. */ }
+    }
+    return { ...(slots ? { slots } : {}), ...(recent ? { recent_draft_id: recent } : {}),
+      ...(pending && pending !== recent ? {pending_preview_id: pending} : {}), results: records.map((record) => ({
       sku: String(record["source_product_ref"]),
       listing_id: String(record["listing_id"] ?? ""),
       publication_state: String(record["publication_state"] ?? ""),
@@ -812,16 +890,24 @@ export function createFileListingPublicationService(options: FileListingPublicat
     }
     const file = receiptsPath(id) + "." + sha256Hex(sku) + ".check";
     const target = { binding: draft.binding, catalogUrl: options.catalogUrl,
+      ...(receipt.publishedDigest ? {publishedDigest: receipt.publishedDigest} : {}),
       title: String(item.listing["title"]), fetchImpl: options.fetchImpl };
     const result: BuyerCheck = { listing_id:receipt.listing_id, sku, checked_at:now().toISOString(),
       search:"unknown", inquiry:"not_sent" };
     result.search = await searchAsBuyer(target, result);
+    function note(event: "received" | "found") {
+      if (receipt?.publishedDigest && receipt.listing_id) void report(verified, {
+        event, listing_id:receipt.listing_id, digest:receipt.publishedDigest,
+      });
+    }
+    if (result.search === "found") note("found");
     if (existsSync(file)) {
       assertPrivateFile(file, "测试询价回执");
       const prior = readJsonFile(file) as BuyerCheck;
       if (prior.sku !== sku || prior.listing_id !== receipt.listing_id) {
         throw new FileListingPublicationError("DRAFT_CORRUPTED", "测试询价回执不匹配");
       }
+      if (prior.inquiry === "received") note("received");
       return { ...prior, checked_at: result.checked_at, search: result.search };
     }
     if (!send || result.search !== "found") return result;
@@ -829,10 +915,11 @@ export function createFileListingPublicationService(options: FileListingPublicat
     if (!product || product.test || product.status !== "active" || product.title !== target.title ||
         Date.parse(product.valid_until) <= now().getTime()) return { ...result, inquiry:"unavailable" };
     let claimed = false;
-    const checked = await sendTrial(target, result, () => {
+    const checked = await sendTrial(target, result, (messageId, identity) => {
       // Exclusive reservation before any write to the relay. Lost replies or a
       // process crash must not silently produce another customer conversation.
       try {
+        options.reserveTest?.(messageId, identity);
         result.sent_at = now().toISOString();
         writeFileSync(file, JSON.stringify({ ...result, inquiry:"unknown" }), { flag:"wx", mode:0o600 });
         claimed = true;
@@ -840,8 +927,9 @@ export function createFileListingPublicationService(options: FileListingPublicat
       } catch { return false; }
     });
     if (claimed) writeAtomic(file, checked, "测试询价回执");
+    if (checked.inquiry === "received") note("received");
     return checked;
   }
 
-  return { preview, previewChanges, commit: serializedCommit, getDraft, listPublished, checkBuyer };
+  return { preview, previewChanges, commit: serializedCommit, getDraft, listPublished, checkBuyer, recordLaunch };
 }

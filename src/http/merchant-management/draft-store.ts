@@ -30,6 +30,13 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 const DRAFT_SCHEMA = `
+CREATE TABLE IF NOT EXISTS merchant_first_product_refs (
+  merchant_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  draft_id TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  PRIMARY KEY (merchant_id, actor_id, draft_id)
+);
 CREATE TABLE IF NOT EXISTS merchant_management_import_drafts (
   draft_id TEXT PRIMARY KEY,
   merchant_id TEXT NOT NULL,
@@ -76,6 +83,20 @@ export class MerchantImportDraftStore {
     this.db = options.db;
     this.now = options.now ?? (() => new Date().toISOString());
     this.db.exec(DRAFT_SCHEMA);
+  }
+
+  /** Track only file-product previews. The instance owns this DB; never read policy drafts here. */
+  selectProduct(merchant: string, actor: string, draft: string, sku: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO merchant_first_product_refs VALUES (?,?,?,?)")
+      .run(merchant, actor, draft, sku);
+  }
+
+  latestProduct(merchant: string, actor: string): {sku: string; draft_id: string; status: string} | undefined {
+    return this.db.prepare(
+      "SELECT r.sku,r.draft_id,d.status FROM merchant_first_product_refs r " +
+      "JOIN merchant_management_import_drafts d ON d.draft_id=r.draft_id AND d.merchant_id=r.merchant_id " +
+      "WHERE r.merchant_id=? AND r.actor_id=? AND d.kind='products_import' ORDER BY r.rowid DESC LIMIT 1"
+    ).get(merchant, actor) as {sku: string; draft_id: string; status: string} | undefined;
   }
 
   /** 创建草稿；同商家同类型同内容的未提交草稿直接复用（幂等，不膨胀）。 */

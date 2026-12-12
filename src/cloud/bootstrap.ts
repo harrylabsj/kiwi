@@ -167,6 +167,7 @@ import { loadOrCreateMerchantIdentity } from "./merchant-identity.js";
 import { MERCHANT_DISPLAY_NAME_PLACEHOLDER, MerchantDisplayNameStore } from "./merchant-display-name.js";
 import { createMerchantConnectionService, MerchantConnectError, type MerchantConnectionService } from "./connect-service.js";
 import { createProbeHandler } from "../tools/workbuddy-echo.js";
+import { StoreInquiryTests } from "./launch-inquiries.js";
 import { createFileListingPublicationService } from "./file-listing-publication.js";
 import { createTradePlatformRulesCache } from "./trade-platforms-client.js";
 import {
@@ -706,7 +707,11 @@ export async function bootstrapCloudRuntime(
     check: (): { accepting: true } | { accepting: false; state: string; reason: string } =>
       serviceState.gateCheck(),
   };
+  let storeTests: StoreInquiryTests | undefined;
+  let filePublication: ReturnType<typeof createFileListingPublicationService> | undefined;
   const core = createA2aNodeCore({
+    isStoreTest: (messageId, identity) => storeTests?.matches(messageId, identity) ?? false,
+    onCustomerInquiry: () => filePublication?.recordLaunch?.("customer_inquiry"),
     ...(governanceFlags.learning_enabled || governanceFlags.memory_enabled || governanceFlags.jobs_enabled
       ? { assertCustomerWriterOwner: () => {
           if (governanceRuntime === undefined) throw new Error("customer writer not available");
@@ -1326,6 +1331,18 @@ export async function bootstrapCloudRuntime(
         log("[kiwi-cloud] 后台升级未启用：请核对私有 WorkBuddy OAuth 配置。\n");
       }
     }
+    if (productsFilePath !== undefined && config.catalogUrl !== undefined && !config.sample) {
+      const registry = new StoreInquiryTests(managementDb);
+      storeTests = registry;
+      filePublication = createFileListingPublicationService({
+        discoveryOnly:true, dataDir:config.dataDir, productsFile:productsFilePath, profile,
+        catalogUrl: config.catalogUrl, publicOrigin:config.publicOrigin,
+        platformRules:tradePlatformRulesCache.current(),
+        platformRulesProvider: () => tradePlatformRulesCache.current(),
+        reserveTest: (message, identity) => registry.reserve(message, identity),
+        ...(options.catalogFetchImpl !== undefined ? {fetchImpl:options.catalogFetchImpl} : {}),
+      });
+    }
     merchantApiHandler = createMerchantManagementApiHandler({
       ...(upgradeClient && upgradeIdentity
         ? { managedUpgrade: { ownerActorId: profile.agent_id, identity: upgradeIdentity, client: upgradeClient } } : {}),
@@ -1395,16 +1412,7 @@ export async function bootstrapCloudRuntime(
           write: <T>(work: () => T) => governanceRuntime!.writeUnderOwnership(work),
         },
       } : {}),
-      ...(productsFilePath !== undefined && config.catalogUrl !== undefined && !config.sample
-        ? { fileListingPublication: createFileListingPublicationService({
-            discoveryOnly: true,
-            dataDir: config.dataDir, productsFile: productsFilePath, profile,
-            catalogUrl: config.catalogUrl, publicOrigin: config.publicOrigin,
-            platformRules: tradePlatformRulesCache.current(),
-            platformRulesProvider: () => tradePlatformRulesCache.current(),
-            ...(options.catalogFetchImpl !== undefined ? { fetchImpl: options.catalogFetchImpl } : {}),
-          }) }
-        : {}),
+      ...(filePublication ? {fileListingPublication:filePublication} : {}),
       // 商品投影/导入：仅在配置了商品表文件时可用；ProductTableError → 503
       //（不让「表不可读」伪装成「无商品」）。价格即商品表的 major units（元），
       // 与 MerchantProductSource 契约同单位，不经换算（金额单位红线）。
@@ -1465,13 +1473,18 @@ export async function bootstrapCloudRuntime(
                     : catalogMerchantId !== undefined ? { merchant_id: catalogMerchantId } : {}),
                 };
               },
-              commit: (table: Parameters<typeof commitProductTable>[2]) =>
-                commitProductTable(
-                  productsFilePath,
-                  profile.owner_id,
-                  table,
-                  tradePlatformRulesCache.current(),
-                ),
+              commit: (table: Parameters<typeof commitProductTable>[2]) => {
+                const rules = tradePlatformRulesCache.current();
+                const written = commitProductTable(productsFilePath, profile.owner_id, table, rules);
+                const actual = loadProductTableSnapshot(productsFilePath, profile.owner_id, rules);
+                const stocks = new Map(actual.records.map(p => [p.sku,p.stock]));
+                if (table.products.some(p => !stocks.has(p.sku) || stocks.get(p.sku) !== p.stock)) {
+                  filePublication?.recordLaunch?.("stock_overwritten");
+                  throw new Error("商品写入后库存与确认内容不一致，请核对本店库存。");
+                }
+                if (table.products.some(p => !p.test)) filePublication?.recordLaunch?.("saved");
+                return written;
+              },
             },
           }
         : {}),

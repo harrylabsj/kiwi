@@ -33,6 +33,7 @@ import { findFileProductQaSku, readPublishedCloudProduct } from "../src/cloud/pu
 import type { AgentProfile } from "../src/config/profile.js";
 import { testProfile, testBuyerProfile } from "./helpers.js";
 import { DatabaseSync } from "node:sqlite";
+import { StoreInquiryTests } from "../src/cloud/launch-inquiries.js";
 import { migrateMemorySchema } from "../src/agent/memory/schema.js";
 import { BuyerTaskStore } from "../src/agent/buyer/task-store.js";
 import { buildBuyerTools } from "../src/agent/buyer/buyer-tools.js";
@@ -328,16 +329,64 @@ describe("file listing publication core", () => {
     expect(fixture.stub.publishCalls).toHaveLength(0);
   });
 
+  it("同一个实例重启可找回预览，换绑不能沿用原选择", async () => {
+    const fixture = createFixture();
+    const service = newService(fixture, {discoveryOnly:true});
+    const draft = await service.preview([SEL("SKU-A")]);
+    expect((await newService(fixture,{discoveryOnly:true}).listPublished()).pending_preview_id).toBe(draft.draft_id);
+    fixture.rebind("binding-new");
+    expect((await service.listPublished()).pending_preview_id).toBeUndefined();
+  });
+
+  it("网关响应丢失时只查原内容，不重发，命中同版记录后补齐回执", async () => {
+    const fixture = createFixture();
+    let digest = "";
+    const service = newService(fixture, {discoveryOnly:true, fetchImpl: async (input, init) => {
+      if (digest && new URL(String(input)).pathname.endsWith("/listings")) {
+        return Response.json({ok:true,results:[{listing_id:"lst_original",listing_digest:digest,
+          listing_type:"product",source_product_ref:"SKU-A",publication_state:"ACTIVE",
+          owner_agent_id:CATALOG_AGENT,merchant_id:MERCHANT}],next_cursor:null});
+      }
+      return fixture.fetchImpl(input,init);
+    }});
+    const draft = await service.preview([SEL("SKU-A")]);
+    fixture.stub.failSku["SKU-A"]={status:503};
+    const commit = () => service.commit(draft.draft_id,draft.digest);
+    expect((await commit()).pending).toBe(1);
+    digest = "0".repeat(64);
+    expect((await commit()).pending).toBe(1);
+    digest = draft.items[0]!.listing_digest.slice(7);
+    expect((await commit()).results[0]).toMatchObject({status:"succeeded",listing_id:"lst_original"});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+
   it("买家验证须命中同一商品、发布回执和店铺，点击后才发送一次测试询价", async () => {
     const fixture = createFixture();
     let same = false, sends = 0;
+    const db = new DatabaseSync(":memory:");
+    const probes = new StoreInquiryTests(db);
+    const signals: Array<Record<string,unknown>> = [];
+    let proof: string[] = [];
+    const digest = "d".repeat(64);
     let observed: Parameters<typeof fetch>[1];
-    const service = newService(fixture, {discoveryOnly:true, fetchImpl: async (input, init) => {
+    const service = newService(fixture, {discoveryOnly:true,
+      reserveTest: (id,sender) => { probes.reserve(id,sender); proof=[id,sender]; },
+      fetchImpl: async (input, init) => {
       const url = new URL(String(input));
+      if (url.pathname.endsWith("/launch-signals")) {
+        if (new Headers(init?.headers).has("x-kiwi-binding-jws")) signals.push(JSON.parse(String(init?.body)));
+        return Response.json({ok:true});
+      }
+      if (url.pathname === "/v1/listings/publish") {
+        const response = await fixture.fetchImpl(input,init);
+        const result = await response.json() as {listing:{listing_digest:string}};
+        result.listing.listing_digest=digest;
+        return Response.json(result);
+      }
       if (url.pathname === "/v1/listings/search") {
         const when = new Date().toISOString();
         return Response.json({results:[{
-          listing:{...fixture.stub.publishCalls[0]!.body,listing_id:same?"lst_flp_1":"lst_other",listing_digest:"hash",
+          listing:{...fixture.stub.publishCalls[0]!.body,listing_id:same?"lst_flp_1":"lst_other",listing_digest:digest,
             publication_state:"ACTIVE",listing_freshness_state:"FRESH",published_at:when,updated_at:when,fresh_until:"2030-01-01"},
           merchant:{merchant_id:MERCHANT,display_name:"Fixture"},
           agent:{catalog_agent_id:CATALOG_AGENT,verification_level:"commerce_verified",freshness_state:"fresh",administrative_state:"active"},
@@ -368,6 +417,13 @@ describe("file listing publication core", () => {
       expect(await check(true)).toMatchObject({inquiry:"received",receipt:"test-task"});
       expect(sends).toBe(1);
       expect(String(observed?.body)).toContain("店主上线测试");
+      expect(String(observed?.body)).toContain('"action":"inquiry"');
+      expect(String(observed?.body)).toContain('"sku":"SKU-A"');
+      expect(proof[1]).toMatch(/^kiwi-inquiry-session-v1:/);
+      expect(new StoreInquiryTests(db).matches(proof[0]!,proof[1]!)).toBe(true);
+      expect(probes.matches(proof[0]!,"unrelated")).toBe(false);
+      db.close();
+      expect(signals).toEqual(["found","received"].map(event=>({event,listing_id:"lst_flp_1",digest})));
       expect(String(observed?.body)).not.toContain(NOTE_MARKER);
       expect(new Headers(observed?.headers).has("authorization")).toBe(false);
       expect(new Headers(observed?.headers).has("signature")).toBe(true);

@@ -61,7 +61,7 @@ function publicationView(
 }
 
 interface RecordedCall {
-  method: "saveDraft" | "getPublication" | "withdraw" | "fetchStats" | "fetchServiceStatus";
+  method: "saveDraft" | "getPublication" | "withdraw" | "fetchStats" | "fetchServiceStatus" | "beginLaunch";
   token: string;
   input?: PublicationDraftInput | string;
 }
@@ -114,9 +114,14 @@ function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?
         ],
       };
     },
+    beginLaunch: async (token: string, input: string) => {
+      calls.push({method:"beginLaunch",token,input});
+      return {first: false, started_at: NOW};
+    },
     fetchServiceStatus: async (token: string) => {
       calls.push({ method: "fetchServiceStatus", token });
       return {
+        first_product: {started_at: NOW, published_at: NOW, received_at: null},
         account: { merchant_id: MERCHANT_ID, email_verified: true },
         onboarding: {
           status: "awaiting_merchant_confirmation" as const,
@@ -198,6 +203,19 @@ describe("目录工具（kiwi_catalog_*）", () => {
     expect(full).toContain("kiwi_catalog_request_publish");
     expect(full).toContain("kiwi_catalog_withdraw_publication");
     expect(await bundle.listTools(undefined)).toHaveLength(full.length);
+  });
+
+  it("只在店主明确选择开通后记录首次进入，不接收商品或凭据", async () => {
+    const calls: RecordedCall[] = [];
+    const { bundle } = tools(calls);
+    const name = "kiwi_catalog_begin_launch";
+    for (const args of [{}, {confirm:false}, {confirm:true,price:2}]) {
+      expect((await bundle.call(name, args, ["catalog:write"])).isError).toBe(true);
+    }
+    expect((await bundle.call(name, {confirm:true}, ["catalog:read"])).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    await bundle.call(name, {confirm:true}, ["catalog:write"]);
+    expect(calls).toEqual([{method:"beginLaunch",token:CREDENTIAL,input:"unknown"}]);
   });
 
   it("服务状态透传当前凭据并给出如实上线判定边界", async () => {

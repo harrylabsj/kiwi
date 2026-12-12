@@ -57,9 +57,9 @@
     {
       "path": "modes.onboarding.scenes.cap-cloud.systemPrompt",
       "live_sha256": "sha256:a2445e838b93827de7a71599d0a6fa2f21b6ae59ac0081067585135470b83bc9",
-      "local_sha256": "sha256:4f504284a919643cc7f1d488d0d63813f8215a88e763ca2a7da6ae8b3b22af4f",
+      "local_sha256": "sha256:6898a025ce4cb6a3dd427586435ecb7966b43b231648b9d9781edd932133570e",
       "live_length": 245,
-      "local_length": 278
+      "local_length": 624
     },
     {
       "path": "modes.onboarding.scenes.cap-cloud.templates.t13.prompt",
@@ -165,9 +165,9 @@
     {
       "path": "modes.onboarding.systemPrompt",
       "live_sha256": "sha256:2d3886777b967739e57d50f7874f45039d8db378bc2d973af1cf68c084c3acac",
-      "local_sha256": "sha256:c52e2ff5b28e322808384d514eaf753c51e301c87157393653baaac4030365d0",
+      "local_sha256": "sha256:5b1601fa20ace28feb04ec2d2a9f896834c601beefa1f707e4079eed67424093",
       "live_length": 1355,
-      "local_length": 1923
+      "local_length": 2229
     }
   ],
   "live_market": {

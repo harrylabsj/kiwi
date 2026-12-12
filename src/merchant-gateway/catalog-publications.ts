@@ -89,6 +89,9 @@ export interface MerchantStats {
 
 /** 商家当前上云/名片/心跳/商品名额状态，只读自 Catalog。 */
 export interface MerchantServiceStatus {
+  readonly first_product?: Partial<Record<
+    "started_at" | "saved_at" | "published_at" | "found_at" | "received_at" | "customer_at", string | null
+  >>;
   readonly account: { readonly merchant_id: string; readonly email_verified: boolean };
   readonly onboarding: {
     readonly status:
@@ -282,7 +285,16 @@ export class MerchantPublicationClient {
     return { followersTotal, viewsTotal, publications };
   }
 
-  /** 当前连接器凭据商家的服务状态（不接收 merchant_id、不返回配对密钥材料）。 */
+  /** Idempotent merchant intent. Never forward a draft, merchant id or private credential in the body. */
+  async beginLaunch(token: string, capability: string): Promise<{first: boolean; started_at: string}> {
+    const result = await this.request(token, "POST", "/v1/accounts/me/launch", {capability});
+    if (result.ok !== true || typeof result.first !== "boolean" || typeof result.started_at !== "string" ||
+        !Number.isFinite(Date.parse(result.started_at))) {
+      throw new CatalogSourceError("response_invalid", "无法确认开通进度，请先核对原应用。");
+    }
+    return { first: result.first, started_at: result.started_at };
+  }
+
   async fetchServiceStatus(token: string): Promise<MerchantServiceStatus> {
     const body = await this.request(token, "GET", "/v1/accounts/me/service-status");
     const account = asRecord(body.account, "account");
@@ -337,7 +349,17 @@ export class MerchantPublicationClient {
         throw new CatalogSourceError("response_invalid", "service-status authorization_url is not a Catalog page URL");
       }
     }
+    const first: NonNullable<MerchantServiceStatus["first_product"]> = {};
+    if (body.first_product !== undefined) {
+      const progress = asRecord(body.first_product, "first_product");
+      for (const key of ["started_at", "saved_at", "published_at", "found_at", "received_at", "customer_at"] as const) {
+        const value = progress[key];
+        if (value === null || (typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.+Z-]{8,30}$/.test(value)
+          && Number.isFinite(Date.parse(value)))) first[key] = value;
+      }
+    }
     return {
+      ...(body.first_product === undefined ? {} : { first_product: first }),
       account: {
         merchant_id: asString(account, "merchant_id"),
         email_verified: account.email_verified,

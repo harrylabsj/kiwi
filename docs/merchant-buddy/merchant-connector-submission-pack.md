@@ -1,5 +1,7 @@
 # 商家连接器上架素材包（提交前必读）
 
+> 2026-12-12 更新。下文 7 个工具的说明仅适用于历史 v1.2.0。当前 v1.3.0 候选增加首次开通记录，使用 [首件商品验收说明](../workbuddy-first-product.md) 核对 8 个工具与发布顺序。
+
 状态（2026-09-29，WP22）：**v1.2.0 送审候选包**已准备，含 7 个只读/目录操作工具，新增服务状态查询；尚未上传 WorkBuddy、尚无 v1.2.0 资产 ID。历史 v1.1.1 资产 `oc_0053ad85c92a6587` 与其审核状态需东哥在平台核对，不能视为 v1.2.0 审核通过。通过后由 Buddy 应用内置引用；不作为要求用户另行安装的市场产品。
 2026-09-24 生产 OAuth / MCP 测试（`platform_live_oauth_smoke`）：测试账号在无痕登录页以提供的凭据登录成功，商家 ID `mkt_m_4Rv9MpqdxHs`；OAuth 2.1 + PKCE 授权码流程成功，授权范围为 `catalog:read` / `catalog:write`；MCP `initialize`、`tools/list` 成功，返回预期 6 个目录工具；profile、匿名统计读取、保存私有草稿、请求发布（仍为 draft）、读取草稿均成功。草稿 ID `mpub_nBcqH-l7LPvrcA6s` 未公开，目录匿名搜索确认不可见；测试 access token 已撤销。撤回成功路径未测，因为账号无公开测试资料，撤回前需要商家门户确认发布；未创建公开 listing。
 历史（2026-09-20 核对）：新商家连接器 `oc_c86216e2a36110bf` 曾提交 WorkBuddy 审核，平台列表显示 v1.1.0，未发布即被撤回。旧 v1.0.0 草稿 `oc_f6eb7fea361ac64e` 已由用户删除。AI 客服准备技能 `os_dc3a52407574eb77` 已提交审核；Buddy 应用基础审核仍受平台授权表单阻碍。依据：[商家连接器独立发布计划](generic-merchant-connector-release-plan.md)、[平台核验记录](workbuddy-connector-platform-verification-2026-09-17.md)、[第 1 版设计](../v1-product-flow-and-onboarding-design.md)。
