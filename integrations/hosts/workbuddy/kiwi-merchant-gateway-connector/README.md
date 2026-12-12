@@ -1,8 +1,8 @@
 # kiwi-merchant-gateway-connector — 商家连接器（「Kiwi 商家运营」）包
 
-本地候选 v1.3.0 增加开通记录工具，8 个目录工具已配套。历史 v1.2.0 的 7 个工具和原资产 ID 以仓库记录与平台核对为准。本候选尚未上传。
+商家连接器 v1.3.0 提供 8 个目录工具，包含新增加的开通记录工具。v1.2.0 提供 7 个工具。各版本的实际发布情况以[平台台账](../../../../docs/platform-release-ledger.md)及 WorkBuddy 后台为准。
 
-升级时保留原 OAuth 来源。若平台要求新资产 ID，核对新绑定后再导入应用配置。旧连接器仍可只读查询，缺失的验证数据保持待核验。
+升级时保留原 OAuth 来源。旧连接器仍可只读查询，缺失的验证数据保持待核验。
 
 指向 **Kiwi 商家连接器网关**（多商家共享入口，`https://merchant.kiwi.harrylabsj.com/mcp`，远程 HTTPS MCP + OAuth）。商家在 OAuth 授权页完成目录注册/登录后，网关按已验证 `merchant_id` 提供目录能力（本包静态声明的 8 个工具）：
 
@@ -40,12 +40,10 @@ node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/
 
 ## 提交前必须确认（外部事项）
 
-1. **source 唯一性**：包已通过上传解析并生成新 ID，待审核通过后核对正式市场记录。
-2. **新平台 ID**：本轮上传后由 WorkBuddy 生成；不得复用已撤回的 `oc_c86216e2a36110bf`、已删除的 `oc_f6eb7fea361ac64e` 或买方 `oc_bd73f860e3e2b5d3`。
+1. **原资产更新**。保留 `kiwi-merchant` 和 `oc_0053ad85c92a6587`，不重建新连接器。
+2. **认证模式**。按 [WorkBuddy 文档](https://open.workbuddy.cn/docs/connector) 使用 `server-side` 与 `mcp_oauth`。授权资源地址与 MCP 地址相同，只申请 `catalog:read catalog:write`。客户端及回调由平台动态注册，包内不填写凭据。省略认证模式会导致自测把网关当成无需授权的服务。
 3. **入口域名**：`merchant.kiwi.harrylabsj.com` 已切换为商家网关；公网 `/health` 返回 `kiwi-merchant-entry`，OAuth 元数据提供 catalog/merchant scope。
-4. **OAuth 回调**：按 source 派生为
-   `workbuddy://workbuddy/mcp/connector%3Akiwi-merchant/oauth/callback`，
-   并验证平台规定的 loopback 回退；Buddy 应用级回调另行配置，二者不要混用。
+4. **OAuth 回调**。在发布页用测试店验证平台 HTTPS 回调、授权同意和工具发现。共享网关从 0.12.48 起支持此流程，仍保留桌面回调 `workbuddy://workbuddy/mcp/connector%3Akiwi-merchant/oauth/callback` 和 loopback 回退。Buddy 应用级回调另行配置。
 5. **工具可见性**：连接器版本更新（如本次新增的关注总数工具）后，已在用的 Buddy 是否需重连/刷新才看到新工具——属预览实测项。
 
 ## 注意

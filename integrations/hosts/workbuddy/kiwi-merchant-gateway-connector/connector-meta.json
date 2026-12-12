@@ -7,6 +7,16 @@
   "description_en": "Connect to the Kiwi merchant catalog to record activation and check onboarding, listing publication, buyer verification and product quota; draft, review and withdraw public profiles; and view aggregate follower and page-view counts. Merchants must confirm publication in the catalog portal. This connector does not access merchant instances, inventory or live inquiries.",
   "source": "kiwi-merchant",
   "type": "mcp",
+  "auth_mode": "server-side",
+  "server_auth": {
+    "auth_type": "mcp_oauth",
+    "data": {
+      "mcp_oauth": {
+        "server_url": "https://merchant.kiwi.harrylabsj.com/mcp",
+        "scopes": "catalog:read catalog:write"
+      }
+    }
+  },
   "version": "1.3.0",
   "minWorkbuddyVersion": "4.24.0",
   "examples_zh": [
