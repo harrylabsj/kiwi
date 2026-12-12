@@ -113,6 +113,7 @@ type MountOptions = {
   saveFailsOnce?: boolean;
   saveStatus?: string;
   saveConflictOnce?: boolean;
+  draftConflict?: boolean;
   platforms?: Array<{ id: string; label: string }>;
   published?: Array<{ sku: string; listing_id?: string; publication_state: string; category?: string; governance_hold?: number; republish_required?: boolean }>;
   storage?: Map<string,string>;
@@ -161,7 +162,12 @@ async function mount(options: MountOptions = {}) {
     }
     if (path === "/merchant/api/v1/products/import-drafts" && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      if (options.draftConflict) return Response.json({code:'VERSION_CONFLICT',detail:'资料已变化',recovery_action:'refresh_resource'},
+        {status:409,headers:{'content-type':'application/problem+json'}});
       return Response.json({ draft_id: "edit-1", digest: "sha256:edit-1" });
+    }
+    if (path === '/merchant/api/v1/operations/saved-1') {
+      return Response.json({status:'succeeded', operation_id:'saved-1'});
     }
     if (path === "/merchant/api/v1/products/import-drafts/edit-1/commit") {
       saveCalls += 1;
@@ -226,6 +232,39 @@ async function mount(options: MountOptions = {}) {
 }
 
 describe("商品发布体验（自动识别变更）", () => {
+  it("单句金额不会截断千分位或误用规格；商品表仍按原规则解析", async () => {
+    const m = await mount();
+    function parse(input: string) {
+      m.context.input = input;
+      const text = runInContext("trialCsv(input)", m.context);
+      const result = convertTabularImport({kind:"csv",text},{merchantId:"merchant-001",assisted:{existing:[]}});
+      expect(result.ok).toBe(true);
+      return result.table!.products[0];
+    }
+    for (const [input, title, price, unit] of [
+      ["净水器 1,000元", "净水器", 1000, "件"], ["净水器 ¥1,200.00", "净水器", 1200, "件"],
+      ["打印机 每台 1,299.99元", "打印机", 1299.99, "台"], ["中性笔2.50元/支", "中性笔", 2.5, "支"],
+      ["中性笔，2.5元一支", "中性笔", 2.5, "支"], ["A4 打印纸，25 元一包", "A4 打印纸", 25, "包"],
+      ["304 不锈钢保温杯，500ml，售价 68 元", "304 不锈钢保温杯，500ml", 68, "件"],
+      ["赠品 0元", "赠品", 0, "件"], ["商品名,单价,单位\n净水器,\"1,000\",台", "净水器", 1000, "台"],
+    ] as const) expect(parse(input)).toMatchObject({title,price,unit});
+    for (const input of ["净水器 1，200元", "净水器 1 200元", "净水器 1,20元", "中性笔一盒12支，卖30元", "中性笔 10元 20元", "杯子 -2.50 元", "杯子 1.234元", "采购价 12元", "杯子 1,200元/支 100元"]) {
+      m.context.input = input;
+      expect(() => runInContext("trialCsv(input)",m.context),input).toThrow();
+    }
+    expect(m.posts).toEqual([]);
+  });
+
+  it("试算数量与店内资料分开，精确到分并保留多项约束", async () => {
+    const m = await mount();
+    const quote = (quantity:number) => runInContext('trialQuote({title:"中性笔",price:2.8,unit:"支",currency:"CNY",moq:20,stock:0},'+quantity+')', m.context);
+    expect(quote(12)).toContain("33.60元");
+    expect(quote(12)).toContain("未达到起订量");
+    expect(quote(12)).toContain("库存不足");
+    for (const bad of [0,-1,0.1,1000001]) expect(quote(bad)).toContain("请核对");
+    expect(m.posts).toEqual([]);
+  });
+
   it("一句话试算、空店和状态未知时都不产生对外写入", async () => {
     const m = await mount();
     const csv = runInContext('trialCsv("我卖得力中性笔，每支 2.50 元")', m.context);
@@ -245,18 +284,21 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(unknown).toContain("待核验");
     expect(m.posts).toHaveLength(0);
   });
-  it("草稿只交给已核对的应用与原窗口，跨登录恢复，不自动写入或发布", async () => {
+  it.each([
+    { version: "0.3.1", quantity: undefined, total: "250.00" },
+    { version: "0.3.3", quantity: 12, total: "30.00" },
+  ])("$version 草稿只交给已核对的应用与原窗口，跨登录恢复，不自动写入或发布", async ({version,quantity,total}) => {
     const home = mkdtempSync(join(tmpdir(),"kiwi-first-product-"));
     try {
-      const tool = "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/scripts/first-product.mjs";
+      const tool = `integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/${version}/scripts/first-product.mjs`;
       const command = (arg: string, input: unknown) => spawnSync(process.execPath,[tool,arg],{
         input:JSON.stringify(input),encoding:"utf8",env:{...process.env,HOME:home,USERPROFILE:home},
       });
-      const value = {shop:"星河文具店",title:"得力中性笔</script>",unit:"支",price:"2.50",category:"办公文具"};
+      const value = {quantity,shop:"星河文具店",title:"得力中性笔</script>",unit:"支",price:"2.50",category:"办公文具"};
       const saved = JSON.parse(command("--save",value).stdout);
       const ref = {draft_id:saved.draft_id};
       const origin = "https://verified.app.workbuddy.host";
-      expect(saved.reply).toContain("250.00");
+      expect(saved.reply).toContain(total);
       const listed = command("--list",{}).stdout;
       expect(listed).toContain(ref.draft_id);
       expect(listed).not.toContain(value.title);
@@ -293,11 +335,22 @@ describe("商品发布体验（自动识别变更）", () => {
       expect(bridge["sent"].h).toBe(origin);
       model.context["packet"]=bridge["sent"].d;
       runInContext("listener({source:{},origin:'null',data:packet});listener({source:window.opener,origin:'https://other.example',data:packet})",model.context);
+      runInContext("listener({source:window.opener,origin:'null',data:{...packet,expires:Date.now()-1}})",model.context);
       expect(model.context["shown"]).toBe(false);
       runInContext("listener({source:window.opener,origin:'null',data:packet})",model.context);
       expect(model.context["shown"]).toBe(true);
       expect(model.context["trialShop"]).toBe(value.shop);
       expect(model.context["transferred"]).toBe(saved.paste);
+      expect(model.context["transferredQuantity"]).toBe(quantity);
+      const text = runInContext("trialCsv(transferred)",model.context);
+      const parsed = convertTabularImport({kind:"csv",text},{merchantId:"merchant-001",assisted:{existing:[]}});
+      expect(parsed.ok).toBe(true);
+      const product = parsed.table!.products[0]!;
+      expect(product.stock).toBeUndefined();
+      expect(product.moq).toBeUndefined();
+      model.context["receivedProduct"] = product;
+      expect(runInContext("trialQuote(receivedProduct,transferredQuantity)",model.context)).toContain(total + "元");
+      expect(runInContext("trialQuantityControls(transferredQuantity)",model.context)).toContain(quantity ? "试算数量" : "示例数量");
       expect(model.posts).toHaveLength(0);
       expect(command("--forget",ref).status).toBe(0);
       expect(existsSync(file)).toBe(false);
@@ -325,6 +378,19 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(m.posts).toHaveLength(0);
   });
 
+  it("手机核对卡按名称显示，保留编号、零库存、未知库存及有效期，不使用横滚表格", async () => {
+    const m = await mount();
+    const card = runInContext(`importDetails({products:[null,0].map((stock,i)=>({
+      sku:'KW-'+i,title:'<笔>',currency:'CNY',price:2.5,unit:'支',valid_until:'2027-01-01T00:00:00Z',stock
+    }))})`,m.context);
+    expect(card).not.toContain("<table");
+    for (const label of ["&lt;笔&gt;","¥2.50 / 支","0 支","未知","KW-0","KW-1","发布前补充","2027"]) {
+      expect(card).toContain(label);
+    }
+    await runInContext("views.products()",m.context);
+    expect(runInContext("buyerHeading('SKU-1',false)",m.context)).toContain("买家端验证 · 陶瓷杯");
+  });
+
   it("只预览当前商品，不提交其他待发布商品", async () => {
     const m = await mount({ productPages:[{items:[
       {sku:"SKU-1",title:"杯子",category:"陶瓷杯",status:"active"},
@@ -334,6 +400,8 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(m.posts.map(p=>p.body)).toEqual([{changes_only:false,selections:[{sku:"SKU-1",category:"陶瓷杯"}]}]);
     const preview=m.elements["publication-result"]!.innerHTML;
     expect(preview).toContain("确认发布这 1 件");
+    expect(preview).not.toContain("<table");
+    expect(preview).toContain("查看商品编号");
     expect(runInContext("resumeDraft", m.context)).toBe("flp_test_0123456789ab");
     runInContext("resetPublication()", m.context);
     expect(runInContext("resumeDraft", m.context)).toBe("");
@@ -346,8 +414,8 @@ describe("商品发布体验（自动识别变更）", () => {
     const html = (await runInContext("views.products()", context)) as string;
     expect(html).toContain('id="pub-rows"');
     expect(html).toContain('data-sku="SKU-1"');
-    expect(html).not.toContain('class="pub-pick"');
-    expect(html).not.toContain('id="pub-select-all"');
+    expect(html).toContain('class="pub-pick pub-one"');
+    expect(html).toContain('选择当前筛选结果');
     expect((html.match(/onclick="publishProducts\(\)"/g) ?? []).length).toBe(1);
     expect(html).toContain("预览待发布商品");
     expect(html).not.toContain("预览公开内容");
@@ -388,6 +456,53 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(timers.size).toBe(0);
   });
 
+  it("同名商品补充规格与尾号；切换筛选按完整编号保留选择、使用原始行索引预览", async () => {
+    const m = await mount({ rows: [row('A-000123', false, ''),row('B-000123', false, ''),row('C',false,'')] });
+    const html = runInContext(`renderProducts([
+      {sku:'A-000123',title:'同名',category:'杯',public_details:{color:'<黑色>'}},
+      {sku:'B-000123',title:'同名',category:'杯',public_details:{capacity:'500 mL'}},
+      {sku:'C',title:'无类目'}
+    ],{canPublish:true,known:true,published:{'B-000123':'ACTIVE'},slots:{total:1,used:1,enabled:true}})`,m.context);
+    expect(html).toContain('500 mL · 尾号 000123');
+    expect(html).toContain('&lt;黑色&gt; · 尾号 000123');
+    expect(html).toContain('onclick="openBuyerExperience(1)"');
+    expect(html).toContain('<th>商品</th><th>单价</th><th>库存</th><th>目录展示</th><th>店内报价</th><th>操作</th>');
+    runInContext(`var previewIndices = null; publishSelectedProducts = function(indices) { previewIndices = indices; };
+      productQuery = 'B-0'; changeProductPicks(true); productQuery = '无类目'; changeProductPicks(true)`,m.context);
+    expect(m.rows[1]).toMatchObject({hidden:true,box:{checked:true}});
+    expect(m.rows[0]).toMatchObject({hidden:true,box:{checked:false}});
+    expect(m.elements['product-selection']!.innerHTML).toContain('当前筛选外 1 件');
+    expect(m.elements['product-selection']!.innerHTML).toContain('跳过，缺类目');
+    expect(m.elements['product-selection']!.innerHTML).toContain('预览可公开的 1 件');
+    runInContext('changeProductPicks(true,0); previewProductPicks()',m.context);
+    expect(m.elements['product-selection']!.innerHTML).toContain('名额不足');
+    expect(m.context['previewIndices']).toBeNull();
+    runInContext('changeProductPicks(false,0); previewProductPicks()',m.context);
+    expect(m.context['previewIndices']).toEqual([1]);
+  });
+  it('测试品、撤回、暂停、隔离、无需更新的商品不进入勾选预览；超限不自动截取',async () => {
+    const m = await mount();
+    const selection = runInContext(`renderProducts(['test','withdrawn','paused','repair','blocked','same','new'].map(sku => ({sku,title:sku,category:'杯',test:sku==='test'})),{
+      canPublish:true,known:true,published:{withdrawn:'WITHDRAWN',paused:'PAUSED',repair:'SUSPENDED',blocked:'ACTIVE',same:'ACTIVE'},
+      repairs:{repair:true},blocked:{blocked:true},changes:{same:'none'}});
+      changeProductPicks(true); productSelection()`,m.context);
+    expect(selection.indices).toEqual([6]);
+    expect(selection.html).toContain('需单件修正后确认');
+    expect(selection.html).toContain('跳过 6 件');
+    const over = runInContext(`renderProducts(Array.from({length:101},(_,i)=>({sku:'P'+i,title:'杯',category:'杯'})),{canPublish:true,known:true,published:{}});
+      changeProductPicks(true); productSelection()`,m.context);
+    expect(over.indices).toEqual([]);
+    expect(over.html).toContain('最多预览 100 件');
+    expect(m.posts).toEqual([]);
+  });
+  it('只读用户不可编辑或勾选商品',async () => {
+    const m = await mount({session:{role:'viewer'}});
+    const html = await runInContext(`current = 'products'; views.products()`,m.context);
+    expect(html).toContain('只读');
+    expect(html).not.toMatch(/editProduct\(|pub-pick|openBuyerExperience\(/);
+    await runInContext(`editProduct(0,'price')`,m.context);
+    expect(m.paths.some(path=>path.includes('edit-state'))).toBe(false);
+  });
   it("长商品名显示安全转义的短预览，可通过原生折叠控件查看全名", async () => {
     const { context } = await mount({
       productPages: [{ items: [
@@ -396,7 +511,7 @@ describe("商品发布体验（自动识别变更）", () => {
       ] }],
     });
     const html = (await runInContext("views.products()", context)) as string;
-    expect(html).toContain("<td>短商品名</td>");
+    expect(html).toContain("<strong>短商品名</strong>");
     expect(html).toContain('<details class="product-name"><summary>');
     expect(html).toContain("😀一二三四五六七八九十甲…");
     expect(html).toContain("查看全名");
@@ -414,21 +529,35 @@ describe("商品发布体验（自动识别变更）", () => {
     });
     const html = (await runInContext("views.products()", context)) as string;
     expect(html).toContain("<th>库存</th>");
-    expect(html).toContain("<td>0</td>");
+    expect(html).toContain('库存 </span>0</td>');
     expect(html).toContain("三天发货");
     expect(html).toContain("商品简介：</strong>手工陶瓷");
     expect(html).toContain("容量：</strong>450 mL");
-    expect(html).toContain('onclick="editProduct(0)">修改');
+    expect(html).toContain('onclick="editProduct(0)">完整修改');
     expect(html).not.toContain('class="act pub-row"');
   });
 
-  it("提交失败后保留同一发布草稿以便续办", async () => {
+  it("浏览器首次提交未取到回包，先读原记录，查到成功不再写入", async () => {
     const m = await mount({ commitFailsOnCall: 1 });
     await runInContext("publishProducts()", m.context);
-    expect(m.posts).toHaveLength(1);
     await runInContext("commitPublication()", m.context);
-    expect(m.elements["publication-result"]?.innerHTML).toContain("继续本次发布");
+    const panel = m.elements["publication-result"]!;
+    expect(panel.innerHTML).toContain("查询原发布记录");
+    expect(panel.innerHTML).not.toContain("commitPublication()");
     await runInContext("commitPublication()", m.context);
+    expect(m.posts).toHaveLength(2);
+    await runInContext("checkPublication()",m.context);
+    expect(panel.innerHTML).toContain("手工陶瓷杯 · 已确认");
+    expect(panel.innerHTML).not.toContain("commitPublication()");
+    expect(m.posts).toHaveLength(2);
+  });
+  it("查询确认未尝试的原预览后才允许再次确认，沿用相同请求", async () => {
+    const m = await mount({commitFailsOnCall:1,receipts:DRAFT.items.map(({sku})=>({sku,status:"pending"}))});
+    await runInContext("publishProducts()",m.context);
+    await runInContext("commitPublication()",m.context);
+    await runInContext("checkPublication()",m.context);
+    expect(m.elements["publication-result"]?.innerHTML).toContain("确认发布这批商品");
+    await runInContext("commitPublication()",m.context);
     expect(m.posts[1]).toEqual(m.posts[2]);
   });
 });
@@ -478,7 +607,7 @@ describe("按店主和绑定续办发布", () => {
     await runInContext("publishProducts()",m.context);
     options.statusFailed = true;
     await runInContext("commitPublication()",m.context);
-    expect(m.elements["publication-result"]!.innerHTML).toContain("买家端验证 · SKU-1");
+    expect(m.elements["publication-result"]!.innerHTML).toContain('data-check-sku="SKU-1"');
     expect(m.elements["publication-result"]!.innerHTML).toContain("已撤回或暂停");
     expect(m.elements["publication-result"]!.innerHTML).not.toContain("LISTING_INACTIVE");
     expect(m.elements["publication-result"]!.innerHTML).not.toContain("继续本次发布");
@@ -528,7 +657,7 @@ describe("按店主和绑定续办发布", () => {
     await runInContext("reconcilePublication()",m.context);
     const time = new Date("2026-12-01T00:00:00Z").toLocaleString();
     expect(result.innerHTML).toContain("搜索核对时间 " + time);
-    expect(result.innerHTML).toMatch(/SKU-1<\/h3>.*待核验.*SKU-2<\/h3>.*买家搜索已命中本店商品/);
+    expect(result.innerHTML).toMatch(/data-check-sku="SKU-1".*待核验.*data-check-sku="SKU-2".*买家搜索已命中本店商品/);
     expect(result.innerHTML).toContain("checkBuyer(false,1)");
     expect(m.posts.map(p=>p.path)).toEqual([path+"/buyer-check",path+"/reconcile"]);
     const restored = await mount(options);
@@ -557,8 +686,8 @@ describe("按店主和绑定续办发布", () => {
     expect(result.innerHTML).toContain("仅核对发布结果");
     expect(result.innerHTML).toContain("已过期");
     expect(result.innerHTML).not.toContain("commitPublication()");
-    expect(result.innerHTML).toContain("买家端验证 · SKU-1");
-    expect(result.innerHTML).not.toContain("买家端验证 · SKU-2");
+    expect(result.innerHTML).toContain('data-check-sku="SKU-1"');
+    expect(result.innerHTML).not.toContain('data-check-sku="SKU-2"');
     await runInContext("commitPublication()",m.context);
     expect(m.posts).toEqual([]);
     await runInContext("reconcilePublication()",m.context);
@@ -566,7 +695,7 @@ describe("按店主和绑定续办发布", () => {
     expect(result.innerHTML).toContain("lst_1");
     options.reconcileFailed = false;
     await runInContext("reconcilePublication()",m.context);
-    expect(result.innerHTML).toContain("买家端验证 · SKU-2");
+    expect(result.innerHTML).toContain('data-check-sku="SKU-2"');
     expect(result.innerHTML).not.toContain("仅核对发布结果");
     expect(runInContext("resumeDraft",m.context)).toBe("");
     const request = {path:path+"/reconcile",body:{expected_digest:DRAFT.digest}};
@@ -596,13 +725,13 @@ describe("按店主和绑定续办发布", () => {
     await runInContext("commitPublication()",m.context);
     const result = m.elements["publication-result"]!;
     expect(result.innerHTML).toContain("仅核对发布结果");
-    expect(result.innerHTML).toContain("买家端验证 · SKU-1");
-    expect(result.innerHTML).not.toContain("买家端验证 · SKU-2");
+    expect(result.innerHTML).toContain('data-check-sku="SKU-1"');
+    expect(result.innerHTML).not.toContain('data-check-sku="SKU-2"');
     await runInContext("reconcilePublication()",m.context);
     const n = await mount(options);
     const html = await runInContext("views.products()",n.context);
-    expect(html).toContain("买家端验证 · SKU-1");
-    expect(html).toContain("买家端验证 · SKU-2");
+    expect(html).toContain('data-check-sku="SKU-1"');
+    expect(html).toContain('data-check-sku="SKU-2"');
     expect(n.posts).toEqual([]);
     await runInContext("Promise.all([checkBuyer(false,0),checkBuyer(false,1)])",n.context);
     expect(n.elements["buyer-check"]!.innerHTML).toContain("checkBuyer(true,0)");
@@ -617,6 +746,60 @@ describe("按店主和绑定续办发布", () => {
     await runInContext("checkBuyer(true,0)",n.context);
     expect(n.elements["buyer-check"]!.innerHTML).toContain("请勿重复发送");
     expect(n.elements["buyer-check-1"]!.innerHTML).toContain("已收到任务回执");
+  });
+
+  it("商品入口按 SKU 仅查搜索，正文转义且不进存储，改价重查只认历史询价", async () => {
+    const storage = new Map<string,string>();
+    const m = await mount({scope:"scope",storage,confirm:true,recentDraft:DRAFT.draft_id,
+      receipts:[RECEIPT.results[1]!], draft:{...DRAFT,items:[DRAFT.items[1]!]}});
+    const run = (code:string) => runInContext(code,m.context);
+    await run("views.products()");
+    await run("viewRecentPublication()");
+    await run("openBuyerExperience(0)");
+    expect(m.elements["buyer-experience"]!.innerHTML).toContain("暂无可核实");
+    expect(m.posts).toHaveLength(0);
+    await run("openBuyerExperience(1)");
+    expect(m.posts.map(p=>p.body)).toEqual([{sku:"SKU-2",confirm_test_inquiry:false}]);
+    const box = m.elements["buyer-experience-check"]!;
+    expect(box.innerHTML).toContain("checkBuyer(true,0,true)");
+    run(`var actualCall = call;
+      call = async function(method,url,body) {
+        var r = await actualCall(method,url,body);
+        return Object.assign(r, {listing_digest:lastCheck.items['SKU-2'].version,keyword:'公开杯',
+          card:{title:'公开杯',category:'杯',merchant:'公开店铺'}, receipt:'task-1',inquiry:'received',
+          sent_at:'2026-12-01T01:00:00Z', historical:!body.confirm_test_inquiry,reply_text:'<img src=x>当次正文'});
+      };`);
+    await run("checkBuyer(true,0,true)");
+    expect(box.innerHTML).toContain("&lt;img src=x&gt;当次正文");
+    expect(box.innerHTML).toContain("待店主核对");
+    expect(box.innerHTML).toContain("公开店铺");
+    expect(box.innerHTML).not.toContain("<img");
+    expect(JSON.stringify([...storage])).not.toContain("当次正文");
+    expect(run("JSON.stringify(lastCheck)")).not.toContain("当次正文");
+    await run("productRows[1].updated_at='2026-12-02T00:00:00Z';checkBuyer(false,0,true)");
+    expect(box.innerHTML).toContain("不能证明新价已生效");
+    expect(box.innerHTML).toContain("task-1");
+    expect(box.innerHTML).not.toContain("当次正文");
+    expect(box.innerHTML).not.toContain("checkBuyer(true");
+    expect(m.posts.filter(p=>p.body["confirm_test_inquiry"])).toHaveLength(1);
+  });
+
+  it("切店、切商品、离开后不接收迟到的单价实测回复", async () => {
+    for (const change of ["selectPublicationScope('other',true)","openBuyerExperience(1)","viewSequence++"]) {
+      const m = await mount({scope:"scope",confirm:true,recentDraft:DRAFT.draft_id,receipts:[RECEIPT.results[0]!]});
+      const run = (code:string) => runInContext(code,m.context);
+      await run("views.products()");
+      await run("viewRecentPublication()");
+      await run("openBuyerExperience(0)");
+      const pending = run(`var finishCheck, version = lastCheck.items['SKU-1'].version;
+        call = function(){return new Promise(function(resolve){finishCheck=resolve;});}; checkBuyer(true,0,true)`);
+      await run(change);
+      run(`finishCheck({sku:'SKU-1',listing_id:'lst_1',listing_digest:version,historical:false,
+        inquiry:'received',search:'found',sent_at:'2026-12-01T01:00:00Z',receipt:'task-late',reply_text:'迟到回复'});`);
+      await pending;
+      expect(m.elements["buyer-experience-check"]!.innerHTML).not.toContain("迟到回复");
+      expect(run("JSON.stringify(lastCheck)")).not.toContain("task-late");
+    }
   });
 
   it("刷新后只允许已标记可修正的暂停商品单件重新发布，明确确认且保留单件搜索", async () => {
@@ -674,16 +857,16 @@ describe("商品直接编辑与发布", () => {
       {sku:'D',title:'未填写库存'}
     ],{canPublish:true,known:true,published:{}})`, context) as string;
     expect(html).toContain('<th>库存</th>');
-    expect(html.match(/<td>未知<\/td>/g)).toHaveLength(2);
-    expect(html.match(/<td>0<\/td>/g)).toHaveLength(1);
-    expect(html).toContain('<td>5 件</td>');
+    expect(html.match(/库存 <\/span>未知<\/td>/g)).toHaveLength(2);
+    expect(html.match(/库存 <\/span>0 件<\/td>/g)).toHaveLength(1);
+    expect(html).toContain('库存 </span>5 件</td>');
     expect(html).toContain('商品简介'); expect(html).toContain('供货说明'); expect(html).toContain('更新时间');
     expect(html).toContain('&lt;简介&gt;'); expect(html).toContain('修改</button>');
     expect(html).toContain('发布商品');
   });
   it("修改打开所有业务字段，平台为配置下拉；取消不发写请求", async () => {
     const m = await mount(); await startProductEdit(m);
-    const html = m.elements['view']!.innerHTML;
+    const html = m.elements['product-dialog']!.innerHTML;
     expect(html).toContain('<select id="product-edit-trade_platform"');
     expect(html).toContain('<option value="custom">配置的平台</option>');
     expect(html).not.toContain('<input type="platform"');
@@ -719,7 +902,59 @@ describe("商品直接编辑与发布", () => {
     expect(body['table']).toMatchObject({products:[{sku:'SKU-1',price:0,public_details:{overview:'原简介',capacity:'450 mL'}}]});
     expect((body['table'] as {products:Array<Record<string,unknown>>}).products[0]).not.toHaveProperty('stock');
     expect(m.posts.every(p=>!p.path.includes('publication'))).toBe(true);
-    expect(m.elements['view']!.innerHTML).toContain('修改待发布');
+    expect(m.elements['view']!.innerHTML).not.toContain('修改待发布');
+    expect(m.elements['product-feedback']!.textContent).toContain('店内资料已保存');
+  });
+  it('快捷改价只改 price，不带入目录类目或续期；试算不写入，防重复保存和异常价格',async () => {
+    const m = await mount({published:[{sku:'SKU-1',publication_state:'ACTIVE',category:'目录类目'}]});
+    await runInContext(`current='products'; views.products()`,m.context);
+    await runInContext(`editProduct(0,'price')`,m.context);
+    expect(m.elements['product-dialog']!.innerHTML).toContain('保存新单价');
+    const original = runInContext('productEdit.table.products[0]',m.context);
+    await runInContext(`$('product-edit-price').value='0';previewQuickEdit();saveProduct()`,m.context);
+    expect(m.elements['product-edit-message']!.textContent).toContain('复核');
+    expect(m.posts).toEqual([]);
+    runInContext(`$('product-edit-price').value='21.67';previewQuickEdit()`,m.context);
+    expect(m.elements['quick-preview']!.textContent).toContain('上涨 10%');
+    expect(m.elements['quick-preview']!.textContent).toContain('¥236.40 → ¥260.04');
+    await runInContext(`Promise.all([saveProduct(),saveProduct()])`,m.context);
+    expect(m.posts).toHaveLength(2);
+    expect((m.posts[0]!.body['table'] as {products:unknown[]}).products).toEqual([{...original,price:21.67}]);
+  });
+  it('快捷库存明确区分未知、空值与零库存',async () => {
+    for (const mode of ['known','unknown']) {
+      const m = await mount();
+      await runInContext(`current='products'; views.products()`,m.context);
+      await runInContext(`editProduct(0,'stock')`,m.context);
+      await runInContext(`$('stock-mode').value='known';$('product-edit-stock').value='';saveProduct()`,m.context);
+      expect(m.posts).toEqual([]);
+      await runInContext(`$('stock-mode').value='${mode}';$('product-edit-stock').value='0';previewQuickEdit();saveProduct()`,m.context);
+      const p = (m.posts[0]!.body['table'] as {products:unknown[]}).products[0];
+      if (mode==='known') expect(p).toHaveProperty('stock',0);
+      else expect(p).not.toHaveProperty('stock');
+      expect(p).toMatchObject({price:19.7,valid_until:'2099-01-01T00:00:00Z'});
+    }
+  });
+  it('有效期延长从原截止或本次操作时间起算，自定义日期按本地时间提交',async () => {
+    const m = await mount();
+    await runInContext(`current='products'; views.products()`,m.context);
+    await runInContext(`editProduct(0,'valid_until')`,m.context);
+    expect(runInContext(`$('valid-mode').value='7';quickProductValue(productEdit).value`,m.context)).toBe('2099-01-08T00:00:00.000Z');
+    const start = runInContext(`productEdit.table.products[0].valid_until='2020-01-01T00:00:00Z';productEdit.opened`,m.context);
+    expect(runInContext(`$('valid-mode').value='30';quickProductValue(productEdit).value`,m.context)).toBe(new Date(start+30*86400000).toISOString());
+    await runInContext(`$('valid-mode').value='custom';$('product-edit-valid_until').value='2099-02-01T13:45';previewQuickEdit();saveProduct()`,m.context);
+    expect(m.elements['quick-preview']!.textContent).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(m.posts[0]!.body['table']).toMatchObject({products:[{price:19.7,stock:5,valid_until:new Date('2099-02-01T13:45').toISOString()}]});
+  });
+  it('快捷编辑草稿冲突并排显示最新值和拟改值，不覆盖',async () => {
+    const m = await mount({draftConflict:true});
+    await runInContext(`current='products'; views.products()`,m.context);
+    await runInContext(`editProduct(0,'price')`,m.context);
+    await runInContext(`$('product-edit-price').value='20';saveProduct()`,m.context);
+    expect(m.elements['product-comparison']!.innerHTML).toContain('最新值：19.7');
+    expect(m.elements['product-comparison']!.innerHTML).toContain('拟改值：20');
+    await runInContext('saveProduct()',m.context);
+    expect(m.posts).toHaveLength(1);
   });
   it("保存网络错误沿用原草稿和幂等键重试，不重新创建变更", async () => {
     const m=await mount({saveFailsOnce:true}); await startProductEdit(m);
@@ -735,8 +970,8 @@ describe("商品直接编辑与发布", () => {
     const m = await mount({ saveConflictOnce: true }); await startProductEdit(m);
     await runInContext('saveProduct()', m.context);
     expect(m.elements['product-edit-message']!.textContent).toContain('请取消后重新修改');
-    expect(m.elements['view']!.innerHTML).toContain('id="product-edit-save" onclick="saveProduct()" disabled');
-    expect(m.elements['view']!.innerHTML).not.toContain('onclick="cancelProductEdit()" disabled');
+    expect(m.elements['product-edit-save']!.disabled).toBe(true);
+    expect(m.elements['product-edit-cancel']!.disabled).toBe(false);
     await runInContext('saveProduct()', m.context);
     expect(m.posts).toHaveLength(2);
     await runInContext('cancelProductEdit()', m.context);
@@ -755,6 +990,11 @@ describe("商品直接编辑与发布", () => {
     await runInContext('publishProducts()',m.context);
     expect(runInContext('productEdit !== null',m.context)).toBe(true);
     expect(m.posts.every(p=>!p.path.includes('publication'))).toBe(true);
+    expect(m.elements['product-edit-save']!.textContent).toBe('查询原保存结果');
+    await runInContext('saveProduct()',m.context);
+    expect(m.paths).toContain('/merchant/api/v1/operations/saved-1');
+    expect(m.posts).toHaveLength(2);
+    expect(runInContext('productEdit',m.context)).toBeNull();
   });
   it("显示冻结预览而不直接发布；只在确认后提交原摘要", async () => {
     const m = await mount({ rows: [row("SKU-1", true, "工具")], missingCategories: ["SKU-HIDDEN"] });
@@ -792,8 +1032,8 @@ describe("商品直接编辑与发布", () => {
     });
     const html = await runInContext('views.products()', m.context) as string;
     expect(html).toContain("此处仅显示前 51 件商品");
-    expect(html).toContain("已撤回");
-    expect(html).toContain("已发布到Kiwi网关 0 件");
+    expect(html).toContain("已下架");
+    expect(html).toContain("已公开 0 件，未公开 50 件。下架、暂停或受限 1 件");
     expect(html).not.toContain('data-sku="SKU-51"');
   });
 });

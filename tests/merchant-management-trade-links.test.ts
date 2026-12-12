@@ -24,8 +24,9 @@ describe("merchant file-product marketplace links", () => {
     ["tmall", "天猫", "123456789", "https://detail.tmall.com/item.htm?id=123456789"],
   ])("renders %s platform, unrounded ID and complete safe product-page link", async (platform, label, id, url) => {
     const html = await productView([{sku:"T-1",title:"<b>sample</b>",currency:"CNY",price:1,price_unit:"piece",status:"active",trade_platform:platform,platform_product_id:id,platform_product_url:url}]);
-    expect(html).toContain("<th>交易平台</th><th>平台商品ID</th><th>平台商品页链接</th>");
-    expect(html).toContain(`<td>${label}</td><td>${id}</td>`);
+    expect(html).toContain('onclick="showProductDetails(0)"');
+    expect(html).toContain('<template id="product-details-0">');
+    expect(html).toContain(`交易平台：${label} · 平台商品ID：${id}</p><p>平台商品页链接：`);
     expect(html).toContain(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
     expect(html).toContain("&lt;b&gt;sample&lt;/b&gt;");
     expect(MERCHANT_PRODUCT_HELP_HTML).toContain("实际成交条件和付款结果由交易平台确认");

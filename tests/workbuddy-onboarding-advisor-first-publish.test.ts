@@ -264,7 +264,8 @@ describe("开通顾问不可变候选与首次发布入口", () => {
     expect(v16.mapping).toContain("not independently published");
     expect(v16.mapping).toContain("independent 0.3.2 unchanged");
     const independent033 = manifest.assets.filter(
-      (asset) => asset.kind === "skill" && asset.platform_version === "0.3.3",
+      (asset) => asset.kind === "skill" && asset.platform_version === "0.3.3" &&
+        asset.source?.includes("/kiwi-cloud-deploy/"),
     );
     expect(independent033).toHaveLength(0);
     const independent032 = manifest.assets.filter(

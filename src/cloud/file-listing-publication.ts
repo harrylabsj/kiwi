@@ -38,7 +38,7 @@
  *     定时器绝不会走到发布写。
  */
 
-import { searchAsBuyer, sendTrial, type BuyerCheck } from "./listing-buyer-check.js";
+import { searchAsBuyer, sendTrial, trialAvailable, type BuyerCheck } from "./listing-buyer-check.js";
 import { enrollmentStorePath, readEnrollmentStore } from "./binding/enrollment-challenge.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -279,10 +279,13 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+type ListingChangeKind = "none" | "revision" | "content" | "unknown";
+
 export interface FileListingPublishedItem {
   sku: string;
   listing_id: string;
   publication_state: string;
+  change_kind?: ListingChangeKind;
   governance_hold?: number;
   republish_required?: true;
   category?: string;
@@ -297,6 +300,19 @@ interface PublicationStatus {
 }
 
 type RemoteProduct = Record<string, unknown>;
+
+/** 仅比较预览原有的公开字段；来源版本单列，fresh_until 与签名摘要不参与。 */
+function compareListing(previous: RemoteProduct, listing: RemoteProduct): Exclude<ListingChangeKind, "unknown"> {
+  const content = (record: RemoteProduct) => signedListingDigest({
+    title: record["title"] ?? "",
+    category: record["category"] ?? "",
+    summary: record["summary"] ?? "",
+    attributes: record["attributes"] ?? {},
+    handoff_destination_ref: record["handoff_destination_ref"] ?? "",
+  });
+  if (content(previous) !== content(listing)) return "content";
+  return (previous["source_revision"] ?? "") === (listing["source_revision"] ?? "") ? "none" : "revision";
+}
 
 function indexProducts(rows: RemoteProduct[]): Map<string, RemoteProduct> {
   const bySku = new Map<string, RemoteProduct>();
@@ -850,14 +866,6 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const missing_categories: string[] = [];
     const skipped_unready: Array<{ sku: string; reason: string }> = [];
     const skipped_inactive: Array<{ sku: string; publication_state: string }> = [];
-    const comparable = (record: Record<string, unknown>) => signedListingDigest({
-      title: record["title"] ?? "",
-      category: record["category"] ?? "",
-      source_revision: record["source_revision"] ?? "",
-      summary: record["summary"] ?? "",
-      attributes: record["attributes"] ?? {},
-      handoff_destination_ref: record["handoff_destination_ref"] ?? "",
-    });
     for (const record of snapshot.records) {
       if (!options.discoveryOnly && (record.status !== "active" || Date.parse(record.valid_until) <= nowMs)) continue;
       const previous = published.get(record.sku);
@@ -875,7 +883,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       const category = (overrides.get(record.sku) ?? record.category ?? String(previous?.["category"] ?? "")).trim();
       if (!category) { missing_categories.push(record.sku); continue; }
       const item = publicationItem(record, category, binding, nowMs);
-      if (previous === undefined || comparable(previous) !== comparable(item.listing)) items.push(item);
+      if (previous === undefined || compareListing(previous, item.listing) !== "none") items.push(item);
     }
     return {
       draft: items.length > 0 ? storeDraft(items, snapshot.digest, binding, nowMs, actorId) : null,
@@ -921,13 +929,28 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const { results: records, slots } = await readPublished(binding);
     const recent = recentDraftId(binding, actorId);
     const pending = recentDraftId(binding, actorId, true);
-    if (options.reserveTest) {
-      try {
-        const local = loadTable().records;
+    const bySku = new Map<string, CloudProductRecord>();
+    try {
+      const local = loadTable().records;
+      for (const product of local) bySku.set(product.sku, product);
+      if (options.reserveTest) {
         if (local.some(p => !p.test)) void report(binding,{event:"saved",listing_id:"",digest:""});
         const live = new Set(records.filter(r => r["publication_state"] === "ACTIVE").map(r => r["source_product_ref"]));
         if (local.some(p => p.test && live.has(p.sku))) void report(binding,{event:"test_published",listing_id:"",digest:""});
-      } catch { /* Reading the private table must not obscure public status. */ }
+      }
+    } catch { /* Reading the private table must not obscure public status. */ }
+    const nowMs = now().getTime();
+    function changeKind(row: RemoteProduct): ListingChangeKind {
+      const local = bySku.get(String(row["source_product_ref"]));
+      if (!local || !activeProduct(row) || row["source_product_ref"] !== local.sku ||
+          ["listing_id", "title", "category", "source_revision"].some(key => typeof row[key] !== "string" || !row[key].trim()) ||
+          ["summary", "handoff_destination_ref"].some(key => row[key] !== undefined && typeof row[key] !== "string")) return "unknown";
+      const attributes = row["attributes"];
+      if (attributes !== undefined && (!attributes || typeof attributes !== "object" || Array.isArray(attributes))) return "unknown";
+      try {
+        const category = (local.category ?? String(row["category"])).trim();
+        return compareListing(row, publicationItem(local, category, binding, nowMs).listing);
+      } catch { return "unknown"; } // 单件投影失败不影响其他目录记录。
     }
     return { ...(actorId !== undefined ? { scope_id: publicationScope(binding, actorId) } : {}),
       ...(slots ? { slots } : {}), ...(recent ? { recent_draft_id: recent } : {}),
@@ -935,6 +958,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       sku: String(record["source_product_ref"]),
       listing_id: String(record["listing_id"] ?? ""),
       publication_state: String(record["publication_state"] ?? ""),
+      change_kind: changeKind(record),
       ...(record["republish_required"] === true ? { republish_required: true as const } : {}),
       ...(typeof record["governance_hold"] === "number" ? { governance_hold: record["governance_hold"] } : {}),
       ...(typeof record["category"] === "string" ? { category: record["category"] } : {}),
@@ -954,12 +978,16 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const key = sha256Hex(JSON.stringify([publicationScope(verified), receipt.listing_id, revision]));
     const file = path.join(publicationDir(options.dataDir, "receipts"), `buyer-${key}.check`);
     const legacy = receiptsPath(id) + "." + sha256Hex(sku) + ".check";
-    const target = { binding: draft.binding, catalogUrl: options.catalogUrl,
-      ...(receipt.publishedDigest ? {publishedDigest: receipt.publishedDigest} : {}),
+    const target = { binding: draft.binding, catalogUrl: options.catalogUrl, publishedDigest:revision,
       title: String(item.listing["title"]), fetchImpl: options.fetchImpl };
     const result: BuyerCheck = { listing_id:receipt.listing_id, sku, checked_at:now().toISOString(),
-      search:"unknown", inquiry:"not_sent" };
+      listing_digest:item.listing_digest, keyword:target.title, search:"unknown", inquiry:"not_sent" };
     result.search = await searchAsBuyer(target, result);
+    // Keep both the exclusive placeholder and final receipt metadata-only. Never
+    // spread an API response into the file or a stored receipt into the API.
+    function receiptOnly({listing_id, sku, checked_at, search, inquiry, sent_at, receipt}: BuyerCheck) {
+      return {listing_id, sku, checked_at, search, inquiry, sent_at, receipt};
+    }
     function note(event: "received" | "found") {
       if (receipt?.publishedDigest && receipt.listing_id) void report(verified, {
         event, listing_id:receipt.listing_id, digest:receipt.publishedDigest,
@@ -974,26 +1002,38 @@ export function createFileListingPublicationService(options: FileListingPublicat
         throw new FileListingPublicationError("DRAFT_CORRUPTED", "测试询价回执不匹配");
       }
       if (prior.inquiry === "received") note("received");
-      return { ...prior, checked_at: result.checked_at, search: result.search };
+      return { ...result, inquiry: prior.inquiry, receipt: prior.receipt, sent_at: prior.sent_at, historical: true };
     }
-    if (!send || result.search !== "found") return result;
-    const product = loadTable().records.find(row => row.sku === sku);
+    if (result.search !== "found") return result;
+    const table = loadTable();
+    const product = table.records.find(row => row.sku === sku);
     if (!product || product.test || product.status !== "active" || product.title !== target.title ||
         Date.parse(product.valid_until) <= now().getTime()) return { ...result, inquiry:"unavailable" };
+    if (!send) return await trialAvailable(target) ? result : { ...result, inquiry:"unavailable" };
     let claimed = false;
-    const checked = await sendTrial(target, result, (messageId, identity) => {
+    const checked = await sendTrial(target, result, async (messageId, identity) => {
       // Exclusive reservation before any write to the relay. Lost replies or a
       // process crash must not silently produce another customer conversation.
       try {
-        options.reserveTest?.(messageId, identity);
+        await verifyScope(draft, actorId);
+        if (loadTable().digest !== table.digest || Date.parse(product.valid_until) <= now().getTime()) return false;
         result.sent_at = now().toISOString();
-        writeFileSync(file, JSON.stringify({ ...result, inquiry:"unknown" }), { flag:"wx", mode:0o600 });
+        writeFileSync(file, JSON.stringify(receiptOnly({ ...result, inquiry:"unknown" })), { flag:"wx", mode:0o600 });
         claimed = true;
+        options.reserveTest?.(messageId, identity);
         return true;
       } catch { return false; }
     });
-    if (claimed) writeAtomic(file, checked, "测试询价回执");
+    if (claimed) {
+      writeAtomic(file, receiptOnly(checked), "测试询价回执");
+      checked.historical = false;
+    }
     if (checked.inquiry === "received") note("received");
+    if (checked.reply_text) {
+      checked.received_at = now().toISOString();
+      await verifyScope(draft, actorId);
+      if (loadTable().digest !== table.digest) return { ...result, inquiry:checked.inquiry, receipt:checked.receipt, historical:true };
+    }
     return checked;
   }
 
