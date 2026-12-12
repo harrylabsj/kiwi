@@ -236,6 +236,7 @@ export interface SignedListingPublicationInput {
   bindingId: string;
   idempotencyKey: string;
   listingDigest: string;
+  publicationIntent?: "update_active" | "repair_quarantine";
   listing: Record<string, unknown>;
 }
 
@@ -871,6 +872,7 @@ export class CatalogClient {
         binding_id: input.bindingId,
         key_id: identity.keyId,
         listing_digest: input.listingDigest,
+        ...(input.publicationIntent ? { publication_intent: input.publicationIntent } : {}),
         idempotency_key: input.idempotencyKey,
         issued_at: issuedAt.toISOString(),
         exp: new Date(issuedAt.getTime() + 90_000).toISOString(),
@@ -908,7 +910,7 @@ export class CatalogClient {
     context: SignedListingContext, identity: RuntimeSigningIdentity,
     body: {event: "found" | "received" | "saved" | "customer_inquiry" | "stock_overwritten" | "test_published";
       listing_id: string; digest: string},
-  ): Promise<void> {
+  ): Promise<{ launchStarted: boolean }> {
     const agentId = this.requireAgentId(context.catalogAgentId);
     const path = "/v1/agents/" + encodeURIComponent(agentId) + "/launch-signals";
     const issuedAt = this.now();
@@ -919,7 +921,9 @@ export class CatalogClient {
       exp: new Date(issuedAt.getTime() + 90_000).toISOString(), nonce: this.nonceFactory(),
     }, identity.signingIdentity, { extraHeader: {typ:"kiwi-runtime-request"} });
     const {json} = await this.request("POST", path, {jws,body});
-    if (recordOrEmpty(json)["ok"] !== true) throw new CatalogClientError("RESPONSE_INVALID", "未确认开通进度");
+    const receipt = recordOrEmpty(json);
+    if (receipt["ok"] !== true) throw new CatalogClientError("RESPONSE_INVALID", "未确认开通进度");
+    return { launchStarted: receipt["launch_started"] === true };
   }
 
   /** Owner-token-free self-list, authenticated by the current binding JWS. */
@@ -966,6 +970,8 @@ export class CatalogClient {
     }
     const results = response["results"].filter(isRecord);
     if (
+      results.length !== response["results"].length ||
+      (response["next_cursor"] != null && typeof response["next_cursor"] !== "string") ||
       results.some(
         (item) => item["owner_agent_id"] !== agentId || item["merchant_id"] !== context.merchantId,
       )

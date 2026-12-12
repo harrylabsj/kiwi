@@ -538,6 +538,17 @@
       "bundle_mode": "candidate-source"
     },
     {
+      "kind": "skill",
+      "id": "os_32c612d72d2c3bcd",
+      "name": "Kiwi商品导入表整理",
+      "platform_version": "0.3.2",
+      "observed_state": "Local candidate only. Not submitted to WorkBuddy.",
+      "source": "kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.2",
+      "source_version": "0.3.2",
+      "mapping": "Limit new product trial titles to 120 characters. Published 0.3.1 and its expert bundles remain unchanged.",
+      "bundle_mode": "candidate-source"
+    },
+    {
       "kind": "expert",
       "id": "oe_eee5ab6349f00203",
       "name": "开通顾问",
@@ -584,6 +595,17 @@
       "source": "kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.8",
       "source_version": "0.1.8",
       "mapping": "Specialized local quote arithmetic and order-condition review. The app owns the separate product import skill.",
+      "bundle_mode": "candidate-source"
+    },
+    {
+      "kind": "expert",
+      "id": "oe_a2d0c6cc725719bd",
+      "name": "报价助理",
+      "platform_version": "0.1.9",
+      "observed_state": "Local candidate only. Not submitted to WorkBuddy.",
+      "source": "kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.9",
+      "source_version": "0.1.9",
+      "mapping": "Run the quote helper through symlinked installation paths. The submitted 0.1.8 source remains unchanged.",
       "bundle_mode": "candidate-source"
     }
   ],

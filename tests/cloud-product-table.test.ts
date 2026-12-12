@@ -464,11 +464,52 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     expect(existsSync(path.join(dataDir, "merchant-identity.json"))).toBe(true);
   });
 
+  it.each([false, true])("显式测试 SKU 只验证探针，正式就绪另需可报价商品（sample=%s）", async (sample) => {
+    const artifactDir = tempDir("kiwi-probe-artifact-");
+    const dataDir = tempDir("kiwi-probe-data-");
+    const { profilePath, productsFile } = writePilotFiles(dataDir);
+    const port = await freePort();
+    writeConfigFile(artifactDir, {
+      public_origin: "https://pilot-runtime.example.app.workbuddy.host",
+      data_dir: dataDir,
+      profile: profilePath,
+      products_file: productsFile,
+      readiness_sku: SKU,
+      sample,
+      catalog_url: "https://127.0.0.1",
+      a2a_auth: { mode: "signature" },
+    });
+    instances.push(await bootstrapCloudRuntime({
+      env: { PORT: String(port) }, artifactRoot: artifactDir, log: () => {},
+      catalogFetchImpl: async () => new Response(null, { status: 503 }),
+    }));
+    const check = async (code?: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}/readyz`);
+      expect(response.status).toBe(code ? 503 : 200);
+      expect(await response.json()).toMatchObject({
+        ready: !code, checks: { products: code ? { ok: false, code } : { ok: true } },
+      });
+    };
+    await check(sample ? undefined : "PRODUCT_TEST_ONLY");
+    const table = JSON.parse(productTable());
+    const probe = table.products[0];
+    const real = { ...probe, sku: "sale-sku", test: false };
+    const replace = (...products: unknown[]) => writeFileSync(productsFile, JSON.stringify({ ...table, products }));
+    replace(probe, { ...real, status: "paused" });
+    await check(sample ? undefined : "PRODUCT_PAUSED");
+    replace(probe, { ...real, valid_until: new Date(Date.now() - 1000).toISOString() });
+    await check(sample ? undefined : "PRODUCT_EXPIRED");
+    replace(probe, { ...real, sku: "paused-sku", status: "paused" }, real);
+    await check();
+    replace(real);
+    await check("PRODUCT_NOT_IN_TABLE");
+  });
+
   it.each([false, true])("配置全部来自 cloud.config.json：历史长标题=%s 时 ready 且报价取表内价格", async (legacyTitle) => {
     const artifactDir = tempDir("kiwi-pilot-artifact-");
     const dataDir = tempDir("kiwi-pilot-data-");
     const { profilePath, productsFile } = writePilotFiles(dataDir);
-    if (legacyTitle) writeFileSync(productsFile, productTable({ title: LEGACY_TITLE }));
+    writeFileSync(productsFile, productTable({ test: false, ...(legacyTitle ? { title: LEGACY_TITLE } : {}) }));
     const before = readFileSync(productsFile, "utf8");
     const port = await freePort();
     writeConfigFile(artifactDir, {

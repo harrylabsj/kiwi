@@ -338,6 +338,117 @@ describe("file listing publication core", () => {
     expect((await service.listPublished()).pending_preview_id).toBeUndefined();
   });
 
+  it("同店切换店主和重新绑定后，草稿的读取、提交、对账和验证均隔离", async () => {
+    const fixture = createFixture();
+    const service = newService(fixture, { discoveryOnly: true });
+    const draft = await service.preview([SEL("SKU-A")], "owner-a");
+    expect(draft.scope_id).toMatch(/^[a-f0-9]{64}$/);
+    expect(await service.listPublished("owner-a")).toMatchObject({ scope_id: draft.scope_id, pending_preview_id: draft.draft_id });
+    expect((await service.getDraft(draft.draft_id, "owner-a")).found).toBe(true);
+    async function isolated(actor: string) {
+      const status = await service.listPublished(actor);
+      expect(status.scope_id).not.toBe(draft.scope_id);
+      expect(status.pending_preview_id).toBeUndefined();
+      expect((await service.getDraft(draft.draft_id, actor)).found).toBe(false);
+      await expect(service.commit(draft.draft_id, draft.digest, actor)).rejects.toMatchObject({ code: "BINDING_CHANGED" });
+      await expect(service.reconcile(draft.draft_id, draft.digest, actor)).rejects.toMatchObject({ code: "BINDING_CHANGED" });
+      await expect(service.checkBuyer!(draft.draft_id, "SKU-A", true, actor)).rejects.toMatchObject({ code: "BINDING_CHANGED" });
+    }
+    await isolated("owner-b");
+    fixture.rebind("replacement");
+    await isolated("owner-a");
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+
+  it("单件与批量预览后撤回或目录不可读，不能通过旧预览恢复上架", async () => {
+    const fixture = createFixture();
+    let state = "ACTIVE";
+    const service = newService(fixture, { discoveryOnly: true, fetchImpl: async (url, init) => {
+      if (!String(url).includes("/listings?")) return fixture.fetchImpl(url, init);
+      if (state === "offline") throw new Error("unreachable");
+      return Response.json({ ok: true, results: [{ listing_type: "product", source_product_ref: "SKU-A",
+        owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT, publication_state: state, listing_id: "lst_a" }] });
+    } });
+    const single = await service.preview([SEL("SKU-A")]);
+    const batch = (await service.previewChanges([SEL("SKU-A"), SEL("SKU-B")])).draft!;
+    state = "offline";
+    await expect(service.commit(single.draft_id, single.digest)).rejects.toThrow();
+    state = "WITHDRAWN";
+    expect((await service.commit(single.draft_id, single.digest)).results[0]).toMatchObject({ code: "LISTING_INACTIVE" });
+    state = "SUSPENDED";
+    expect((await service.commit(batch.draft_id, batch.digest)).status).toBe("partial");
+    expect(fixture.stub.publishCalls.map(c => c.body.source_product_ref)).toEqual(["SKU-B"]);
+  });
+
+  it("仅历史隔离项可以单件修正重发；修正意图在签名中，不在商品投影中", async () => {
+    const fixture = createFixture();
+    const row = { listing_type: "product", source_product_ref: "SKU-A", publication_state: "SUSPENDED",
+      listing_id: "lst_a", owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT,
+      governance_hold: 2, republish_required: true, listing_digest: "0".repeat(64) };
+    const intents: string[] = [];
+    const service = newService(fixture, { discoveryOnly: true, fetchImpl: async (url, init) => {
+      if (String(url).includes("/listings?")) return Response.json({ ok: true, results: [row] });
+      if (String(url).endsWith("/listings/publish")) {
+        const payload = new Headers(init?.headers).get("x-kiwi-binding-jws")!.split(".")[1]!;
+        intents.push(JSON.parse(Buffer.from(payload, "base64url").toString()).publication_intent);
+      }
+      return fixture.fetchImpl(url, init);
+    } });
+    const selection = { ...SEL("SKU-A"), repair_quarantine: true as const };
+    expect((await service.listPublished()).results[0]).toMatchObject({ republish_required: true, governance_hold: 2 });
+    expect((await service.previewChanges([selection])).skipped_inactive[0]?.sku).toBe("SKU-A");
+    await expect(service.preview([SEL("SKU-A")])).rejects.toMatchObject({ code: "LISTING_INACTIVE" });
+    await expect(service.preview([selection, SEL("SKU-B")])).rejects.toThrow();
+    const repair = await service.preview([selection]);
+    row.listing_digest = repair.items[0]!.listing_digest.slice(7);
+    await expect(service.preview([selection])).rejects.toMatchObject({ code: "REPAIR_REQUIRED" });
+    row.listing_digest = "0".repeat(64);
+    row.governance_hold = 1;
+    expect((await service.commit(repair.draft_id, repair.digest)).failed).toBe(1);
+    row.governance_hold = 2;
+    expect((await service.commit(repair.draft_id, repair.digest)).succeeded).toBe(1);
+    Object.assign(row, { publication_state: "ACTIVE", governance_hold: 0, republish_required: false });
+    const ordinary = await service.preview([SEL("SKU-A")]);
+    await service.commit(ordinary.draft_id, ordinary.digest);
+    expect(intents).toEqual(["repair_quarantine", "update_active"]);
+    expect(ordinary.items[0]!.idempotency_key).not.toBe(repair.items[0]!.idempotency_key);
+    expect(fixture.stub.publishCalls[0]?.body).not.toHaveProperty("repair_quarantine");
+  });
+
+  it.each(["expired", "changed"])("重启后只核对实际发送过的商品，不受过期或改表影响：%s", async reason => {
+    const fixture = createFixture();
+    let time = Date.now();
+    let digest = "";
+    const open = () => newService(fixture, { discoveryOnly: true, now: () => new Date(time), fetchImpl: async (url, init) => {
+      if (!String(url).includes("/listings?") || !digest) return fixture.fetchImpl(url, init);
+      return Response.json({ ok: true, results: [{ listing_id: "lst_original", listing_digest: digest,
+        listing_type: "product", source_product_ref: "SKU-A", publication_state: "ACTIVE",
+        owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT }] });
+    } });
+    const initial = open();
+    const draft = await initial.preview([SEL("SKU-A")]);
+    const unsent = await initial.preview([SEL("SKU-A")]);
+    fixture.stub.failSku["SKU-A"] = { status: 503 };
+    expect((await initial.commit(draft.draft_id, draft.digest)).pending).toBe(1);
+    if (reason === "expired") time += 86400000;
+    else {
+      const table = productTable(OWNER);
+      table.products[1]!.price = 42;
+      writeFileSync(fixture.productsFile, JSON.stringify(table));
+    }
+    digest = draft.items[0]!.listing_digest.slice(7);
+    const service = open();
+    await expect(service.commit(draft.draft_id, draft.digest)).rejects.toMatchObject({
+      code: reason === "expired" ? "PREVIEW_EXPIRED" : "PRODUCTS_CHANGED",
+    });
+    await expect(service.reconcile(draft.draft_id, "wrong")).rejects.toMatchObject({ code: "DRAFT_DIGEST_MISMATCH" });
+    expect((await service.reconcile(unsent.draft_id, unsent.digest)).receipts[0]?.status).not.toBe("succeeded");
+    const recovered = await service.reconcile(draft.draft_id, draft.digest);
+    expect(recovered.receipts[0]).toMatchObject({ status: "succeeded", listing_id: "lst_original" });
+    expect((await open().getDraft(draft.draft_id)).receipts).toEqual(recovered.receipts);
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+
   it("网关响应丢失时只查原内容，不重发，命中同版记录后补齐回执", async () => {
     const fixture = createFixture();
     let digest = "";
@@ -358,6 +469,37 @@ describe("file listing publication core", () => {
     digest = draft.items[0]!.listing_digest.slice(7);
     expect((await commit()).results[0]).toMatchObject({status:"succeeded",listing_id:"lst_original"});
     expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+
+  it("老店开通前的询价不占用开通后首次上报，换绑无需先打开商品列表", async () => {
+    const fixture = createFixture();
+    const signals: string[] = [];
+    let respondBeforeLaunch!: (response: Response) => void;
+    const beforeLaunch = new Promise<Response>(resolve => { respondBeforeLaunch = resolve; });
+    const service = newService(fixture, {
+      discoveryOnly: true,
+      reserveTest: () => {},
+      fetchImpl: async (url, init) => {
+        if (!String(url).endsWith("/launch-signals")) return fixture.fetchImpl(url, init);
+        const signed = new Headers(init?.headers).get("x-kiwi-binding-jws")!.split(".")[1]!;
+        signals.push(JSON.parse(Buffer.from(signed, "base64url").toString()).binding_id);
+        if (signals.length === 1) return beforeLaunch;
+        return Response.json({ ok: true, launch_started: true });
+      },
+    });
+    const contact = () => service.recordLaunch!("customer_inquiry");
+    contact();
+    await vi.waitFor(() => expect(signals).toEqual([BINDING_ID]));
+    contact();
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    respondBeforeLaunch(Response.json({ ok: true, launch_started: false }));
+    await new Promise(resolve => setImmediate(resolve));
+    const requests = fixture.fetchCalls.length;
+    contact();
+    expect(fixture.fetchCalls).toHaveLength(requests);
+    fixture.rebind("new-store-binding");
+    contact();
+    await vi.waitFor(() => expect(signals).toEqual([BINDING_ID, BINDING_ID, "new-store-binding"]));
   });
 
   it("买家验证须命中同一商品、发布回执和店铺，点击后才发送一次测试询价", async () => {
@@ -415,6 +557,10 @@ describe("file listing publication core", () => {
       const result = await check(true);
       expect(result).toMatchObject({search:"found",inquiry:"received",receipt:"test-task"});
       expect(await check(true)).toMatchObject({inquiry:"received",receipt:"test-task"});
+      const copy = await service.preview([SEL("SKU-A")]);
+      expect(copy.draft_id).not.toBe(draft.draft_id);
+      await service.commit(copy.draft_id, copy.digest);
+      expect(await service.checkBuyer!(copy.draft_id, "SKU-A", true)).toMatchObject({ inquiry: "received", receipt: "test-task" });
       expect(sends).toBe(1);
       expect(String(observed?.body)).toContain("店主上线测试");
       expect(String(observed?.body)).toContain('"action":"inquiry"');

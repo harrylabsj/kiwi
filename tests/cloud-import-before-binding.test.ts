@@ -357,4 +357,28 @@ describe("WP17 语义统一：绑定前导入 → 绑定 → 可报价", () => {
     const bound = createFileProductSource({ file: productsFile, merchantId: OWNER });
     expect(bound.describeSku("BIND-003")).toEqual({ available: true });
   });
+
+  it("对已有测试品，省略 test 保留标记，显式 false 才允许转为正式商品", async () => {
+    const auth = await login();
+    const response = await fetch(`${base}/merchant/api/v1/products/import-parse?format=csv`, {
+      method: "POST",
+      headers: { cookie: auth.cookie, origin: ORIGIN, "content-type": "text/csv", "x-csrf-token": auth.csrf },
+      body: IMPORT_CSV,
+    });
+    const { table } = await response.json() as { table: CloudProductTable };
+    const product = { ...table.products[0]!, sku: "DEMO-001" };
+    const preview = (fields: Record<string, unknown>) => postJson("/merchant/api/v1/products/import-drafts", auth, {
+      table: { ...table, products: [{ ...product, ...fields }] },
+    });
+    expect((await preview({ test: "false" })).status).toBe(422);
+    for (const [i, fields] of [{ test: true }, {}, { test: false }].entries()) {
+      const draft = await preview(fields);
+      expect(draft.status).toBe(200);
+      const commit = await postJson(`/merchant/api/v1/products/import-drafts/${draft.json["draft_id"]}/commit`, auth, {
+        expected_draft_digest: draft.json["digest"], idempotency_key: `test-marker-${i}`,
+      });
+      expect(commit.status).toBe(200);
+      expect(options.productsImport!.currentTable().records.find(p => p.sku === product.sku)?.test).toBe(i < 2 ? true : undefined);
+    }
+  });
 });
