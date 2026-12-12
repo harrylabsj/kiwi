@@ -70,6 +70,8 @@ export interface MerchantOperationsReport {
   metrics: {
     distinct_buyers: ReportMetric;
     contact_events: ReportMetric;
+    inquiry_events: ReportMetric;
+    inquiry_buyers: ReportMetric;
     negotiations: ReportMetric;
     agreements_reached: ReportMetric;
     human_escalations: ReportMetric;
@@ -174,7 +176,7 @@ function daysBetween(window: ReportWindow): string[] {
 function statsWindowTotals(
   store: ReturnType<typeof openMerchantStatsStore>,
   window: ReportWindow,
-): { distinct_buyers: number; contact_events: number; negotiations: number } {
+) {
   return store.windowTotals(window.since, window.until_exclusive);
 }
 
@@ -301,6 +303,14 @@ export function createOperationsReportBuilder(options: OperationsReportOptions):
           distinct_buyers:
             statsCurrent !== undefined && statsPrevious !== undefined
               ? metric(statsCurrent.distinct_buyers, statsPrevious.distinct_buyers)
+              : unavailableMetric("merchant_stats_unavailable"),
+          inquiry_events:
+            statsCurrent !== undefined && statsPrevious !== undefined
+              ? metric(statsCurrent.inquiry_events, statsPrevious.inquiry_events)
+              : unavailableMetric("merchant_stats_unavailable"),
+          inquiry_buyers:
+            statsCurrent !== undefined && statsPrevious !== undefined
+              ? metric(statsCurrent.inquiry_buyers, statsPrevious.inquiry_buyers)
               : unavailableMetric("merchant_stats_unavailable"),
           contact_events:
             statsCurrent !== undefined && statsPrevious !== undefined

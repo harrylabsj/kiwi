@@ -125,6 +125,9 @@ async function loadConnectPage(options: {
       }
       return Response.json({ ok: true });
     }
+    if (route === "/merchant/api/products?limit=100" || route === "/merchant/api/v1/products?limit=100") {
+      return Response.json({items:[{sku:"P01",title:"纸杯",status:"active"}]});
+    }
     if (route === "/merchant/api/v1/runtime/status") {
       return Response.json({ merchant_name: options.merchantName ?? "S", service_state: "OPERATING", generation: "1",
         runtime_version: "t", api_version: "1", observed_at: "t", merchant_name_needs_update: false,
