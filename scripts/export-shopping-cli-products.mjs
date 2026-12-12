@@ -45,6 +45,7 @@ export const TEMPLATE_HEADER = [
   "交易平台/trade_platform",
   "平台商品ID/platform_product_id",
   "商品链接/platform_product_url",
+  "类目/category",
 ];
 
 export const MAX_EXPORT_ROWS = 5000;
@@ -91,6 +92,7 @@ export function buildShoppingCliExportCsv(
       "",
       "",
       "",
+      String(row.category ?? ""),
     ]);
   }
   const lines = [TEMPLATE_HEADER, ...exported].map((cells) => cells.map(csvEscape).join(","));
@@ -149,9 +151,11 @@ function main() {
   }
   let rows;
   try {
+    // Older shopping-cli databases may predate the category column.
+    const category = db.prepare("PRAGMA table_info(products)").all().some((c) => c.name === "category") ? ", category" : "";
     const sql = options.merchant
-      ? "select sku, title, price, currency, stock, active, updated_at, description from products where merchant_id = ? order by sku limit ?"
-      : "select sku, title, price, currency, stock, active, updated_at, description from products order by sku limit ?";
+      ? "select sku, title, price, currency, stock, active, updated_at, description" + category + " from products where merchant_id = ? order by sku limit ?"
+      : "select sku, title, price, currency, stock, active, updated_at, description" + category + " from products order by sku limit ?";
     rows = db.prepare(sql).all(...(options.merchant ? [options.merchant] : []), MAX_EXPORT_ROWS + 1);
   } catch (err) {
     process.stderr.write(
