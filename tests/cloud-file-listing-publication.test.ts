@@ -540,7 +540,9 @@ describe("file listing publication core", () => {
         sends++;
         observed = init;
         const rpc = JSON.parse(String(init.body));
-        return Response.json({jsonrpc:"2.0",id:rpc.id,result:{task:{id:"test-task",status:{state:"completed"}}}});
+        return Response.json({jsonrpc:"2.0",id:rpc.id,result:{task:{id:"test-task",status:{state:"working",
+          message:{role:"agent",messageId:"reply-id",parts:[{text:"仅本次查看的单价回复"}]},
+        }}}});
       }
       return fixture.fetchImpl(input,init);
     }});
@@ -555,8 +557,22 @@ describe("file listing publication core", () => {
     const lookup = vi.spyOn(dns,"lookup").mockResolvedValue([{address:"1.1.1.1",family:4}] as never);
     try {
       const result = await check(true);
-      expect(result).toMatchObject({search:"found",inquiry:"received",receipt:"test-task"});
-      expect(await check(true)).toMatchObject({inquiry:"received",receipt:"test-task"});
+      expect(result).toMatchObject({search:"found",inquiry:"received",receipt:"test-task", historical:false,
+        keyword:"Widget Alpha", card:{merchant:"Fixture",title:"Widget Alpha",category:"widgets"}, reply_text:"仅本次查看的单价回复"});
+      const dir = path.join(fixture.dataDir, "listing-publication", "receipts");
+      const checks = (await import("node:fs")).readdirSync(dir).filter(name => name.endsWith(".check"));
+      expect(checks).toHaveLength(1);
+      expect(JSON.parse(readFileSync(path.join(dir, checks[0]!), "utf8"))).toEqual({
+        sku:"SKU-A",listing_id:"lst_flp_1",search:"found",checked_at:result.checked_at,
+        inquiry:"received",receipt:"test-task",sent_at:result.sent_at,
+      });
+      const changed = productTable(OWNER);
+      changed.products[0]!.price = 31.5;
+      writeFileSync(fixture.productsFile, JSON.stringify(changed));
+      const recheck = await check(false);
+      expect(recheck).toMatchObject({historical:true,inquiry:"received",receipt:"test-task",sent_at:result.sent_at});
+      expect(recheck).not.toHaveProperty("reply_text");
+      expect(await check(true)).toMatchObject({historical:true,inquiry:"received",receipt:"test-task"});
       const copy = await service.preview([SEL("SKU-A")]);
       expect(copy.draft_id).not.toBe(draft.draft_id);
       await service.commit(copy.draft_id, copy.digest);
@@ -716,10 +732,57 @@ describe("file listing publication core", () => {
     const result = await service.listPublished();
     expect(result.slots).toEqual({ used: 2, total: 5, enabled: true });
     expect(result.results).toEqual([
-      { sku: "SKU-A", listing_id: "lst_a", publication_state: "ACTIVE", category: "tools" },
-      { sku: "SKU-B", listing_id: "lst_b", publication_state: "PAUSED" },
-      { sku: "SKU-C", listing_id: "lst_c", publication_state: "WITHDRAWN" },
+      { sku: "SKU-A", listing_id: "lst_a", publication_state: "ACTIVE", category: "tools", change_kind: "none" },
+      { sku: "SKU-B", listing_id: "lst_b", publication_state: "PAUSED", change_kind: "unknown" },
+      { sku: "SKU-C", listing_id: "lst_c", publication_state: "WITHDRAWN", change_kind: "unknown" },
     ]);
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+
+  it("目录比较不泄漏私有字段，仅来源版本变化仍按原预览规则同步，公开变化优先", async () => {
+    const fixture = createFixture();
+    const table = productTable(OWNER);
+    const product = table.products[0]!;
+    product.price = 42;
+    const clock = new Date();
+    const service = newService(fixture, { now: () => clock });
+    const kind = async () => {
+      writeFileSync(fixture.productsFile, JSON.stringify(table));
+      const status = await service.listPublished();
+      expectNoPriceLeak(status);
+      return status.results[0]?.change_kind;
+    };
+    expect(await kind()).toBe("none");
+    expect((await service.previewChanges([])).draft).toBeNull();
+    product.updated_at = "2026-09-05T00:00:00.000Z";
+    expect(await kind()).toBe("revision");
+    const changes = (await service.previewChanges([])).draft!;
+    expect(changes.items).toEqual((await service.preview([SEL("SKU-A", "tools")])).items);
+    Object.assign(product, { category: "new tools" });
+    expect(await kind()).toBe("content");
+    expect((await service.previewChanges([])).draft?.items[0]?.category).toBe("new tools");
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+
+  it("发现模式按真实公开属性比较；缺失版本、本地记录或商品表时保留目录状态，差异待核对", async () => {
+    const fixture = createFixture();
+    const row = {
+      listing_type: "product", source_product_ref: "SKU-A", publication_state: "ACTIVE", listing_id: "lst_a",
+      owner_agent_id: CATALOG_AGENT, merchant_id: MERCHANT, category: "tools", title: "Widget Alpha",
+      source_revision: "file:2026-09-01T00:00:00.000Z", attributes: { listed: true, status: "active", trade_platform: "" },
+    };
+    const service = newService(fixture, { discoveryOnly: true, fetchImpl: async (input, init) => {
+      if (new URL(String(input)).pathname !== `/v1/agents/${CATALOG_AGENT}/listings`) return fixture.fetchImpl(input, init);
+      return Response.json({ ok: true, results: [row, { ...row, listing_id: "lst_b", source_product_ref: "SKU-B", source_revision: undefined },
+        { ...row, listing_id: "lst_x", source_product_ref: "no-local" }] });
+    } });
+    const status = await service.listPublished();
+    expect(status.results.map(p => p.change_kind)).toEqual(["none", "unknown", "unknown"]);
+    expect(status.pending_preview_id).toBeUndefined();
+    row.attributes.status = "paused";
+    expect((await service.listPublished()).results[0]?.change_kind).toBe("content");
+    writeFileSync(fixture.productsFile, "not JSON");
+    expect((await service.listPublished()).results[0]).toMatchObject({ publication_state: "ACTIVE", change_kind: "unknown" });
     expect(fixture.stub.publishCalls).toHaveLength(0);
   });
 

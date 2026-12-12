@@ -18,6 +18,8 @@ import { envelopeToMessage } from "../buyer-core/a2a-knp.js";
 import { finalizeEnvelope } from "../negotiation/domain/envelope.js";
 import { newMessageId, newExchangeId, newNegotiationId } from "../negotiation/domain/identifiers.js";
 import { A2AClient } from "../a2a/client/client.js";
+import { A2AClientError } from "../a2a/client/error.js";
+import type { A2ATask } from "../a2a/client/types.js";
 import { OpenInquirySessionSigner } from "../a2a/open-inquiry-session.js";
 import { createOpenInquiryTransport } from "../a2a/client/open-inquiry-transport.js";
 import { KiwiCatalogSource } from "../discovery/catalog-source/kiwi-source.js";
@@ -30,9 +32,16 @@ export interface BuyerCheck {
   sku: string;
   checked_at: string;
   search: "found" | "not_found" | "unknown";
-  inquiry: "not_sent" | "unavailable" | "unknown" | "received" | "failed";
+  inquiry: "not_sent" | "unavailable" | "unknown" | "received" | "waiting" | "declined" | "failed";
   receipt?: string;
   sent_at?: string;
+  // 仅用于店主当次响应。持久化回执只写入以上白名单字段。
+  listing_digest?: string;
+  keyword?: string;
+  card?: { title: string; category: string; merchant: string };
+  historical?: boolean;
+  reply_text?: string;
+  received_at?: string;
 }
 type Target = {
   catalogUrl: string;
@@ -60,10 +69,11 @@ export async function searchAsBuyer(
       listing_type: "product",
       limit: 50,
     });
-    const match = matches.find(
+    if (!target.publishedDigest) return "unknown";
+    const match = matches.slice(0, 50).find(
       ({ listing: l, merchant, agent }) =>
         l.listing_id === result.listing_id &&
-        (target.publishedDigest === undefined || l.listing_digest === target.publishedDigest) &&
+        l.listing_digest === target.publishedDigest &&
         l.listing_type === "product" &&
         l.owner_agent_id === binding.agent_id &&
         agent.catalog_agent_id === binding.agent_id &&
@@ -74,10 +84,55 @@ export async function searchAsBuyer(
         l.publication_state === "ACTIVE" &&
         agent.administrative_state === "active",
     );
-    return match ? "found" : "not_found";
+    if (!match) return "not_found";
+    result.card = {
+      title: match.listing.title,
+      category: match.listing.category,
+      merchant: match.merchant.display_name,
+    };
+    return "found";
   } catch {
     return "unknown";
   }
+}
+
+/** 只读查询开放询价状态，不签发消息、不占用测试名额。 */
+export async function trialAvailable(target: Target): Promise<boolean> {
+  try {
+    const signal = AbortSignal.timeout(6000);
+    const transport = target.fetchImpl ?? createPinnedFetch();
+    const response = await transport(
+      new URL("/v1/agents/" + target.binding.agent_id + "/public-inquiry", target.catalogUrl),
+      { redirect: "manual", signal, headers: { accept: "application/json" } },
+    );
+    if (!response.ok) return false;
+    const capability = (await readJsonBody(response, { signal, maxBytes: 4096 })) as Record<string, unknown>;
+    return capability.available === true && capability.catalog_agent_id === target.binding.agent_id;
+  } catch {
+    return false;
+  }
+}
+
+// A2AClient 已核对本次 JSON-RPC id。商家 textReply 默认是 working，
+// 而 pipeline 的拒绝也可能是 completed；两者都不能只看终态或任务编号。
+function trialOutcome(task: A2ATask, context: string, requestId: string): Pick<BuyerCheck, "inquiry" | "receipt" | "reply_text"> {
+  const { state, message } = task.status;
+  if (!/^[\w:.-]{1,180}$/.test(task.id) || (task.contextId !== undefined && task.contextId !== context) ||
+      (message?.taskId !== undefined && message.taskId !== task.id) ||
+      (message?.contextId !== undefined && message.contextId !== context)) return { inquiry: "unknown" };
+  const receipt = task.id;
+  if (state === "failed" || state === "canceled") return { receipt, inquiry: "failed" };
+  if (state === "unknown") return { receipt, inquiry: "unknown" };
+  const parts = message?.role === "agent" && message.messageId !== requestId ? message.parts : [];
+  if (parts.some(part => part.kind === "data" && part.data.decline === true)) return { receipt, inquiry: "declined" };
+  if (state === "submitted" || state === "input-required") return { receipt, inquiry: "waiting" };
+  // 只认商家正常询价返回的纯文本，不拼接 artifact、metadata 或结构化数据。
+  const text = parts.length === 1 && parts[0]?.kind === "text" ? parts[0].text.trim() : "";
+  if (!text || /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\r\n\t]/g, ""))) {
+    return { receipt, inquiry: state === "working" ? "waiting" : "received" };
+  }
+  const chars = Array.from(text);
+  return { receipt, inquiry: "received", reply_text: chars.length <= 600 ? text : chars.slice(0, 599).join("") + "…" };
 }
 
 // This probe is strictly opt-in. The caller verifies binding, receipt, local
@@ -85,7 +140,7 @@ export async function searchAsBuyer(
 export async function sendTrial(
   target: Target,
   result: BuyerCheck,
-  claim: (messageId: string, identity: string) => boolean,
+  claim: (messageId: string, identity: string) => boolean | Promise<boolean>,
 ): Promise<BuyerCheck> {
   const { catalogUrl, binding } = target;
   if (result.search !== "found") return result;
@@ -100,22 +155,7 @@ export async function sendTrial(
       merchantEndpoint: endpoint,
       fetchImpl: transport,
     });
-    const signal = AbortSignal.timeout(6000);
-    const response = await transport(
-      new URL("/v1/agents/" + binding.agent_id + "/public-inquiry", catalogUrl),
-      {
-        redirect: "manual",
-        signal,
-        headers: { accept: "application/json" },
-      },
-    );
-    if (!response.ok) return unavailable;
-    const capability = (await readJsonBody(response, { signal, maxBytes: 4096 })) as Record<
-      string,
-      unknown
-    >;
-    if (capability.available !== true || capability.catalog_agent_id !== binding.agent_id)
-      return unavailable;
+    if (!await trialAvailable(target)) return unavailable;
     const signer = new OpenInquirySessionSigner();
     const client = new A2AClient({
       url: endpoint,
@@ -130,19 +170,14 @@ export async function sendTrial(
       public_message: "【店主上线测试，不下单】请问这件商品的单价是多少？",
       payload: {type:"inquiry", subject:{sku:result.sku}, questions:[{code:"price.list"}]},
     });
-    if (!claim(probe.message_id, signer.keyid)) return { ...result, inquiry: "unknown" };
+    if (!await claim(probe.message_id, signer.keyid)) return { ...result, inquiry: "unknown" };
     sent = true;
-    const task = await client.sendMessage(envelopeToMessage(probe, {kiwi_store_test:true}));
-    if (!task.id || !/^[\w:.-]{1,180}$/.test(task.id)) return { ...result, inquiry: "unknown" };
-    const state = task.status.state;
-    const inquiry =
-      state === "failed" || state === "canceled"
-        ? "failed"
-        : state === "unknown"
-          ? "unknown"
-          : "received";
-    return { ...result, inquiry, receipt: task.id };
-  } catch {
+    const task = await client.sendMessage({
+      ...envelopeToMessage(probe, {kiwi_store_test:true}), contextId: probe.negotiation_id,
+    });
+    return { ...result, ...trialOutcome(task, probe.negotiation_id, probe.message_id) };
+  } catch (error) {
+    if (sent && error instanceof A2AClientError && error.kind === "jsonrpc_error") return { ...result, inquiry: "failed" };
     return sent ? { ...result, inquiry: "unknown" } : unavailable;
   }
 }
