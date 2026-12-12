@@ -294,6 +294,50 @@ describe("WorkBuddy 商家连接器云端注册", () => {
     }
   });
 
+  it("质量评测注册失败仅返回固定类别，不回显客户端名、回调或参数", () => {
+    const server = setup();
+    const message = "redirect_uri 不在此连接器的回调白名单中";
+    for (const [reason, uri, name] of [
+      ["client_name", callback, "private-client"],
+      ["scheme", "http://example.com/oauth/callback", metadata.client_name],
+      ["host", "https://private.example/oauth/callback", metadata.client_name],
+      ["path", "https://cloud.workbuddy.cn/private", metadata.client_name],
+      ["query", callback + "?state=private", metadata.client_name],
+      ["fragment", callback + "#private", metadata.client_name],
+      ["format", callback + "%2fprivate", metadata.client_name],
+    ] as const) {
+      expect(server.register({ client_name: name, redirect_uris: [CALLBACK, uri] })).toEqual({
+        status: 400,
+        body: { error: "invalid_redirect_uri", error_description: `${message} [${reason}]` },
+      });
+    }
+    expect(setup({ enabled: false }).register(metadata)).toEqual({
+      status: 400,
+      body: { error: "invalid_redirect_uri", error_description: message },
+    });
+  });
+
+  it("质量评测只接受 CodeBuddy 的商家 connect 路由，换用其他路径或来源仍拒绝", () => {
+    const url = "https://quality.workbuddy.cn/one/two/three/connector/oauth/kiwi-merchant/connect";
+    const request = { client_name: "CodeBuddy", redirect_uris: [url] };
+    const server = setup();
+    expect(server.register(request)).toMatchObject({ status: 201, body: { redirect_uris: [url] } });
+    expect(server.register({ ...request, client_name: "WorkBuddy Connector" }).status).toBe(400);
+    for (const options of [
+      { enabled: false }, { single: true }, { source: "kiwi-sourcing" }, { explicit: CALLBACK },
+    ]) {
+      expect(setup(options).register(request).status).toBe(400);
+    }
+    for (const other of [
+      url.replace("kiwi-merchant", "kiwi-sourcing"), url.replace("/one", ""),
+      url.replace("quality.", "other.quality."), url.replace("workbuddy.cn", "codebuddy.cn"),
+      url.replace("https:", "http:"), url.replace("/two", "/.."), url + "/extra",
+      url + "?next=outside", url + "#fragment", url.replace("three", "%2f"),
+    ]) {
+      expect(server.register({ ...request, redirect_uris: [url, other] }).status, other).toBe(400);
+    }
+  });
+
   it("注册后的授权和换码严格绑定完整地址与 PKCE", () => {
     const server = setup();
     const reg = server.register(metadata);
