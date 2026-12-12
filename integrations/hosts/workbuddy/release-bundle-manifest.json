@@ -222,7 +222,7 @@
       "id": "oc_0053ad85c92a6587",
       "name": "Kiwi商家运营",
       "platform_version": "1.3.0",
-      "observed_state": "local candidate only; 1.2.0 observed published on 2026-10-31",
+      "observed_state": "Uploaded to WorkBuddy on 2026-12-12. Connection self-test pending.",
       "source": "kiwi-merchant-gateway-connector",
       "source_version": "1.3.0",
       "mapping": "adds explicit activation and receipt timestamps; verify asset ID before upload",
@@ -405,7 +405,7 @@
       "id": "os_1ea25f81ce98fea3",
       "name": "Kiwi云端接待部署",
       "platform_version": "0.3.9",
-      "observed_state": "local candidate; platform acceptance pending",
+      "observed_state": "Published for Buddy app users only. Verified on WorkBuddy 2026-12-12 15:28 UTC+8.",
       "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy",
       "source_version": "0.3.9",
       "mapping": "Existing-account target and workspace verification, pinned preparation and same-workspace upgrade reconciliation. Cross-device platform publication awaits acceptance.",
@@ -531,7 +531,7 @@
       "id": "os_32c612d72d2c3bcd",
       "name": "Kiwi商品导入表整理",
       "platform_version": "0.3.1",
-      "observed_state": "local candidate only",
+      "observed_state": "Published publicly. Verified on WorkBuddy 2026-12-12 15:28 UTC+8.",
       "source": "kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1",
       "source_version": "0.3.1",
       "mapping": "Private offline trial, two-column input, category mapping and per-SKU preview.",
@@ -542,7 +542,7 @@
       "id": "oe_eee5ab6349f00203",
       "name": "开通顾问",
       "platform_version": "0.2.4",
-      "observed_state": "local candidate only",
+      "observed_state": "Submitted to WorkBuddy on 2026-12-12. In review as of 15:28 UTC+8.",
       "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4",
       "source_version": "0.2.4",
       "mapping": "Start with a private product simulation. Reuse the existing cloud deployment skill.",
@@ -563,7 +563,7 @@
       "id": "oe_a2d0c6cc725719bd",
       "name": "报价助理",
       "platform_version": "0.1.7",
-      "observed_state": "local candidate only",
+      "observed_state": "WorkBuddy rejected 2026-12-12 14:51 CST. The embedded product import skill matched the public upstream harrylabsj/kiwi source.",
       "source": "kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.7",
       "source_version": "0.1.7",
       "mapping": "Share the product import and trial helper with the onboarding advisor.",
@@ -574,6 +574,17 @@
           "version": "0.3.1"
         }
       }
+    },
+    {
+      "kind": "expert",
+      "id": "oe_a2d0c6cc725719bd",
+      "name": "报价助理",
+      "platform_version": "0.1.8",
+      "observed_state": "Submitted to WorkBuddy on 2026-12-12. In review as of 15:28 UTC+8.",
+      "source": "kiwi-merchant-buddy/experts/kiwi-catalog-assistant-0.1.8",
+      "source_version": "0.1.8",
+      "mapping": "Specialized local quote arithmetic and order-condition review. The app owns the separate product import skill.",
+      "bundle_mode": "candidate-source"
     }
   ],
   "held_items": [

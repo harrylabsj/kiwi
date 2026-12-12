@@ -1,0 +1,71 @@
+{
+  "name": "kiwi-catalog-assistant",
+  "version": "0.1.8",
+  "description": "Calculate quantity-tier quotes and flag missing stock, validity, freight and approval conditions before sending.",
+  "author": {
+    "name": "harrylabsj",
+    "email": "1711496337@qq.com"
+  },
+  "homepage": "https://github.com/harrylabsj/kiwi",
+  "license": "Apache-2.0",
+  "agents": [
+    "./agents/kiwi-catalog-assistant.md"
+  ],
+  "expertType": "agent",
+  "agentName": "kiwi-catalog-assistant",
+  "displayName": {
+    "zh": "Kiwi 报价助理",
+    "en": "Kiwi Quote Assistant"
+  },
+  "profession": {
+    "zh": "报价助理",
+    "en": "Quote Assistant"
+  },
+  "displayDescription": {
+    "zh": "输入商品、数量和价格，核算阶梯价与运费，列出缺货、过期和需审批的条件。可整理工作台导入表，报价由店主确认。",
+    "en": "Calculate quantity-tier quotes and flag missing stock, validity, freight and approval conditions before sending."
+  },
+  "avatar": "avatars/kiwi.png",
+  "categoryId": "07-SalesCommerce",
+  "defaultInitPrompt": {
+    "zh": "水杯每个 29 元，满 50 个按 26 元，买 60 个加运费 20 元怎么报？",
+    "en": "Quote 60 cups at CNY 29 each, CNY 26 for 50 or more, plus CNY 20 shipping."
+  },
+  "plugin": "kiwi-catalog-assistant",
+  "dependencies": {
+    "connectors": [
+      "kiwi-merchant"
+    ]
+  },
+  "tags": [
+    {
+      "zh": "阶梯报价",
+      "en": "Tier pricing"
+    },
+    {
+      "zh": "报价复核",
+      "en": "Quote review"
+    },
+    {
+      "zh": "商品导入",
+      "en": "Product import"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "水杯每个 29 元，满 50 个按 26 元，买 60 个加运费 20 元怎么报？",
+      "en": "Quote 60 cups at CNY 29 each, CNY 26 for 50 or more, plus CNY 20 shipping."
+    },
+    {
+      "zh": "帮我检查这份商品表，哪些报价要先问店主？",
+      "en": "Check which offers require owner review."
+    },
+    {
+      "zh": "把这份商品表整理成可导入的 CSV",
+      "en": "Prepare an import-ready CSV from this product sheet."
+    }
+  ],
+  "skills": [
+    "./skills/kiwi-quote-check"
+  ]
+}

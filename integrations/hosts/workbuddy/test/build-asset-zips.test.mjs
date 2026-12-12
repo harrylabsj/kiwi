@@ -65,6 +65,21 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
       assert.match(draft.reply,/250\.00 元/);
       assert.equal(draft.paste,'商品名\t单价\t单位\t类目\n中性笔\t2.50\t支\t文具');
     }
+    const quoteDir=join(temp,'quote-018');
+    const quoteArchive=join(out,'oe_a2d0c6cc725719bd-v0.1.8.zip');
+    const extracted=spawnSync('unzip',['-q',quoteArchive,'-d',quoteDir],{encoding:'utf8'});
+    assert.equal(extracted.status,0,extracted.stderr);
+    const quoteSkills=join(quoteDir,'kiwi-catalog-assistant','skills');
+    assert.deepEqual(readdirSync(quoteSkills),['kiwi-quote-check']);
+    // Match SKILL.md exactly. The host starts the helper from the extracted skill directory.
+    const quote=spawnSync(process.execPath,['scripts/check.mjs'],{
+      cwd:join(quoteSkills,'kiwi-quote-check'),
+      encoding:'utf8',input:JSON.stringify({qty:10,price:'23.00',tiers:[{min:10,price:'19.99'}],ship:'5'})
+    });
+    assert.equal(quote.status,0,quote.stderr);
+    assert.deepEqual(JSON.parse(quote.stdout),{
+      draft:true,matched:10,unitPrice:'19.99',goods:'199.90',total:'204.90',checks:['库存待核实','有效期待核实']
+    });
     assert.ok(names.includes('BUILD-REPORT.json'));
     assert.ok(!names.some(name=>name==='all-assets.zip'));
   }finally{rmSync(temp,{recursive:true,force:true});}

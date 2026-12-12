@@ -40,5 +40,5 @@
 1. 网关 [#41](https://github.com/harrylabsj/kiwi-catalog/pull/41) 与 [#42](https://github.com/harrylabsj/kiwi-catalog/pull/42) 包括运行时签名校验、名额和开通指标。发布时按现有流程备份数据库并迁移到 v64。
 2. 门户 [#17](https://github.com/harrylabsj/kiwi-catalog-admin/pull/17) 与 [#18](https://github.com/harrylabsj/kiwi-catalog-admin/pull/18) 增加归属确认、按进度续办和运营统计。旧网关缺数据时保留待核验。
 3. 发布 Kiwi 运行时和连接器网关版本，再按既有发布流程更新部署包锁定的实际版本与摘要。原应用就地升级。不要用旧版部署包判断新功能。
-4. 核对商家运营连接器 1.3.0 的 8 个工具及 OAuth 来源。商品导入 0.3.1、开通顾问 0.2.4、报价助理 0.1.7 均为候选。配置与专家、运行时分别交付。使用 [1.8.3 平台导入候选](../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.1.8.3.json)，先比对当前平台导出与 V7 的专属字段，核对资产 ID 后再提交。
+4. 核对商家运营连接器 1.3.0 的 8 个工具及 OAuth 来源。商品导入 0.3.1 和开通顾问 0.2.4 提供首件试算。报价助理 0.1.8 单独核对整单阶梯价、运费及报价条件，批量导入沿用应用的商品导入技能。配置、专家和运行时分别交付。使用 [1.8.3 平台导入文件](../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.1.8.3.json)，先比对当前平台导出与 V7 的专属字段，核对资产 ID 后再提交。各版本的审核、发布和部署进度见[平台台账](platform-release-ledger.md)。
 5. 回归覆盖两列 CSV 和 Excel、空库存与零库存、跨账号恢复、冒用窗口、配对超时、撤回、名额不足、未确认发布、同版回执找回、真实签名测试与客户统计隔离。上线验收还需在 WorkBuddy 测试店核对平台授权、实际弹窗、原应用升级和真实买家通路。
