@@ -93,6 +93,10 @@ beforeAll(async () => {
       preview: async () => publicationDraft,
       previewChanges: async () => ({ draft: publicationDraft, missing_categories: [], skipped_inactive: [] }),
       getDraft: async () => ({ found: true, draft: publicationDraft, receipts: [] }),
+      reconcile: async (id, digest, actor) => {
+        expect([id, digest, actor]).toEqual([publicationDraft.draft_id, publicationDraft.digest, "actor-owner"]);
+        return { found: true, draft: publicationDraft, receipts: [] };
+      },
       listPublished: async () => ({ results: [{ sku: "SKU1", listing_id: "listing_test", publication_state: "ACTIVE" }] }),
       commit: async () => {
         publicationCalls += 1;
@@ -217,6 +221,16 @@ describe("runtime Catalog connection API", () => {
     expect(changes.status).toBe(200);
     expect(await changes.json()).toEqual({ draft: publicationDraft, missing_categories: [], skipped_inactive: [] });
     expect((await post(owner, "/products/publication-drafts", { selections: [{ sku: "SKU1", category: "验收测试", merchant_id: "evil" }] })).status).toBe(422);
+    const repair = { sku: "SKU1", category: "验收测试", repair_quarantine: true };
+    expect((await post(owner, "/products/publication-drafts", { selections: [repair] })).status).toBe(200);
+    expect((await post(owner, "/products/publication-drafts", { selections: [repair], changes_only: true })).status).toBe(422);
+    expect((await post(owner, "/products/publication-drafts", { selections: [repair, repair] })).status).toBe(422);
+    const reconcile = draftPath + "/reconcile";
+    const expected = { expected_digest: publicationDraft.digest };
+    expect((await post(operator, reconcile, expected)).status).toBe(403);
+    expect((await post(owner, reconcile, expected, false)).status).toBe(403);
+    expect((await post(owner, reconcile, confirmation)).status).toBe(422);
+    expect((await post(owner, reconcile, expected)).status).toBe(200);
     expect((await post(owner, commitPath, confirmation, false)).status).toBe(403);
     expect((await post(operator, commitPath, confirmation)).status).toBe(403);
     expect((await post(owner, commitPath, { expected_digest: publicationDraft.digest })).status).toBe(422);
@@ -274,7 +288,7 @@ describe("runtime Catalog connection API", () => {
   it("rendered product publication page commits only after the merchant confirms the preview", async () => {
     const elements: Record<string, { value: string; innerHTML: string; textContent: string; className: string; style: { display: string } }> = {};
     const requests: Array<{ path: string; body: unknown }> = [];
-    const draft = { ...publicationDraft, items: [{ sku: "SKU1", listing: { title: "<验收商品>", category: "验收测试" } }] };
+    const draft = { ...publicationDraft, expires_at: new Date(Date.now() + 900_000).toISOString(), items: [{ sku: "SKU1", listing: { title: "<验收商品>", category: "验收测试" } }] };
     const category = { value: "验收测试", defaultValue: "", disabled: false };
     const selectionRow = {
       getAttribute: (name: string) => (name === "data-sku" ? "SKU1" : null),

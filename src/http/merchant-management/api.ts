@@ -1093,7 +1093,7 @@ export function createMerchantManagementApiHandler(
       const channel = options.fileListingPublication;
       if (channel === undefined) throw new ManagementError("unavailable", "product publication is unavailable");
       try {
-        const result = await channel.listPublished();
+        const result = await channel.listPublished(auth.ctx.actorId);
         writeJson(res, 200, result, { "x-request-id": requestId, "cache-control": "no-store" });
       } catch (err) {
         if (err instanceof FileListingPublicationError) {
@@ -1111,9 +1111,11 @@ export function createMerchantManagementApiHandler(
       if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can publish products");
       const channel = options.fileListingPublication;
       if (channel === undefined) throw new ManagementError("unavailable", "product publication is unavailable");
-      const result = await channel.getDraft(listingDraftMatch[1]!);
+      const result = await channel.getDraft(listingDraftMatch[1]!, auth.ctx.actorId).catch(() => {
+        throw new ManagementError("precondition_changed", "无法核对当前店铺绑定，请重新检查发布记录。");
+      });
       if (!result.found) throw new ManagementError("not_found", "publication draft does not exist");
-      writeJson(res, 200, result, { "x-request-id": requestId });
+      writeJson(res, 200, result, { "x-request-id": requestId, "cache-control": "no-store" });
       return;
     }
     if (rest === "/catalog/access") {
@@ -2390,14 +2392,14 @@ export function createMerchantManagementApiHandler(
         throw new ManagementError("precondition_changed", "店铺已暂停，未发送测试询价");
       }
       try {
-        const result = await check(buyerCheck[1]!, sku, send);
+        const result = await check(buyerCheck[1]!, sku, send, auth.ctx.actorId);
         writeJson(res, 200, result, { "x-request-id":requestId });
       } catch {
         throw new ManagementError("precondition_changed", "无法核实买家端结果，请先查看本店发布回执");
       }
       return;
     }
-    const publicationCommitMatch = /^\/products\/publication-drafts\/(flp_[a-z0-9]+_[0-9a-f]{12})\/commit$/.exec(rest);
+    const publicationCommitMatch = /^\/products\/publication-drafts\/(flp_[a-z0-9]+_[0-9a-f]{12})\/(commit|reconcile)$/.exec(rest);
     if (rest === "/products/publication-drafts" || publicationCommitMatch !== null) {
       const auth = requireActor(req);
       assertWriteGuards(req, auth.sessionId);
@@ -2405,13 +2407,19 @@ export function createMerchantManagementApiHandler(
       if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can publish products");
       const channel = options.fileListingPublication;
       if (channel === undefined) throw new ManagementError("unavailable", "product publication is unavailable");
-      // 发布链接按当前运营规则生成（无需重启实例）。
-      await options.marketplacePlatforms?.();
       try {
+        if (publicationCommitMatch?.[2] === "reconcile") {
+          const fields = objectFields(await readJsonBody(req), ["expected_digest"]);
+          const result = await channel.reconcile(publicationCommitMatch[1]!,
+            requireString(fields["expected_digest"], "expected_digest"), auth.ctx.actorId);
+          writeJson(res, 200, result, { "x-request-id": requestId, "cache-control": "no-store" });
+          return;
+        }
+        await options.marketplacePlatforms?.();
         if (publicationCommitMatch !== null) {
           const fields = objectFields(await readJsonBody(req), ["expected_digest", "confirm_publication"]);
           if (fields["confirm_publication"] !== true) throw new ManagementError("invalid_input", "explicit publication confirmation is required");
-          const result = await channel.commit(publicationCommitMatch[1]!, requireString(fields["expected_digest"], "expected_digest"));
+          const result = await channel.commit(publicationCommitMatch[1]!, requireString(fields["expected_digest"], "expected_digest"), auth.ctx.actorId);
           writeJson(res, result.status === "pending" ? 202 : 200, result, { "x-request-id": requestId });
         } else {
           const fields = objectFields(await readJsonBody(req), ["selections", "changes_only"]);
@@ -2421,10 +2429,15 @@ export function createMerchantManagementApiHandler(
             throw new ManagementError("invalid_input", "select between 1 and 100 products");
           }
           const selected = selections.map((item: unknown) => {
-            const entry = objectFields(item, ["sku", "category"]);
-            return { sku: requireString(entry["sku"], "sku"), category: requireString(entry["category"], "category") };
+            const entry = objectFields(item, ["sku", "category", "repair_quarantine"]);
+            if (entry["repair_quarantine"] !== undefined &&
+                (entry["repair_quarantine"] !== true || changesOnly || selections.length !== 1)) {
+              throw new ManagementError("invalid_input", "隔离商品只能单独确认修正后重新发布");
+            }
+            return { sku: requireString(entry["sku"], "sku"), category: requireString(entry["category"], "category"),
+              ...(entry["repair_quarantine"] === true ? { repair_quarantine: true as const } : {}) };
           });
-          writeJson(res, 200, await (changesOnly ? channel.previewChanges(selected) : channel.preview(selected)), { "x-request-id": requestId });
+          writeJson(res, 200, await (changesOnly ? channel.previewChanges(selected, auth.ctx.actorId) : channel.preview(selected, auth.ctx.actorId)), { "x-request-id": requestId });
         }
       } catch (err) {
         if (err instanceof FileListingPublicationError) {
@@ -2432,6 +2445,8 @@ export function createMerchantManagementApiHandler(
             PRODUCT_TEST_ONLY: "测试品不能公开。请添加真实商品。",
             PRODUCT_EXPIRED: "报价已过期，请先更新有效期。",
             PRODUCT_PAUSED: "该商品已暂停，请先恢复在售。",
+            BINDING_CHANGED: "店主或绑定已变化，请在当前店铺重新核对。",
+            REPAIR_REQUIRED: "请先修正隔离内容，再单独确认此商品。",
             LISTING_INACTIVE: "商品已撤回或被平台暂停，请先在网关核对。",
             LISTING_PUBLISH_NOT_CONNECTED: "商品已保存在本店，请先确认店铺并发布名片。",
             PREVIEW_EXPIRED: "发布预览已过期，请重新预览。",
@@ -4840,6 +4855,8 @@ export function createMerchantManagementApiHandler(
     let snapshot: ReturnType<typeof importChannel.currentTable> | undefined;
     const current = () => snapshot ??= currentImportTable(importChannel);
     let table: CloudProductTable;
+    // 商品表只持久化 test:true；显式取消与表格未提供标记必须在规范化前区分。
+    const clearTest = new Set<string>();
     try {
       // 导入预览/提交都用运营规则校验平台与链接；规则来自 TTL 缓存（成功后最多
       // 30s 陈旧、失败后 10s 不重试），不是进程启动快照，也不保证每次实时。
@@ -4856,6 +4873,10 @@ export function createMerchantManagementApiHandler(
             ...(record["price"] === undefined || record["price"] === null || record["price"] === "" ? ["价格"] : []),
           ];
           if (required.length) missing.push(`第 ${index + 1} 行缺少必填信息：${required.join("、")}`);
+          if (record["test"] !== undefined && typeof record["test"] !== "boolean") {
+            throw new ProductTableError("PRODUCT_TABLE_INVALID", `第 ${index + 1} 行测试标记必须是布尔值`);
+          }
+          if (record["test"] === false && typeof record["sku"] === "string") clearTest.add(record["sku"]);
           // 库存未知不得写成 0：0 会被报价门禁视为无库存并恒拒绝（unknown 语义走 needs_confirmation）。
           // null / 空白串统一归一为「未填写」（删除字段），与 parseProductTable 的 number 校验对齐。
           const stock = record["stock"];
@@ -4913,7 +4934,7 @@ export function createMerchantManagementApiHandler(
       const incoming: CloudProductRecord = {
         ...product,
         ...(product.category === undefined && previous?.category !== undefined ? { category: previous.category } : {}),
-        ...(product.test === undefined && previous?.test === true ? {test: true} : {}),
+        ...(product.test === undefined && previous?.test === true && !clearTest.has(product.sku) ? { test: true } : {}),
         ...(details === undefined ? {} : { public_details: details }),
         ...(revision === undefined ? {} : { public_details_revision: revision }),
       };

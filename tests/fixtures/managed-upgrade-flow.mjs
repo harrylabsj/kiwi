@@ -392,7 +392,7 @@ async function runHost() {
               valid_until: new Date(time + 3600000).toISOString(),
               status: "active",
               stock: 20,
-              test: true,
+              test: false,
             },
           ],
         }),

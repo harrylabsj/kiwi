@@ -799,12 +799,16 @@ export async function bootstrapCloudRuntime(
           try {
             const products = fileProductSource.list();
             if (products.length === 0) return { ok: false, code: "PRODUCTS_NOT_CONFIGURED" };
+            // 显式探针必须可用，但测试 SKU 只证明技术链路，不能代替正式商品。仅 sample 允许用它冒烟。
+            if (probeSku !== undefined) {
+              const probe = fileProductSource.describeSku(probeSku);
+              if (!probe.available) return { ok: false, code: probe.code ?? "PRODUCTS_UNAVAILABLE" };
+              if (config.sample || products.some(p => p.sku === probeSku && !p.test)) return { ok: true };
+            }
             const candidate = products.find(p => !p.test && p.status === "active" && Date.parse(p.valid_until) > Date.now())
               ?? products.find(p => !p.test);
-            if (!probeSku && !candidate) return { ok: false, code: "PRODUCT_TEST_ONLY" };
-            const sku = probeSku ?? candidate?.sku;
-            if (sku === undefined) return { ok: false, code: "PRODUCTS_NOT_CONFIGURED" };
-            const check = fileProductSource.describeSku(sku);
+            if (!candidate) return { ok: false, code: "PRODUCT_TEST_ONLY" };
+            const check = fileProductSource.describeSku(candidate.sku);
             return check.available ? { ok: true } : { ok: false, code: check.code ?? "PRODUCTS_UNAVAILABLE" };
           } catch (error) {
             return { ok: false, code: error instanceof ProductTableError ? error.code : "PRODUCTS_UNAVAILABLE" };

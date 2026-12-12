@@ -114,7 +114,18 @@ type MountOptions = {
   saveStatus?: string;
   saveConflictOnce?: boolean;
   platforms?: Array<{ id: string; label: string }>;
-  published?: Array<{ sku: string; listing_id?: string; publication_state: string }>;
+  published?: Array<{ sku: string; listing_id?: string; publication_state: string; category?: string; governance_hold?: number; republish_required?: boolean }>;
+  storage?: Map<string,string>;
+  session?: Record<string, unknown>;
+  scope?: string;
+  statusFailed?: boolean;
+  recentDraft?: string;
+  draft?: typeof DRAFT;
+  commitReceipt?: Record<string, unknown>;
+  reconciled?: Array<Record<string, unknown>>;
+  reconcileFailed?: boolean;
+  buyerFailed?: boolean;
+  confirm?: boolean;
   missingCategories?: string[];
 };
 
@@ -122,6 +133,8 @@ async function mount(options: MountOptions = {}) {
   const elements: Record<string, El> = {};
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
   const paths: string[] = [];
+  const confirmations: string[] = [];
+  const storage = options.storage ?? new Map<string,string>();
   const rows = options.rows ?? [];
   const pages = options.productPages ?? [{ items: [
     { sku: "SKU-1", title: "陶瓷杯", status: "在售" },
@@ -132,7 +145,7 @@ async function mount(options: MountOptions = {}) {
   const fetchImpl = async (path: string, init?: { method?: string; body?: string }) => {
     paths.push(path);
     if (path === "/merchant/api/session") {
-      return Response.json({ csrf_token: "tok", role: "owner", merchant_id: "mkt_1" });
+      return Response.json({ csrf_token: "tok", role: "owner", merchant_id: "mkt_1", actor_id: "owner_1", ...options.session });
     }
     if (path.startsWith("/merchant/api/products?limit=100")) {
       const url = new URL("https://x" + path);
@@ -158,11 +171,12 @@ async function mount(options: MountOptions = {}) {
       return Response.json({ status: options.saveStatus ?? "succeeded", operation_id: "saved-1" });
     }
     if (path === "/merchant/api/v1/products/publication-status") {
-      return Response.json({ results: options.published ?? [] });
+      if (options.statusFailed) return Response.json({}, {status:503});
+      return Response.json({ results: options.published ?? [], scope_id:options.scope, recent_draft_id:options.recentDraft });
     }
     if (path === "/merchant/api/v1/products/publication-drafts" && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
-      if (posts.at(-1)?.body["changes_only"] === false) return Response.json({...DRAFT,items:[DRAFT.items[0]]});
+      if (posts.at(-1)?.body["changes_only"] === false) return Response.json(options.draft ?? {...DRAFT,items:[DRAFT.items[0]]});
       return Response.json({ draft: DRAFT, missing_categories: options.missingCategories ?? [] });
     }
     if (path.endsWith("/commit") && init?.method === "POST") {
@@ -171,10 +185,20 @@ async function mount(options: MountOptions = {}) {
       if (options.commitFailsOnCall !== undefined && commitCalls === options.commitFailsOnCall) {
         return Response.json({ message: "暂不可用" }, { status: 503 });
       }
-      return Response.json(RECEIPT);
+      return Response.json(options.commitReceipt ?? RECEIPT);
     }
     if (path.startsWith("/merchant/api/v1/products/publication-drafts/")) {
-      return Response.json({ draft: DRAFT, found: true, receipts: options.receipts ?? RECEIPT.results });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        posts.push({path,body});
+        if (path.endsWith("/buyer-check")) {
+          if (options.buyerFailed) return Response.json({}, {status:503});
+          return Response.json({sku:body["sku"],search:"found",inquiry:body["confirm_test_inquiry"] ? "received" : "not_sent",checked_at:"2026-12-01T00:00:00Z"});
+        }
+        if (options.reconcileFailed) return Response.json({message:"核对失败"}, {status:503});
+        return Response.json({draft:options.draft ?? DRAFT, found:true, receipts:options.reconciled ?? RECEIPT.results});
+      }
+      return Response.json({ draft: options.draft ?? DRAFT, found: true, receipts: options.receipts ?? RECEIPT.results });
     }
     return Response.json({});
   };
@@ -187,11 +211,17 @@ async function mount(options: MountOptions = {}) {
           : selector === "#pub-rows input.pub-pick" ? rows.map((item) => item.box)
             : [],
     },
+    window: {confirm: (message:string) => { confirmations.push(message); return options.confirm === true; }},
+    sessionStorage: {
+      getItem: (key:string) => storage.get(key) ?? null,
+      setItem: (key:string, value:string) => storage.set(key,value),
+      removeItem: (key:string) => storage.delete(key),
+    },
     fetch: fetchImpl,
   });
   await runInContext(pageScript(), context);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return { context, elements, posts, paths, rows };
+  return { context, elements, posts, paths, rows, confirmations };
 }
 
 describe("商品发布体验（自动识别变更）", () => {
@@ -399,6 +429,168 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(m.elements["publication-result"]?.innerHTML).toContain("继续本次发布");
     await runInContext("commitPublication()", m.context);
     expect(m.posts[1]).toEqual(m.posts[2]);
+  });
+});
+
+describe("按店主和绑定续办发布", () => {
+  const uncertain = {sku:"SKU-2",status:"pending",code:"PUBLISH_UNCERTAIN"};
+  const mixed = [RECEIPT.results[0]!, uncertain];
+  const path = `/merchant/api/v1/products/publication-drafts/${DRAFT.draft_id}`;
+  const products = [{items:[{sku:"SKU-1",title:"陶瓷杯",category:"陶瓷杯",status:"active"}]}];
+
+  it("只有同店、同账号、同绑定才能恢复；状态不可用或旧服务时不猜测，恢复连接后可重读", async () => {
+    const storage = new Map([["kiwi-first:mkt_1:sku", "旧商品"], ["kiwi-first:mkt_1:publication", DRAFT.draft_id]]);
+    const options = {storage,scope:"scope-1",productPages:products,receipts:mixed};
+    const m = await mount(options);
+    await runInContext("views.products()",m.context);
+    expect(runInContext("[resumeDraft,nextProduct,lastCheck]",m.context)).toEqual(["","",null]);
+    await runInContext("publishOne(0)",m.context);
+    await runInContext("checkPublication()",m.context);
+    expect([...storage.values()].join("")).not.toContain(DRAFT.digest);
+    for (const changed of [
+      {scope:"scope-2"}, {scope:undefined}, {statusFailed:true},
+      {session:{actor_id:"other"}}, {session:{merchant_id:"other"}}, {session:{actor_id:""}},
+    ]) {
+      const n = await mount({...options,...changed,session:{first_product:{status:"committed",sku:"SKU-1"},...changed.session}});
+      await runInContext("views.products()",n.context);
+      await runInContext("restorePublication(viewSequence)",n.context);
+      expect(runInContext("[resumeDraft,nextProduct,lastCheck]",n.context)).toEqual(["","",null]);
+      expect(n.paths).not.toContain(path);
+      expect(n.posts).toEqual([]);
+    }
+    const restored = await mount(options);
+    await runInContext("views.products()",restored.context);
+    expect(runInContext("[resumeDraft,nextProduct,lastCheck.skus]",restored.context)).toEqual([DRAFT.draft_id,"SKU-1",["SKU-1"]]);
+    await runInContext("restorePublication(viewSequence)",restored.context);
+    expect(restored.paths).toContain(path);
+    expect(restored.posts).toEqual([]);
+    options.scope = "scope-2";
+    await runInContext("refreshPublicationStatus()",restored.context);
+    expect(runInContext("[resumeDraft,nextProduct,lastCheck,publicationDraft,publicationResult]",restored.context)).toEqual(["","",null,null,""]);
+  });
+
+  it("提交后刷新状态失败不丢部分回执；旧服务可手动读取当前回执，但不跨重载恢复", async () => {
+    const options = {statusFailed:false,storage:new Map<string,string>(),recentDraft:DRAFT.draft_id,receipts:mixed,
+      commitReceipt:{...RECEIPT,status:"partial",succeeded:1,failed:1,results:[RECEIPT.results[0],{sku:"SKU-2",status:"failed",code:"LISTING_INACTIVE"}]}};
+    const m = await mount(options);
+    await runInContext("views.products()",m.context);
+    await runInContext("publishProducts()",m.context);
+    options.statusFailed = true;
+    await runInContext("commitPublication()",m.context);
+    expect(m.elements["publication-result"]!.innerHTML).toContain("买家端验证 · SKU-1");
+    expect(m.elements["publication-result"]!.innerHTML).toContain("LISTING_INACTIVE");
+    expect(m.elements["pub-summary"]!.innerHTML).toContain("暂不可读取");
+    await runInContext("commitPublication()",m.context);
+    expect(m.posts).toHaveLength(2);
+    expect(options.storage.size).toBe(0);
+    options.statusFailed = false;
+    const n = await mount(options);
+    await runInContext("views.products()",n.context);
+    expect(runInContext("[resumeDraft,nextProduct,lastCheck]",n.context)).toEqual(["","",null]);
+    await runInContext("viewRecentPublication()",n.context);
+    expect(n.elements["publication-result"]!.innerHTML).toContain("仅核对发布结果");
+    expect(n.posts).toHaveLength(0);
+  });
+
+  it("更新商品表、预览过期后仍能仅核对实际待确认项，失败保留回执，永不重发", async () => {
+    const options = {scope:"scope", recentDraft:DRAFT.draft_id, draft:{...DRAFT,expires_at:"2000-01-01T00:00:00Z"},
+      productPages:[{items:[]}], receipts:mixed, reconcileFailed:true};
+    const m = await mount(options);
+    expect(await runInContext("views.products()",m.context)).toContain('id="publication-result"');
+    await runInContext("viewRecentPublication()",m.context);
+    await runInContext("checkPublication()",m.context);
+    const result = m.elements["publication-result"]!;
+    expect(result.innerHTML).toContain("仅核对发布结果");
+    expect(result.innerHTML).toContain("已过期");
+    expect(result.innerHTML).not.toContain("commitPublication()");
+    expect(result.innerHTML).toContain("买家端验证 · SKU-1");
+    expect(result.innerHTML).not.toContain("买家端验证 · SKU-2");
+    await runInContext("commitPublication()",m.context);
+    expect(m.posts).toEqual([]);
+    await runInContext("reconcilePublication()",m.context);
+    expect(result.innerHTML).toContain("仅核对发布结果");
+    expect(result.innerHTML).toContain("lst_1");
+    options.reconcileFailed = false;
+    await runInContext("reconcilePublication()",m.context);
+    expect(result.innerHTML).toContain("买家端验证 · SKU-2");
+    expect(result.innerHTML).not.toContain("仅核对发布结果");
+    expect(runInContext("resumeDraft",m.context)).toBe("");
+    const request = {path:path+"/reconcile",body:{expected_digest:DRAFT.digest}};
+    expect(m.posts).toEqual([request,request]);
+  });
+
+  it("只有占位 pending 的草稿不能核对；预览中途过期不能继续提交", async () => {
+    const m = await mount({recentDraft:DRAFT.draft_id,receipts:DRAFT.items.map(({sku}) => ({sku,status:"pending"}))});
+    await runInContext("views.products()",m.context);
+    await runInContext("viewRecentPublication()",m.context);
+    const result = m.elements["publication-result"]!;
+    expect(result.innerHTML).toContain("确认发布");
+    expect(result.innerHTML).not.toContain("reconcilePublication");
+    await runInContext("reconcilePublication()",m.context);
+    await runInContext("publicationDraft.expires_at='2000-01-01'; commitPublication()",m.context);
+    expect(result.innerHTML).toContain("已过期");
+    expect(result.innerHTML).not.toContain("commitPublication");
+    expect(m.posts).toEqual([]);
+  });
+
+  it("部分成功与完整批次都支持逐件验证；重载只恢复本批成功项，询价逐条确认", async () => {
+    const options = {scope:"scope",storage:new Map<string,string>(),confirm:false,buyerFailed:false,
+      commitReceipt:{...RECEIPT,status:"pending",succeeded:1,pending:1,results:mixed}};
+    const m = await mount(options);
+    await runInContext("views.products()",m.context);
+    await runInContext("publishProducts()",m.context);
+    await runInContext("commitPublication()",m.context);
+    const result = m.elements["publication-result"]!;
+    expect(result.innerHTML).toContain("仅核对发布结果");
+    expect(result.innerHTML).toContain("买家端验证 · SKU-1");
+    expect(result.innerHTML).not.toContain("买家端验证 · SKU-2");
+    await runInContext("reconcilePublication()",m.context);
+    const n = await mount(options);
+    const html = await runInContext("views.products()",n.context);
+    expect(html).toContain("买家端验证 · SKU-1");
+    expect(html).toContain("买家端验证 · SKU-2");
+    expect(n.posts).toEqual([]);
+    await runInContext("Promise.all([checkBuyer(false,0),checkBuyer(false,1)])",n.context);
+    expect(n.elements["buyer-check"]!.innerHTML).toContain("checkBuyer(true,0)");
+    expect(n.elements["buyer-check-1"]!.innerHTML).toContain("checkBuyer(true,1)");
+    await runInContext("checkBuyer(true,0)",n.context);
+    options.confirm = true;
+    await runInContext("checkBuyer(true,1)",n.context);
+    expect(n.confirmations[0]).toContain("SKU-1");
+    expect(n.confirmations[1]).toContain("SKU-2");
+    expect(n.posts.map(p=>p.body)).toEqual([{sku:"SKU-1",confirm_test_inquiry:false},{sku:"SKU-2",confirm_test_inquiry:false},{sku:"SKU-2",confirm_test_inquiry:true}]);
+    options.buyerFailed = true;
+    await runInContext("checkBuyer(true,0)",n.context);
+    expect(n.elements["buyer-check"]!.innerHTML).toContain("请勿重复发送");
+    expect(n.elements["buyer-check-1"]!.innerHTML).toContain("已收到任务回执");
+  });
+
+  it("刷新后只允许已标记可修正的暂停商品单件重新发布，明确确认且保留单件搜索", async () => {
+    const eligible = {sku:"SKU-1",publication_state:"SUSPENDED",republish_required:true,governance_hold:2};
+    const options: MountOptions = {scope:"scope",productPages:products,confirm:false,
+      commitReceipt:{...RECEIPT,succeeded:1,results:RECEIPT.results.slice(0,1)}};
+    const m = await mount(options);
+    for (const change of [{publication_state:"WITHDRAWN"},{publication_state:"PAUSED"},{governance_hold:1},{republish_required:false}]) {
+      options.published = [{...eligible,...change}];
+      expect(await runInContext("views.products()",m.context)).not.toContain("修正后重新发布");
+      await runInContext("publishOne(0)",m.context);
+    }
+    expect(m.confirmations).toEqual([]);
+    options.published = [eligible];
+    await runInContext("refreshPublicationStatus()",m.context);
+    expect(runInContext("publicationAction('SKU-1',0)",m.context)).toContain("修正后重新发布");
+    await runInContext("publishOne(0)",m.context);
+    expect(m.posts).toEqual([]);
+    options.confirm = true;
+    await runInContext("publishOne(0)",m.context);
+    expect(m.posts.map(p=>p.body)).toEqual([{changes_only:false,selections:[{sku:"SKU-1",category:"陶瓷杯",repair_quarantine:true}]}]);
+    expect(m.elements["publication-result"]!.innerHTML).toContain("确认修正并重新发布这 1 件");
+    options.published = [{sku:"SKU-1",publication_state:"ACTIVE"}];
+    await runInContext("commitPublication()",m.context);
+    expect(m.posts.at(-1)).toEqual({path:path+"/buyer-check",body:{sku:"SKU-1",confirm_test_inquiry:false}});
+    expect(runInContext("publicationAction('SKU-1',0)",m.context)).not.toContain("修正后重新发布");
+    await runInContext("publishProducts()",m.context);
+    expect(m.posts.at(-1)?.body).toEqual({changes_only:true,selections:[]});
   });
 });
 
