@@ -555,6 +555,9 @@ function authVerifierFromEnv(ctx: AuthFromEnvContext): AuthVerifier | undefined 
 
 /** 启动一个 A2A 节点（按 profile 角色）。 */
 export interface A2aNodeCoreOptions {
+  /** Only a locally reserved, authenticated probe may be excluded from customer statistics. */
+  isStoreTest?: (messageId: string, senderIdentity: string) => boolean;
+  onCustomerInquiry?: () => void;
   assertCustomerWriterOwner?: () => void;
   profile: AgentProfile;
   /** 当前公开名片预览名；缺省使用部署时的 profile 名称。 */
@@ -1162,7 +1165,13 @@ export function createA2aNodeCore(options: A2aNodeCoreOptions): A2aNodeCore {
     now,
     ...(options.authVerifier !== undefined ? { authVerifier: options.authVerifier } : {}),
     ...(options.throttle !== undefined ? { throttle: options.throttle } : {}),
-    ...(statsStore !== undefined ? { stats: statsStore } : {}),
+    ...(statsStore !== undefined ? { stats: {
+      recordBuyerContact(event: Parameters<typeof statsStore.recordBuyerContact>[0]) {
+        if (options.isStoreTest?.(event.message_id, event.buyer_identity)) return;
+        statsStore.recordBuyerContact(event);
+        if (event.action === "inquiry" || event.action === "rfq") options.onCustomerInquiry?.();
+      },
+    } } : {}),
     ...(genericResponder !== undefined ? { genericResponder } : {}),
   });
   const closeStats = createSyncCleanup([

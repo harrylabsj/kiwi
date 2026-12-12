@@ -79,16 +79,16 @@ node scripts/verify-workbuddy-platform-drift.mjs --update
 
 ```sh
 node scripts/export-workbuddy-config.mjs \
-  --base integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/platform-export/2026-11-14/industry-config.json \
+  --base integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/platform-export/2026-11-24/industry-config.json \
   --local integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/out/industry-config.json \
-  --out integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.platform-import.json
+  --onboarding-refresh --out integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/import/industry-config.1.8.3.json
 ```
 
 平台首页标题实际按**总字符 ≤15** 校验：`Kiwi商家智能体`（9）+ `生意自主进行`（6）= 15；`让生意自主进行`（7）会被静默截断为「生意自主进行」。本地已按 15 字修正。
 
 导入与核对步骤：
 
-1. **导入配置**：平台配置页「导入配置」→ 选 `platform/out/industry-config.json`（或直接试 `platform/out/platform-pack.zip` 验证图标随包）。`templateId` 留空（导入时平台按应用 ID `cb_jU2kgRjXVRjE2gmSjgyH` 校验，不一致会报 idMismatch）；`version` 先按 `1.0.0`，导入失败按报错调整。
+1. 平台配置页选择「导入配置」，使用转换后的候选文件 `platform/import/industry-config.1.8.3.json`。先确认当前应用导出与 V7 基线的专属绑定一致。候选沿用本应用已关联的商品导入技能，保留原模板 ID 和 OAuth 设置。
 2. **上传图标**：若 zip 导入未带图标，则逐个上传 `mode-*.svg` 4 个 + `cap-*.svg` 26 个，文件名需与配置内 `iconFileName` 一致。
 3. **选择内置连接器**：Kiwi 商家运营连接器 `oc_0053ad85c92a6587`（已写入 `jointAuth.connectorName`，界面核对即可）；不得引用已撤回的 `oc_c86216e2a36110bf`。
 4. **核对首页标题**：`header.title` 已填「Kiwi商家·让采购专家找到你」（分隔格式集中在生成器 `HOME_TITLE_SEPARATOR` 一处；平台精确格式未确认，导入实测后只改这一常量）。

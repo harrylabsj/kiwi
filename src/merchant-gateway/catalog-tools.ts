@@ -38,6 +38,7 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   "kiwi_catalog_get_service_status",
 ]);
 const WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "kiwi_catalog_begin_launch",
   "kiwi_catalog_save_publication_draft",
   "kiwi_catalog_request_publish",
   "kiwi_catalog_withdraw_publication",
@@ -186,6 +187,19 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
     string,
     (args: Record<string, unknown>) => Promise<MerchantMcpCallResult>
   > = {
+    kiwi_catalog_begin_launch: async (args) => {
+      const capability = args.capability ?? "unknown";
+      if (args.confirm !== true || typeof capability !== "string" ||
+          !["available","unavailable","unknown"].includes(capability) ||
+          Object.keys(args).some(k => k !== "capability" && k !== "confirm")) {
+        return fail("仅在店主明确选择开通接待后记录，不传商品或凭据。");
+      }
+      const started = await deps.client.beginLaunch(credential(), capability);
+      return ok({
+        ...started,
+        note: "请核对原应用与回执。首次记录不代表没有旧店，也不授予部署、付费或发布权限。",
+      }, maxChars);
+    },
     kiwi_catalog_get_service_status: async () => {
       const status = await deps.client.fetchServiceStatus(credential());
       const awaitingConfirmation = status.onboarding.status === "awaiting_merchant_confirmation" &&
@@ -199,6 +213,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
           card: status.card,
           presence: status.presence,
           listings: status.listings,
+          ...(status.first_product ? { first_product: status.first_product } : {}),
           note:
             "分别报告名片激活、心跳、指定 SKU 发布回执和买家实测。名片已发布不等于能询价。" +
             (awaitingConfirmation ? "请由店主本人核对并确认发布商家名片。" : "没有可用确认链接时，请回到原实例工作台查看或发起名片发布。") +
@@ -326,6 +341,19 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
   };
 
   const tools: MerchantMcpToolDefinition[] = [
+    {
+      name: "kiwi_catalog_begin_launch",
+      description: "店主明确选择开通接待后记录首次进入时间和已核实的 WorkBuddy 接待能力。只记录进度，不部署、不付费、不保存商品。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          confirm: { type: "boolean", enum: [true] },
+          capability: { type: "string", enum: ["available", "unavailable", "unknown"] },
+        },
+        required: ["confirm"],
+        additionalProperties: false,
+      },
+    },
     {
       name: "kiwi_catalog_get_service_status",
       description:

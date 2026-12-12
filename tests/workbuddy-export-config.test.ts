@@ -45,7 +45,11 @@ describe("WorkBuddy 平台导入格式转换", () => {
     const [onboarding, catalog, insights, negotiation] = home.modes.items;
     expect(insights).toEqual(v7Home.modes.items[2]);
     expect(negotiation).toEqual(v7Home.modes.items[3]);
-    expect(onboarding.skills).toEqual(v7Home.modes.items[0].skills);
+    expect(onboarding.skills).toEqual([...v7Home.modes.items[0].skills, {id:"os_32c612d72d2c3bcd"}]);
+    expect(onboarding.systemPromptAppend).toContain("--handoff");
+    expect(onboarding.systemPromptAppend).toContain("kiwi_catalog_begin_launch");
+    const packaged = JSON.parse(readFileSync(path.join(buddyRoot,"platform/import/industry-config.1.8.3.json"),"utf8"));
+    expect(packaged).toEqual(candidate);
     expect(catalog.skills).toEqual(v7Home.modes.items[1].skills);
     expect(onboarding.scenes.map((scene: { id: string }) => scene.id)).toEqual([
       "cap-register", "cap-email", "cap-cloud", "cap-connect", "cap-golive", "cap-upgrade",

@@ -9,7 +9,10 @@
  *  - 商品超过 100 件时跟随 next_cursor，全部可选且计数准确；
  *  - checkPublication 保留 pending 原草稿续办。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { convertTabularImport } from "../src/cloud/product-import-tabular.js";
 import { describe, expect, it } from "vitest";
@@ -211,6 +214,66 @@ describe("商品发布体验（自动识别变更）", () => {
     expect(unknown).toContain("待核验");
     expect(m.posts).toHaveLength(0);
   });
+  it("草稿只交给已核对的应用与原窗口，跨登录恢复，不自动写入或发布", async () => {
+    const home = mkdtempSync(join(tmpdir(),"kiwi-first-product-"));
+    try {
+      const tool = "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/scripts/first-product.mjs";
+      const command = (arg: string, input: unknown) => spawnSync(process.execPath,[tool,arg],{
+        input:JSON.stringify(input),encoding:"utf8",env:{...process.env,HOME:home,USERPROFILE:home},
+      });
+      const value = {shop:"星河文具店",title:"得力中性笔</script>",unit:"支",price:"2.50",category:"办公文具"};
+      const saved = JSON.parse(command("--save",value).stdout);
+      const ref = {draft_id:saved.draft_id};
+      const origin = "https://verified.app.workbuddy.host";
+      expect(saved.reply).toContain("250.00");
+      const listed = command("--list",{}).stdout;
+      expect(listed).toContain(ref.draft_id);
+      expect(listed).not.toContain(value.title);
+      expect(listed).not.toContain(value.price);
+      expect(JSON.parse(command("--resume",ref).stdout).paste).toBe(saved.paste);
+      for (const destination of [origin + "?sharecode=x",origin+"/merchant/",origin+".example","http://shop.app.workbuddy.host"]) {
+        expect(command("--handoff",{...ref,origin:destination}).status).not.toBe(0);
+      }
+      const file = JSON.parse(command("--handoff",{...ref,origin}).stdout).launcher;
+      expect(statSync(file).mode & 0o077).toBe(0);
+      const html = readFileSync(file,"utf8");
+      expect(html.match(/<\/script>/g)).toHaveLength(1);
+      const bridge = createContext({origin});
+      runInContext("var buttons={state:{},review:{},open:{}}, launched, listener, sent, receiver;" +
+        "var document={getElementById:k=>buttons[k]}, receiver={postMessage:(d,h)=>{sent={d,h}}};" +
+        "var window={open:u=>{launched=u; return receiver}},addEventListener=(k,fn)=>{listener=fn}",bridge);
+      runInContext(html.split("<script>")[1]!.split("</script>")[0]! + ";buttons.open.onclick();",bridge);
+      const link = new URL(bridge.launched);
+      expect(link.origin).toBe(origin);
+      expect(link.search).toBe("");
+      expect(link.hash).toMatch(/^#kiwi-trial=[a-f0-9-]{36}$/);
+      const model = await mount();
+      model.context["link"]=link;
+      runInContext("var listener,ack,removed,shown=false, storage=new Map();" +
+        "var sessionStorage={setItem:(k,v)=>storage.set(k,v),getItem:k=>storage.get(k),removeItem:k=>storage.delete(k)};" +
+        "var history={replaceState:(a,b,p)=>{removed=p}};" +
+        "var window={opener:{postMessage:d=>{ack=d}},location:link,addEventListener:(k,fn)=>{listener=fn},removeEventListener:()=>{},setTimeout:()=>{}};" +
+        "openProducts=()=>{shown=true};trialId=captureTrialId();window.location.hash='';trialId=captureTrialId();receiveTrial()",model.context);
+      expect(model.context["removed"]).toBe("/merchant/");
+      bridge["ready"]=model.context["ack"];
+      runInContext("listener({source:child,origin:'https://other.app.workbuddy.host',data:ready})",bridge);
+      expect(bridge["sent"]).toBeUndefined();
+      runInContext("listener({source:child,origin:origin,data:ready})",bridge);
+      expect(bridge["sent"].h).toBe(origin);
+      model.context["packet"]=bridge["sent"].d;
+      runInContext("listener({source:{},origin:'null',data:packet});listener({source:window.opener,origin:'https://other.example',data:packet})",model.context);
+      expect(model.context["shown"]).toBe(false);
+      runInContext("listener({source:window.opener,origin:'null',data:packet})",model.context);
+      expect(model.context["shown"]).toBe(true);
+      expect(model.context["trialShop"]).toBe(value.shop);
+      expect(model.context["transferred"]).toBe(saved.paste);
+      expect(model.posts).toHaveLength(0);
+      expect(command("--forget",ref).status).toBe(0);
+      expect(existsSync(file)).toBe(false);
+      expect(command("--resume",ref).status).not.toBe(0);
+    } finally { rmSync(home,{recursive:true,force:true}); }
+  });
+
   it("上云前生成的两行草稿能直接粘贴到原工作台并保留报价单位和类目", async () => {
     const m = await mount();
     const helper = "integrations/hosts/workbuddy/kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.1/scripts/first-product.mjs";

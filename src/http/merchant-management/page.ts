@@ -35,6 +35,74 @@ const firstProductScript = String.raw`
 // references and the last selected SKU survive reload, never codes or prices.
 var guideScope = "", nextProduct = "", resumeDraft = "", pendingTable = null;
 var lastCheck = null, checkBusy = false;
+var pendingProduct = null, savedStep = null, transferred = null, trialShop = "";
+// Keep only a correlation id across login. No product or credential travels in a link.
+function captureTrialId() {
+  try {
+    if (!window.opener || !FILE_PRODUCTS || WEIXIN_ONLY) return "";
+    var m = /^#kiwi-trial=([a-f0-9-]{36})$/.exec(window.location.hash);
+    if (m) {
+      sessionStorage.setItem("kiwi-trial-id", m[1]);
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    return sessionStorage.getItem("kiwi-trial-id") || "";
+  } catch (_) { return ""; }
+}
+var trialId = captureTrialId();
+function receiveTrial() {
+  if (!trialId || ROLE !== "owner" || !window.opener || !FILE_PRODUCTS || WEIXIN_ONLY) return;
+  var sender = window.opener, until = Date.now() + 60000;
+  function stop() {
+    window.removeEventListener("message", receive);
+    try { sessionStorage.removeItem("kiwi-trial-id"); } catch (_) {}
+  }
+  function receive(event) {
+    var data = event.data;
+    if (event.source !== sender || event.origin !== "null" || !data || data.type !== "kiwi-trial" ||
+        data.id !== trialId || !Number.isFinite(data.expires) || data.expires <= Date.now() ||
+        data.expires > Date.now() + 3600000 || Date.now() > until ||
+        typeof data.shop !== "string" || data.shop.length > 80 || /[\r\n\t]/.test(data.shop) ||
+        typeof data.paste !== "string" || data.paste.length > 2048) return;
+    var lines = data.paste.split("\n");
+    if (lines.length !== 2 || !/^商品名\t单价(?:\t币种)?(?:\t单位)?(?:\t类目)?$/.test(lines[0]) ||
+        lines[0].split("\t").length !== lines[1].split("\t").length || /[\r\u0000]/.test(data.paste)) return;
+    stop();
+    // The only messages back to a local file are non-sensitive correlation acknowledgments.
+    sender.postMessage({type:"kiwi-trial-view", id:trialId},"*");
+    trialShop = data.shop;
+    transferred = data.paste;
+    openProducts();
+  }
+  window.addEventListener("message", receive);
+  window.setTimeout(stop, 60000);
+  sender.postMessage({type:"kiwi-trial-ready", id:trialId},"*");
+}
+function showProductCandidate(sequence) {
+  if (transferred && $("try-input")) {
+    var field = $("try-input");
+    $("try-item").open = true;
+    field.value = transferred;
+    transferred = null;
+    field.focus();
+    bar("已带入试算资料，请核对商品和店铺。尚未保存或发布。");
+    trialImport();
+    return true;
+  }
+  if (!savedStep || savedStep.status !== "draft" || resumeDraft || publicationBusy || publicationDraft) return false;
+  if (!pendingProduct || pendingProduct.draft_id !== savedStep.draft_id) {
+    savedStep = null;
+    bar("原草稿对应的商品表或任务已变化。请核对本店最新商品后再导入。",true);
+    return true;
+  }
+  var pending = pendingProduct;
+  pendingProduct = null;
+  savedStep = null;
+  invalidateImportPreview();
+  guidedImport({ok:true,table:pending.table,report:{defaulted_fields:[]}, source_digest:pending.source_digest},
+    {sequence:importPreviewSequence,view:sequence,filename:"原店未提交的草稿",trial:true});
+  bar("已找回上次的商品草稿，请重新核对。未提交保存。");
+  return true;
+}
 function rememberStep(kind, value) {
   if (kind === "sku") nextProduct = value;
   if (kind === "publication") resumeDraft = value;
@@ -46,6 +114,7 @@ function rememberStep(kind, value) {
 }
 function loadSteps(session) {
   if (!FILE_PRODUCTS || ROLE !== "owner" || WEIXIN_ONLY) return;
+  savedStep = session.first_product || null;
   guideScope = "kiwi-first:" + session.merchant_id + ":";
   try {
     nextProduct = sessionStorage.getItem(guideScope + "sku") || "";
@@ -53,6 +122,7 @@ function loadSteps(session) {
     var checked = JSON.parse(sessionStorage.getItem(guideScope + "check") || "null");
     if (checked && /^flp_[a-z0-9]+_[0-9a-f]{12}$/.test(checked.id) && typeof checked.sku === "string") lastCheck = checked;
   } catch (_) {}
+  if (savedStep && savedStep.status === "committed" && !nextProduct && !lastCheck) nextProduct = savedStep.sku;
 }
 function goToPage(name) {
   var tabs = document.querySelectorAll("#tabs button");
@@ -93,11 +163,16 @@ function storeGuide(s) {
     reason === "CATALOG_BINDING_REQUIRED" ? "下方确认后自动发布名片。商品需要另外确认才会公开。" :
     reason ? "请先核对商品资料。服务开关与商品能否报价分别显示。" :
     "请核对商品发布结果。买家能否搜到并收到报价，以实际验证为准。";
+  var hasPending = savedStep && savedStep.status === "draft";
+  if (!paused && hasPending) {
+    heading = "已有未提交的商品草稿";
+    text = "请核对后保存到本店。保存不会公开商品。";
+  }
   return '<section class="card first-step" role="status"><h2>' + heading + '</h2><p>' + text + '</p>' +
-    (reason === "CATALOG_BINDING_REQUIRED" && CATALOG_CONNECT && !resumeDraft
+    (reason === "CATALOG_BINDING_REQUIRED" && CATALOG_CONNECT && !resumeDraft && !hasPending
       ? '<a class="act primary" href="#store-connect">确认店铺</a>'
       : '<button class="act primary" onclick="openProducts()">' +
-      (resumeDraft ? '查看上次发布结果' : reason === "PRODUCTS_NOT_CONFIGURED" ? '试一件商品' : nextProduct ? '继续发布商品' : '查看商品与发布状态') + '</button>') +
+      (resumeDraft ? '查看上次发布结果' : hasPending ? '继续核对草稿' : reason === "PRODUCTS_NOT_CONFIGURED" ? '试一件商品' : nextProduct ? '继续发布商品' : '查看商品与发布状态') + '</button>') +
     '<p id="store-progress" class="muted" aria-live="polite"></p></section>';
 }
 
@@ -252,6 +327,7 @@ function guidedImport(result, attempt) {
       limit + '" value="' + esc(initial) + '"></label>';
   };
   $("presult").innerHTML = '<section class="first-step"><h3>核对商品草稿 · ' + rows.length + ' 件</h3>' +
+    (trialShop ? '<p>草稿店名建议为「' + esc(trialShop) + '」。请核对当前店铺，已有名片保持原样。</p>' : '') +
     '<p>' + esc(trialQuote(first)) + '</p>' +
     (rows.length > 1 ? '<p>试算只展示首行。以下补充项应用到全部缺列的商品。</p>' : '') +
     '<div class="product-edit-grid">' +
@@ -302,9 +378,10 @@ function listingSlots(slots) {
   return "全店共用 " + slots.total + " 个名额，已用 " + slots.used + " 个，剩余 " + free + " 个。" +
     (free === 0 ? "新增商品需先释放名额或联系运营调整。" : "");
 }
-function viewRecentPublication() {
-  if (publicationBusy || publicationDraft || resumeDraft || !productPublication.recentDraft) return;
-  rememberStep("publication", productPublication.recentDraft);
+function viewRecentPublication(preview) {
+  var ref = preview ? productPublication.pendingPreview : productPublication.recentDraft;
+  if (publicationBusy || publicationDraft || resumeDraft || !ref) return;
+  rememberStep("publication", ref);
   return restorePublication(viewSequence);
 }
 function singleStep(list, pub) {
@@ -362,7 +439,9 @@ async function restorePublication(sequence) {
         (done ? verificationHint() : "<p>预览已过期，请核实回执后再预览。</p>"));
     } else {
       publicationDraft = info.draft;
-      showPublicationResult(renderPublicationReceipts(info.receipts || [],"上次发布回执") +
+      var history = productPublication.pendingPreview === saved
+        ? "<p>已找回未提交的预览，请核对后再确认。</p>" : renderPublicationReceipts(info.receipts || [],"上次发布回执");
+      showPublicationResult(history +
         renderPublicationPreview({ draft:info.draft, single:info.draft.items.length === 1 }));
     }
   } catch(e) {
@@ -1435,6 +1514,7 @@ function renderProducts(items, publication) {
   var summary = canPublish
     ? '<p class="muted" id="pub-summary">' + (known ? "已发布到Kiwi网关 " + publishedCount + " 件，未发布 " + (list.length - publishedCount) + " 件。" + listingSlots(pub.slots)
       : "本店 " + list.length + " 件。Kiwi网关发布状态暂不可读取，请重新核对。") + "</p>" +
+      (known && pub.pendingPreview ? '<button class="act" onclick="viewRecentPublication(true)">继续核对上次预览</button>' : "") +
       (known ? (pub.recentDraft ? '<button class="act" onclick="viewRecentPublication()">查看上次发布回执</button>' : "")
         : '<button class="act" onclick="refresh()">重新核对</button>') : "";
   var header = canPublish
@@ -1727,6 +1807,11 @@ function bindMerchantDisplayName(sequence) {
   var input = $("merchant-name-input");
   var save = $("merchant-name-save");
   var cancel = $("merchant-name-cancel");
+  if (trialShop && !input.value) {
+    input.value = trialShop;
+    form.hidden = false;
+    edit.hidden = true;
+  }
   edit.onclick = function () { form.hidden = false; edit.hidden = true; input.focus(); };
   cancel.onclick = function () { form.reset(); form.hidden = true; edit.hidden = false; edit.focus(); };
   form.onsubmit = function (event) {
@@ -1831,12 +1916,13 @@ var views = {
     var items = [];
     var canPublish = FILE_PRODUCTS && CATALOG_CONNECT && ROLE === "owner";
     var published = Object.create(null);
-    var categories = Object.create(null), slots, recent;
+    var categories = Object.create(null), slots, recent, previewId;
     var known = false;
     var truncated = false;
     function loadPage(cursor, page) {
       var path = "/products?limit=100" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
       return call("GET", path, undefined, base).then(function (p) {
+        if (!cursor) pendingProduct = p.pending_product || null;
         items = items.concat(p.items || []);
         var next = p.next_cursor;
         if (typeof next === "string" && next !== "") {
@@ -1850,6 +1936,7 @@ var views = {
           if (!result || !Array.isArray(result.results)) throw new Error("未取得发布状态");
           slots = result.slots;
           recent = result.recent_draft_id;
+          previewId = result.pending_preview_id;
           var rows = result.results;
           for (var i = 0; i < rows.length; i++) {
             var sku = String(rows[i].sku || "");
@@ -1864,7 +1951,7 @@ var views = {
         }).catch(function () { known = false; })
       : Promise.resolve();
     return Promise.all([loadPage("", 0), statusPromise]).then(function () {
-      return renderProducts(items, { canPublish: canPublish, known: known, slots: slots, recentDraft: recent, published: published, categories: categories, truncated: truncated });
+      return renderProducts(items, { canPublish: canPublish, known: known, slots: slots, recentDraft: recent, pendingPreview:previewId, published: published, categories: categories, truncated: truncated });
     });
   },
   approvals: function () {
@@ -2418,6 +2505,7 @@ function refreshPublicationStatus() {
     if (!result || !Array.isArray(result.results)) throw new Error("未取得发布状态");
     productPublication.slots = result.slots;
     productPublication.recentDraft = result.recent_draft_id;
+    productPublication.pendingPreview = result.pending_preview_id;
     var rows = result.results;
     for (var i = 0; i < rows.length; i++) {
       var sku = String(rows[i].sku || "");
@@ -2569,6 +2657,20 @@ function renderParseErrors(r) {
     (rows ? "<table><tr><th>行</th><th>列/字段</th><th>问题</th></tr>" + rows + "</table>" : "") + more +
     '<p class="muted">请修正后重新导入。模板和字段说明见「使用说明」。</p></div>';
 }
+function importDifferences(rows) {
+  if (!rows || !rows.length) return "";
+  var fields = {title:"商品名",category:"类目",currency:"币种",unit:"计价单位",price:"单价",moq:"起订量",
+    stock:"库存",supply_note:"供货说明",valid_until:"有效期",status:"上架状态",test:"测试标记",
+    trade_platform:"交易平台",platform_product_id:"平台商品编号",public_details:"问答资料",updated_at:"更新时间"};
+  return '<details open><summary>按商品编号更新，以下字段将被覆盖</summary><ul>' +
+    rows.map(function(row) {
+      var changes = row.fields.map(function(k) {
+        var prior = k === "stock" ? row.prior_stock : k === "price" ? row.prior_price : undefined;
+        return esc(fields[k] || k) + (prior === undefined ? "" : "（原值 " + esc(prior) + "）");
+      });
+      return "<li>" + esc(row.sku) + " · " + changes.join("、") + "</li>";
+    }).join("") + "</ul></details>";
+}
 function submitImportTable(table, report, attempt) {
   if (!attempt) {
     invalidateImportPreview();
@@ -2579,7 +2681,7 @@ function submitImportTable(table, report, attempt) {
   return call("POST", "/products/import-drafts", body)
     .then(function (draft) {
       if (!importPreviewActive(attempt)) return;
-      pendingImport = { draft: draft, attempt: attempt, key: key("import"), committing: false, sku: table.products && table.products.length === 1 ? table.products[0].sku : "" };
+      pendingImport = { draft: draft, attempt: attempt, key: "import-" + draft.draft_id, committing: false, sku: table.products && table.products.length === 1 ? table.products[0].sku : "" };
       var pv = draft.preview;
       var mapping = report || {};
       var skipped = (mapping.unrecognized_columns || []).map(esc).join("、");
@@ -2588,7 +2690,7 @@ function submitImportTable(table, report, attempt) {
         '<p>新增 ' + esc(pv.added) + ' 件，更新 ' + esc(pv.updated) + ' 件，不变 ' + esc(pv.unchanged) + ' 件。</p>' +
         (skipped ? '<p>未导入的列：' + skipped + '</p>' : '') +
         (defaulted ? '<p>使用默认值的字段：' + defaulted + '</p>' : '') +
-        importDetails(table) +
+        importDetails(table) + importDifferences(pv.changes) +
         (pv.stock_cleared && pv.stock_cleared.length ? '<p role="alert">以下商品的原库存将改为未知：' + pv.stock_cleared.map(esc).join("、") + '</p>' : '') +
         '<p class="muted">库存留空表示未知，0 表示无库存。确认后将保存到店铺并可能影响现有报价，不会自动公开新商品。</p>' +
         '<button type="button" class="act" id="pcommit" onclick="commitImport()">确认导入</button>';
@@ -2608,11 +2710,13 @@ function commitImport() {
   }).then(function (receipt) {
     if (pendingImport !== pending || !importPreviewActive(pending.attempt)) return;
     if (receipt.status !== "succeeded") throw new Error("导入结果待核对，请先查看商品列表");
+    savedStep = null;
     rememberStep("sku", pending.sku || "");
     if (!publicationBusy && !publicationDraft) publicationResult = "";
     invalidateImportPreview();
-    bar("导入完成（回执 " + receipt.operation_id + "）");
-    refresh();
+    bar("商品已保存到本店，尚未发布（回执 " + receipt.operation_id + "）");
+    if (pending.sku && CATALOG_CONNECT && !productPublication.known) openStore();
+    else refresh();
   }).catch(function (e) {
     if (pendingImport === pending && importPreviewActive(pending.attempt)) bar("导入未确认：" + e.message, true);
   }).finally(function () {
@@ -3246,10 +3350,11 @@ function refresh() {
   views[current]().then(function (html) {
     if (sequence !== viewSequence) return;
     view.innerHTML = html; decorateView();
+    if (current === "products" && showProductCandidate(sequence)) return;
     if (current === "products" && (publicationBusy || publicationDraft !== null)) lockPublicationSelection(true);
     if (current === "products" && resumeDraft) restorePublication(sequence);
     if (current === "products" && !resumeDraft && nextProduct && !publicationDraft && !publicationBusy && !publicationResult &&
-        productPublication.canPublish && productPublication.known) {
+        productPublication.canPublish && productPublication.known && !productPublication.pendingPreview) {
       var chosen = productRows.findIndex(function(p) { return p.sku === nextProduct && p.category && !p.test && !productPublication.published[p.sku]; });
       if (chosen >= 0) publishOne(chosen);
     }
@@ -3291,6 +3396,7 @@ fetch("/merchant/api/session", { credentials: "same-origin" }).then(function (re
   CSRF = session.csrf_token || "";
   ROLE = session.role || "";
   loadSteps(session);
+  receiveTrial();
   $("who").textContent = "商家 " + session.merchant_id + " · " + ROLE;
   if (WEIXIN_ONLY) {
     if (ROLE !== "owner") {

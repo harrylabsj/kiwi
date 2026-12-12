@@ -341,7 +341,7 @@ note "A 可见工具：${tools}"
 # kiwi_catalog_get_publication_status 已在 6be8707 改名为 kiwi_catalog_get_publication
 # （同一个工具现在会带回 content 块），旧名不再存在。
 for expected in kiwi_catalog_get_merchant_profile kiwi_catalog_get_merchant_stats \
-                kiwi_catalog_get_publication kiwi_catalog_get_service_status \
+                kiwi_catalog_get_publication kiwi_catalog_get_service_status kiwi_catalog_begin_launch \
                 kiwi_catalog_save_publication_draft kiwi_catalog_request_publish \
                 kiwi_catalog_withdraw_publication kiwi_merchant_list_products \
                 kiwi_merchant_prepare_product_change; do

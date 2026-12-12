@@ -241,6 +241,7 @@ export interface SignedListingPublicationInput {
 
 export interface SignedListingPublicationResult {
   listingId: string;
+  publishedDigest?: string;
   idempotent: boolean;
 }
 
@@ -895,7 +896,30 @@ export class CatalogClient {
         "Catalog signed listing publish response lacks a listing receipt",
       );
     }
-    return { listingId: listing["listing_id"], idempotent: receipt["idempotent"] === true };
+    const digest = listing["listing_digest"];
+    return {
+      listingId: listing["listing_id"], idempotent: receipt["idempotent"] === true,
+      ...(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? {publishedDigest:digest} : {}),
+    };
+  }
+
+  /** Only the event code and public receipt reference leave this runtime. */
+  async reportLaunchSignal(
+    context: SignedListingContext, identity: RuntimeSigningIdentity,
+    body: {event: "found" | "received" | "saved" | "customer_inquiry" | "stock_overwritten" | "test_published";
+      listing_id: string; digest: string},
+  ): Promise<void> {
+    const agentId = this.requireAgentId(context.catalogAgentId);
+    const path = "/v1/agents/" + encodeURIComponent(agentId) + "/launch-signals";
+    const issuedAt = this.now();
+    const jws = signCompactJws({
+      method: "POST", path, audience: "kiwi-catalog",
+      agent_id: agentId, merchant_id: context.merchantId, binding_id: context.bindingId,
+      key_id: context.keyId, body_digest: sha256Json(body), issued_at: issuedAt.toISOString(),
+      exp: new Date(issuedAt.getTime() + 90_000).toISOString(), nonce: this.nonceFactory(),
+    }, identity.signingIdentity, { extraHeader: {typ:"kiwi-runtime-request"} });
+    const {json} = await this.request("POST", path, {jws,body});
+    if (recordOrEmpty(json)["ok"] !== true) throw new CatalogClientError("RESPONSE_INVALID", "未确认开通进度");
   }
 
   /** Owner-token-free self-list, authenticated by the current binding JWS. */

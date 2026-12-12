@@ -109,6 +109,17 @@ export function convertToPlatformImport(base, local, { onSkip, onboardingRefresh
       continue;
     }
     baseMode.systemPromptAppend = localMode.systemPromptAppend ?? "";
+    if (onboardingRefresh && isOnboarding) {
+      // Reuse the already attached catalog skill. Preserve all platform-only bindings.
+      const productSkillId = "os_32c612d72d2c3bcd";
+      const source = baseHome.config.modes.items.find(mode => mode.modeId === "catalog");
+      const alreadyAttached = source?.skills?.some(skill => skill.id === productSkillId);
+      const requested = localMode.skills?.some(skill => skill.id === productSkillId);
+      if (requested && !baseMode.skills?.some(skill => skill.id === productSkillId)) {
+        if (!alreadyAttached) throw new Error("请先核对商品报价模式的导入技能绑定。");
+        baseMode.skills = [...(baseMode.skills ?? []), {id: productSkillId}];
+      }
+    }
     if (!onboardingRefresh) {
       if (Array.isArray(localMode.skills) && localMode.skills.length > 0) {
         baseMode.skills = localMode.skills.map((skill) => ({ id: skill.id }));

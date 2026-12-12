@@ -3688,6 +3688,9 @@ export function createMerchantManagementApiHandler(
         role: auth.session.role,
         expires_at: auth.session.expires_at,
         csrf_token: csrfTokenFor(auth.sessionId),
+        ...(options.productsImport && auth.ctx.role === "owner" ? {
+          first_product: options.drafts.latestProduct(auth.ctx.merchantId, auth.ctx.actorId),
+        } : {}),
         can_manage_alipay_collection: options.alipayCollection?.merchantId === auth.ctx.merchantId &&
           auth.ctx.merchantId === options.merchantId && isDirectMerchantOwner(auth.ctx, options.alipayCollectionOwnerActorId),
       });
@@ -3706,7 +3709,25 @@ export function createMerchantManagementApiHandler(
       const auth = requireActor(req);
       // 列表里的成交链接要按运营当前规则生成；catalog 不可达时保留上次快照。
       await options.marketplacePlatforms?.();
-      writeJson(res, 200, await readService.listProducts(auth.ctx, pageQuery(url)));
+      const page = await readService.listProducts(auth.ctx, pageQuery(url));
+      if (options.productsImport && auth.ctx.role === "owner" && !url.searchParams.get("cursor")) {
+        const ref = options.drafts.latestProduct(auth.ctx.merchantId, auth.ctx.actorId);
+        if (ref?.status === "draft") {
+          authorizeOrThrow(auth.ctx, "products:import");
+          const draft = options.drafts.getPayload(auth.ctx.merchantId, ref.draft_id);
+          if (draft?.kind === "products_import" && draft.status === "draft") {
+            const table = JSON.parse(draft.payload_json) as CloudProductTable;
+            const row = table.products.find(p => p.sku === ref.sku);
+            if (row && (draft.base_digest ?? "") === currentImportTable(options.productsImport).digest) {
+              writeJson(res, 200, {...page, pending_product: {
+                draft_id: ref.draft_id, source_digest: draft.base_digest ?? "", table: {...table, products: [row]},
+              }});
+              return;
+            }
+          }
+        }
+      }
+      writeJson(res, 200, page);
       return;
     }
     if (rest === "/onboarding") {
@@ -4892,6 +4913,7 @@ export function createMerchantManagementApiHandler(
       const incoming: CloudProductRecord = {
         ...product,
         ...(product.category === undefined && previous?.category !== undefined ? { category: previous.category } : {}),
+        ...(product.test === undefined && previous?.test === true ? {test: true} : {}),
         ...(details === undefined ? {} : { public_details: details }),
         ...(revision === undefined ? {} : { public_details_revision: revision }),
       };
@@ -4907,13 +4929,22 @@ export function createMerchantManagementApiHandler(
     let added = 0;
     let updated = 0;
     let unchanged = 0;
+    const changes: Array<{sku: string; fields: string[]; prior_stock?: number; prior_price?: number}> = [];
+    const visibleFields = ["title","category","currency","unit","price","moq","stock","supply_note",
+      "valid_until","status","test","trade_platform","platform_product_id","public_details","updated_at"] as const;
     const stockCleared = [...incomingBySku.values()].filter(row =>
       currentBySku.get(row.sku)?.stock !== undefined && row.stock === undefined).map(row => row.sku);
     for (const record of incomingBySku.values()) {
       const previous = currentBySku.get(record.sku);
       if (previous === undefined) added += 1;
       else if (JSON.stringify(previous) === JSON.stringify(record)) unchanged += 1;
-      else updated += 1;
+      else {
+        updated += 1;
+        const changed = visibleFields.filter(k => JSON.stringify(previous[k]) !== JSON.stringify(record[k]));
+        if (changed.length) changes.push({sku: record.sku, fields: changed,
+          ...(changed.includes("stock") && previous.stock !== undefined ? {prior_stock: previous.stock} : {}),
+          ...(changed.includes("price") ? {prior_price: previous.price} : {})});
+      }
     }
     // 按 SKU 合并：现有商品保持原顺序，同 SKU 用上传行覆盖，新 SKU 追加。
     // 未出现在文件里的现有商品不删除——导入永远不是“整表替换”。
@@ -4933,6 +4964,9 @@ export function createMerchantManagementApiHandler(
       payloadDigest: digest,
       ...(base.digest !== "" ? { baseDigest: base.digest } : {}),
     });
+    if (auth.ctx.role === "owner" && table.products.length === 1) {
+      options.drafts.selectProduct(auth.ctx.merchantId, auth.ctx.actorId, created.draftId, table.products[0]!.sku);
+    }
     writeJson(res, 200, {
       draft_id: created.draftId,
       digest,
@@ -4946,6 +4980,7 @@ export function createMerchantManagementApiHandler(
         kept,
         removed: 0,
         ...(stockCleared.length ? { stock_cleared: stockCleared } : {}),
+        ...(changes.length ? { changes } : {}),
       },
     });
   }

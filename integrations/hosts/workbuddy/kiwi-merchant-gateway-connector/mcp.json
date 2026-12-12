@@ -15,6 +15,33 @@
   },
   "tools": [
     {
+      "name": "kiwi_catalog_begin_launch",
+      "description": "店主明确选择开通接待后记录首次进入时间和已核实的 WorkBuddy 接待能力。只记录进度，不部署、不付费、不保存商品。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "capability": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "kiwi_catalog_get_service_status",
       "description": "读取当前商家的开通进度、名片发布、心跳新鲜度和商品名额（只读）。分别报告 card.published 与 presence.state；不要据此宣称买家可搜索到商家或能发起询价。有有效待确认会话才返回名片授权页 URL 与过期时间；无链接请回原实例工作台。不返回配对码、device_code、grant 或 owner token。",
       "inputSchema": {

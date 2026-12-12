@@ -125,6 +125,22 @@ describe("fetchStats", () => {
 });
 
 describe("fetchServiceStatus", () => {
+  it("开通记录只传账号能力，状态投影只允许时间字段", async () => {
+    const started_at = "2026-12-12T01:00:00+00:00";
+    const capture: Call[] = [];
+    expect(await client(stubFetch({capture,body:{ok:true,first:false,started_at}}))
+      .beginLaunch("cmt_token","unknown")).toEqual({first:false,started_at});
+    expect(capture[0]).toMatchObject({method:"POST",url:BASE+"/v1/accounts/me/launch"});
+    const view = await client(stubFetch({body:{
+      ok:true,account:{merchant_id:"mkt_1",email_verified:true},
+      onboarding:{status:"published",authorization_url:"",expires_at:""},
+      card:{published:true,origin:"https://shop.example",verification_level:"commerce_verified"},
+      presence:{state:"fresh",last_seen_at:started_at},listings:{used:1,total:5,plan:"lite"},
+      first_product:{started_at,published_at:started_at,received_at:null,customer_at:"invalid",title:"private"},
+    }})).fetchServiceStatus("cmt_token");
+    expect(view.first_product).toEqual({started_at,published_at:started_at,received_at:null});
+  });
+
   it("读取服务状态并把请求绑定到当前商家凭据", async () => {
     const capture: Call[] = [];
     const expected = {

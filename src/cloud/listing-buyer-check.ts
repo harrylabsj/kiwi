@@ -13,6 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import { NEGOTIATE_CAPABILITY } from "../a2a/negotiate.js";
+import { envelopeToMessage } from "../buyer-core/a2a-knp.js";
+import { finalizeEnvelope } from "../negotiation/domain/envelope.js";
+import { newMessageId, newExchangeId, newNegotiationId } from "../negotiation/domain/identifiers.js";
 import { A2AClient } from "../a2a/client/client.js";
 import { OpenInquirySessionSigner } from "../a2a/open-inquiry-session.js";
 import { createOpenInquiryTransport } from "../a2a/client/open-inquiry-transport.js";
@@ -34,6 +38,7 @@ type Target = {
   catalogUrl: string;
   binding: FileListingPreview["binding"];
   title: string;
+  publishedDigest?: string;
   fetchImpl?: typeof fetch;
 };
 
@@ -58,6 +63,7 @@ export async function searchAsBuyer(
     const match = matches.find(
       ({ listing: l, merchant, agent }) =>
         l.listing_id === result.listing_id &&
+        (target.publishedDigest === undefined || l.listing_digest === target.publishedDigest) &&
         l.listing_type === "product" &&
         l.owner_agent_id === binding.agent_id &&
         agent.catalog_agent_id === binding.agent_id &&
@@ -79,7 +85,7 @@ export async function searchAsBuyer(
 export async function sendTrial(
   target: Target,
   result: BuyerCheck,
-  claim: () => boolean,
+  claim: (messageId: string, identity: string) => boolean,
 ): Promise<BuyerCheck> {
   const { catalogUrl, binding } = target;
   if (result.search !== "found") return result;
@@ -110,25 +116,23 @@ export async function sendTrial(
     >;
     if (capability.available !== true || capability.catalog_agent_id !== binding.agent_id)
       return unavailable;
+    const signer = new OpenInquirySessionSigner();
     const client = new A2AClient({
       url: endpoint,
-      signer: new OpenInquirySessionSigner(),
+      signer,
       fetchImpl: relay,
       timeoutMs: 10000,
     });
-    if (!claim()) return { ...result, inquiry: "unknown" };
-    sent = true;
-    const task = await client.sendMessage({
-      role: "user",
-      messageId: "kiwi-store-check-" + crypto.randomUUID(),
-      metadata: { kiwi_store_test: true },
-      parts: [
-        {
-          kind: "text",
-          text: "【店主上线测试，不下单】请问 SKU " + result.sku + " 的单价是多少？",
-        },
-      ],
+    const probe = finalizeEnvelope({
+      capability: NEGOTIATE_CAPABILITY, protocol_version: "1.0",
+      negotiation_id: newNegotiationId(), exchange_id: newExchangeId(), message_id: newMessageId(),
+      actor: "buyer", action: "inquiry", created_at: new Date().toISOString(),
+      public_message: "【店主上线测试，不下单】请问这件商品的单价是多少？",
+      payload: {type:"inquiry", subject:{sku:result.sku}, questions:[{code:"price.list"}]},
     });
+    if (!claim(probe.message_id, signer.keyid)) return { ...result, inquiry: "unknown" };
+    sent = true;
+    const task = await client.sendMessage(envelopeToMessage(probe, {kiwi_store_test:true}));
     if (!task.id || !/^[\w:.-]{1,180}$/.test(task.id)) return { ...result, inquiry: "unknown" };
     const state = task.status.state;
     const inquiry =
