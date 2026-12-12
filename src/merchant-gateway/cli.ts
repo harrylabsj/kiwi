@@ -457,6 +457,9 @@ export async function runGatewayServe(
     consentTtlMs: consentTtlMsFromHours(env.KIWI_OAUTH_CONSENT_TTL_HOURS),
     loginPath: "/connect",
     callbackPolicy: {
+      // 仅第一方 WorkBuddy 入口需要云端动态注册，其他部署沿用原有回调策略。
+      allowWorkBuddyCloud: readiness.publicUrl === "https://merchant.kiwi.harrylabsj.com"
+        && opts.source === DEFAULT_MERCHANT_CONNECTOR_SOURCE && opts.callbackUri === undefined,
       ...(opts.callbackUri !== undefined ? { expectedCallbackUri: opts.callbackUri } : {}),
       allowLoopbackFallback: opts.allowLoopbackCallback,
     },

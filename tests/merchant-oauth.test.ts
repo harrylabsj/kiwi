@@ -227,6 +227,109 @@ describe("元数据与注册", () => {
   });
 });
 
+describe("WorkBuddy 商家连接器云端注册", () => {
+  const callback = "https://copilot.tencent.com/api/v2/mcp/oauth/callback";
+  const metadata = { client_name: "WorkBuddy Connector", redirect_uris: [callback] };
+  const setup = (opts: {
+    source?: string;
+    single?: boolean;
+    explicit?: string;
+    enabled?: boolean;
+  } = {}) => new MerchantOAuthServer({
+    store: new MerchantOAuthStore({ db: new DatabaseSync(":memory:") }),
+    issuer: ISSUER,
+    resource: ISSUER + "/mcp",
+    connectorSource: opts.source ?? "kiwi-merchant",
+    ...(opts.single ? { merchantId: "merchant-001" } : { multiMerchant: true }),
+    callbackPolicy: {
+      allowWorkBuddyCloud: opts.enabled ?? true,
+      ...(opts.explicit ? { expectedCallbackUri: opts.explicit } : {}),
+    },
+  });
+
+  it("为两种平台客户端登记多层子域名与固定主机，保留桌面和本机回调", () => {
+    const server = setup();
+    const redirect_uris = [
+      "https://a.b.workbuddy.cn/api/oauth/callback",
+      "https://mcp.codebuddy.cn/oauth-callback",
+      "https://cloud.workbuddy.ai/connector/callback/kiwi-merchant",
+      "https://staging-codebuddy.tencent.com/api/oauth/callback",
+      callback,
+    ];
+    for (const client_name of ["CodeBuddy", metadata.client_name]) {
+      expect(server.register({ client_name, redirect_uris })).toMatchObject({
+        status: 201, body: { redirect_uris, token_endpoint_auth_method: "none" },
+      });
+    }
+    expect(server.register({
+      client_name: "WorkBuddy", redirect_uris: [CALLBACK, "http://127.0.0.1:44444/oauth/callback"],
+    }).status).toBe(201);
+  });
+
+  it("其他连接器、实例、默认策略和已有显式锁定保持原有边界", () => {
+    for (const options of [
+      { source: "kiwi-sourcing" }, { single: true }, { enabled: false }, { explicit: CALLBACK },
+    ]) {
+      expect(setup(options).register(metadata).status).toBe(400);
+    }
+    expect(setup().register({ ...metadata, client_name: "unknown" }).status).toBe(400);
+    expect(setup().register({ redirect_uris: [callback] }).status).toBe(400);
+    expect(isAllowedRedirectUri(callback, "kiwi-merchant")).toBe(false);
+  });
+
+  it("一个地址越界就拒绝整组，不在错误里回显外部 URL", () => {
+    const server = setup();
+    for (const url of [
+      "https://workbuddy.cn/oauth/callback", "https://notworkbuddy.cn/oauth/callback",
+      "https://dev.workbuddy.cn.invalid/oauth/callback", "https://sub.copilot.tencent.com/oauth/callback",
+      "https://a..workbuddy.ai/oauth/callback", "https://cloud.workbuddy.ai:8443/oauth/callback",
+      "https://abc@cloud.workbuddy.ai/oauth/callback", "https://cloud.workbuddy.ai/redirect",
+      "https://example.com/redirect/../callback", "https://a.workbuddy.cn/a/../callback",
+      "http://cloud.codebuddy.cn/oauth/callback", callback + "?next=outside", callback + "#fragment",
+      callback + "%2f", callback + "\n", callback + "//bad",
+    ]) {
+      const result = server.register({ ...metadata, redirect_uris: [CALLBACK, url] });
+      expect(result, url).toMatchObject({ status: 400, body: { error: "invalid_redirect_uri" } });
+      expect(JSON.stringify(result.body)).not.toContain(url);
+    }
+  });
+
+  it("注册后的授权和换码严格绑定完整地址与 PKCE", () => {
+    const server = setup();
+    const reg = server.register(metadata);
+    expect(reg.status).toBe(201);
+    const clientId = (reg.body as { client_id: string }).client_id;
+    const query = { ...authorizeQuery(clientId), redirect_uri: callback };
+    const session = { principal_id: "merchant-agent:test", merchant_id: "merchant-001" };
+    const other = "https://cloud.workbuddy.cn/oauth/callback";
+    const mismatch = server.authorize({ ...query, redirect_uri: other }, session);
+    expect(mismatch.status).toBe(400);
+    expect(mismatch.headers?.location).toBeUndefined();
+    const noPkce = server.authorize({ ...query, code_challenge: "" }, session);
+    expect(new URL(noPkce.headers?.location ?? "").searchParams.get("error")).toBe("invalid_request");
+    const authorize = () => {
+      const consent = server.authorize(query, session);
+      expect(consent.status).toBe(200);
+      const csrf = /name="csrf" value="([^"]+)"/.exec(consent.html ?? "")?.[1];
+      expect(csrf).toBeTruthy();
+      const result = server.authorizeSubmit({ csrf, decision: "approve" }, session);
+      const location = new URL(result.headers?.location ?? "");
+      expect(location.origin + location.pathname).toBe(callback);
+      expect(location.searchParams.get("state")).toBe("state-abc");
+      const code = location.searchParams.get("code");
+      expect(code).toBeTruthy();
+      return {
+        grant_type: "authorization_code", client_id: clientId, code_verifier: VERIFIER,
+        code: code ?? "", redirect_uri: callback,
+      };
+    };
+    const exchange = authorize();
+    expect(server.token({ ...exchange, redirect_uri: other }).status).toBe(400);
+    expect(server.token(exchange).status).toBe(400); // 失败的换码也会消耗一次性授权码。
+    expect(server.token(authorize()).status).toBe(200);
+  });
+});
+
 describe("authorize / token 流程", () => {
   it("通用入口：同一 OAuth issuer 为 A/B 分别签发绑定已认证 merchant_id 的 token", () => {
     const store = new MerchantOAuthStore({ db: new DatabaseSync(":memory:") });
