@@ -2156,6 +2156,7 @@ export async function bootstrapCloudRuntime(
     db:managementDb,pending:()=>assembly.readPending().length+
       (counterContext?.queue.list("pending",true).length??0),get state(){return serviceState.state;},
     binding:async()=>directConnection?.getVerifiedBinding(),
+    approvedCard:async()=>(await directConnection?.readPublishedName?.())?.binding,
     desktopReadVerified:(binding)=>{
       if(!desktop.valid(binding))return false;
       desktopBinding=binding;
@@ -2233,7 +2234,16 @@ export async function bootstrapCloudRuntime(
             serviceState.state!=="OPERATING"||
             loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
             return {status:"unverified",code:"CHECK_ORIGINAL_STORE"};
-          return desktop.record(args,grant,active);
+          const card=await directConnection?.readPublishedName?.().catch(()=>null);
+          if(!card || !card.binding.approvedCardDigest || card.binding.cardRevision!==active.cardRevision ||
+             storeBindingReference(card.binding)!==storeBindingReference(active)) {
+            desktop.failCardCheck(grant,args.ticket);
+            return {status:"unverified",code:"CHECK_PUBLIC_CARD"};
+          }
+          if(serviceState.state!=="OPERATING" ||
+             loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
+            return {status:"unverified",code:"CHECK_ORIGINAL_STORE"};
+          return desktop.record(args,grant,card.binding);
         },
       }:{}),
       ...(excelEnabled && filePublication?.visibility ? {visibility:filePublication.visibility} : {}),
@@ -2437,7 +2447,7 @@ export async function bootstrapCloudRuntime(
       // a new desktop observation. A broken receipt must not disable recovery.
       try{desktop.leave(requestedPilot!==profile.owner_id||pilotStatus==="desktop_read_required"||
         pilotStatus==="approval_recovery_required"||pilotStatus==="approval_in_progress"||
-        pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
+        pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="public_card_unverified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
     }
     if(installed){
       try{

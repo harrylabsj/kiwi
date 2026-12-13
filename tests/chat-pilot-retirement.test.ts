@@ -69,6 +69,7 @@ beforeEach(() => {
       sample: false,
     } as CloudRuntimeConfig,
     binding: async () => binding,
+    approvedCard: async () => ({...binding,approvedCardDigest:"sha256:"+"2".repeat(64)}),
     catalogMerchant: () => binding.merchantId,
     reviewPublications: async()=>({status:"clear",pending_batches:0,open_previews:0,uncertain_items:0,unsent_items:0}),
     ready: async () => true,
@@ -377,4 +378,30 @@ it.each(["credential","pending","grant","store","state","operation"] as const)("
  };
  expect(await evaluateChatPilot(current)).toBe(({credential:"approval_recovery_required",pending:"pending_approval",
     grant:"desktop_authorization_required",store:"binding_not_verified",state:"service_not_operating",operation:"pending_reconciliation"})[what]);
+});
+
+it("切换前须重新读取原店获准的完整名片，不能只凭活动绑定和版本号放行",async()=>{
+  const digest="sha256:"+"2".repeat(64);
+  const card={...binding,approvedCardDigest:digest};
+  const observed=vi.fn(()=>true);
+  for(const entry of [null, binding, {...card,approvedCardDigest:"wrong"}, {...card,cardRevision:3},
+    {...card,merchantId:"other"}, {...card,bindingVersion:2}, {...card,keyThumbprint:"foreign"},
+    {...card,a2aEndpoint:"https://other.invalid/a2a"}, {...card,expiresAt:iso()}]){
+    expect(await status({approvedCard:async()=>entry,desktopReadVerified:observed})).toBe("public_card_unverified");
+  }
+  expect(await status({approvedCard:async()=>{throw Error("unavailable")},desktopReadVerified:observed}))
+    .toBe("public_card_unverified");
+  expect(observed).not.toHaveBeenCalled();
+  expect(await status({approvedCard:async()=>card,desktopReadVerified:observed})).toBe("enabled");
+  expect(observed).toHaveBeenCalledWith(card);
+});
+
+it("读取公开名片时桌面撤权必须阻止切换，未选中试点不查询名片",async()=>{
+  const approvedCard=vi.fn(async()=>{
+    oauth.exec("UPDATE oauth_tokens SET revoked_at='2026-12-13T03:00:00Z'");
+    return {...binding,approvedCardDigest:"sha256:"+"d".repeat(64)};
+  });
+  expect(await status({requested:undefined,approvedCard})).toBe("off");
+  expect(approvedCard).not.toHaveBeenCalled();
+  expect(await status({approvedCard})).toBe("desktop_authorization_required");
 });

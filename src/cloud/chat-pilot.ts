@@ -9,6 +9,7 @@ import { merchantIdentityPath } from "./merchant-identity.js";
 import type { CloudRuntimeConfig } from "./config.js";
 import type { VerifiedBinding } from "./connect-service.js";
 import type { CloudRequestListener } from "./http-router.js";
+import {storeBindingReference} from "./store-binding-reference.js";
 import {desktopGrants} from "./desktop-readback.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 
@@ -127,6 +128,7 @@ type Options = {
   pending: () => number;
   state: string;
   binding: () => Promise<VerifiedBinding | null | undefined>;
+  approvedCard: () => Promise<VerifiedBinding | null | undefined>;
   catalogMerchant: () => string | undefined;
   reviewPublications:(active:VerifiedBinding)=>Promise<Record<string,unknown>>;
   ready: () => Promise<boolean>;
@@ -242,10 +244,16 @@ export async function evaluateChatPilot(input: Options) {
     if(review.status==="pending")return "pending_publication";
     if(review.status!=="clear"||review.pending_batches!==0||review.open_previews!==0||
       review.uncertain_items!==0||review.unsent_items!==0)return "publication_check_unavailable";
+    // A binding revision alone does not establish the contents a buyer
+    // receives. Recheck the same original publication after listing I/O.
+    const card = await input.approvedCard().catch(()=>undefined);
+    if (!card || !card.approvedCardDigest || !/^sha256:[0-9a-f]{64}$/.test(card.approvedCardDigest) ||
+        !(Date.parse(card.expiresAt)>now()) || card.cardRevision!==active.cardRevision ||
+        storeBindingReference(card)!==storeBindingReference(active)) return "public_card_unverified";
     if (Date.parse(active.expiresAt) <= now() || active.merchantId!==input.catalogMerchant()) return "binding_not_verified";
     const changed=localHold();
     if(changed)return changed;
-    if(!input.desktopReadVerified(active))return "desktop_read_required";
+    if(!input.desktopReadVerified(card))return "desktop_read_required";
     return "enabled";
   } catch {
     return "check_unavailable";

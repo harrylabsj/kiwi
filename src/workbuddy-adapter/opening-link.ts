@@ -286,6 +286,7 @@ export async function readOpeningStatus(
       "desktop_authorization_required",
       "desktop_read_required",
       "binding_not_verified",
+      "public_card_unverified",
       "store_not_ready",
       "check_unavailable",
       "enabled",
