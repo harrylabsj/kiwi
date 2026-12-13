@@ -1,3 +1,4 @@
+import { checkApprovalRollback } from "./approval-check.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -140,6 +141,17 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
   let stopping = false;
   let switching = true;
   let controlFaulted = false;
+  // A fresh instance may not have created its merchant database yet. Once
+  // observed, a missing or unreadable store is never a clean rollback point.
+  let sawMerchantState = false;
+  let lastProtectedRestart: string | undefined;
+  const rollbackHold = () => {
+    const state = checkApprovalRollback(config.dataDir);
+    if (state !== "missing") sawMerchantState = true;
+    if (state === "clear" || (state === "missing" && !sawMerchantState)) return;
+    return state === "unverified" || state === "missing"
+      ? "UPGRADE_APPROVAL_STATE_UNVERIFIED" : "UPGRADE_APPROVAL_PENDING";
+  };
   const discarding = new Set<string>();
 
   const latestOperation = () => readOperation(database.prepare("SELECT body FROM operations ORDER BY rowid DESC LIMIT 1").get());
@@ -333,14 +345,24 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     for (const encoded of candidates) {
       if (stopping) return;
       if (encoded !== undefined && encoded === original && skipSelected) {
-        failed.push(encoded);
         await stop(current);
-        continue;
+        if (!rollbackHold()) {
+          lastProtectedRestart = undefined;
+          failed.push(encoded);
+          continue;
+        }
+        // Do not start an older program on unfinished approvals. Reopen the
+        // selected runtime so it can drain or reconcile its own work.
+        // A second crash with work still held must not cause a restart loop.
+        if (lastProtectedRestart === encoded) throw new ManagedUpgradeError("UPGRADE_APPROVAL_PENDING");
+        lastProtectedRestart = encoded;
       }
       const fellBack = encoded !== original;
       try {
         const bundle = await bundleFrom(encoded);
         if (stopping) return;
+        const hold = fellBack ? rollbackHold() : undefined;
+        if (hold) throw new ManagedUpgradeError(hold);
         await boot(bundle, false, encoded === undefined);
         if (stopping) return;
         if (encoded !== selected) {
@@ -416,10 +438,16 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       const oldSelection = selected;
       const oldPrevious = previous;
       if (stopping) return;
+      const hold = rollbackHold();
+      if (hold) throw new ManagedUpgradeError(hold);
       attemptedStop = true;
       await stop(current);
       if (stopping) return;
       try {
+        // An owner can submit a decision between the initial check and
+        // shutdown. Keep the original program when that happens.
+        const afterStop = rollbackHold();
+        if (afterStop) throw new ManagedUpgradeError(afterStop);
         await boot(candidate, true);
         if (stopping) return;
         const next = JSON.stringify(artifact);
@@ -491,6 +519,8 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       }
       if (switching) throw new ManagedUpgradeError("UPGRADE_BUSY");
       if (operation.state !== "prepared") throw new ManagedUpgradeError("OPERATION_NOT_PREPARED");
+      const hold = rollbackHold();
+      if (hold) throw new ManagedUpgradeError(hold);
       const applying = saveOperation(operation, { state: "applying" });
       switching = true;
       reply(status(applying));
@@ -507,6 +537,8 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
   try {
     if (fingerprint === undefined && selected !== undefined) {
       // Older journals can contain a selection without an identity. Only a trusted base can bind it.
+      const hold = rollbackHold();
+      if (hold) throw new ManagedUpgradeError(hold);
       await boot(base, false, true);
       await stop(current);
     }

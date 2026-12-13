@@ -90,11 +90,11 @@ import { MerchantImportDraftStore } from "../http/merchant-management/draft-stor
 import { MERCHANT_PRODUCT_HELP_HTML, renderMerchantManagementPage } from "../http/merchant-management/page.js";
 import { createTrustedWorkbenchPageHandler } from "../http/merchant-management/trusted-page.js";
 import { MerchantManagementOperationStore } from "../http/merchant-management/operation-store.js";
+import { resumeApproval } from "../http/merchant-management/approval-resume.js";
 import { WorkbenchConfirmationStore } from "../http/merchant-management/webauthn-confirmation.js";
 import {
   WorkbenchReconciliationStore,
   WorkbenchReconciliationWorker,
-  candidateReconciliationResult,
   committedDecisionOutcomeResult,
   type OperationResult,
 } from "../http/merchant-management/reconciliation-worker.js";
@@ -973,6 +973,7 @@ export async function bootstrapCloudRuntime(
   let publicFeedHandler: CloudRequestListener | undefined;
   let buyerHandler: CloudRequestListener | undefined;
   let alipayLandingHandler: CloudRequestListener | undefined;
+  let approvalWork: Promise<void> | undefined;
   let reconciliationTimer: ReturnType<typeof setInterval> | undefined;
   let clockTimer: ReturnType<typeof setInterval> | undefined;
   let bindingReconcileTimer: ReturnType<typeof setInterval> | undefined;
@@ -1300,17 +1301,17 @@ export async function bootstrapCloudRuntime(
     }
     const approvalDb=managementDb;
     const ownerContext=()=>({actor:profile.agent_id,merchant:profile.owner_id,grants:grantStore,feed:feedStore,clock:clockSafety});
-    const reviewOwner = (id:string) => {
+    const reviewOwner = (id:string,resumingApproval=false) => {
       if(!signedStoreEnabled || !storeActivity || !fileProductSource)return;
       const candidate=adminOptions.surface.getCandidate?.(id);
-      if(candidate?.candidate_id===id)return ownerReview(candidate,ownerContext());
+      if(candidate?.candidate_id===id)return ownerReview(candidate,{...ownerContext(),resumingApproval});
     };
-    const reviewLinked = (id:string) => {
+    const reviewLinked = (id:string,resumingApproval=false) => {
       if(!signedStoreEnabled || !storeActivity || !fileProductSource) return;
       const candidate=adminOptions.surface.getCandidate?.(id);
       if(!candidate || candidate.candidate_id!==id)return;
       return linkedReview(candidate,{
-        actor:profile.agent_id,merchant:profile.owner_id,workflows:promotionWorkflowStore,
+        resumingApproval,actor:profile.agent_id,merchant:profile.owner_id,workflows:promotionWorkflowStore,
         clock:clockSafety,promotions:promotionStore,feed:feedStore,
         approvedPromotion:(parent,operation)=>{
           const prior=adminOptions.surface.getCandidate?.(parent);
@@ -1395,7 +1396,7 @@ export async function bootstrapCloudRuntime(
         }),
     });
     if(counterContext)counterReview=createCounterReview({...counterContext,core:assembly.service,confirmations:workbenchConfirmations});
-    const reconciliationStore = new WorkbenchReconciliationStore({ db: managementDb });
+    const reconciliationStore = new WorkbenchReconciliationStore({ db: managementDb, merchantId:profile.owner_id });
     const clockSafety = new ClockSafetyStore({ db: managementDb, alerts: reconciliationStore });
     const workbenchCursorKey = loadOrCreateFeedCursorKey(config.dataDir);
     if (collectionStore !== undefined && !config.a2aKillSwitch) {
@@ -1958,6 +1959,7 @@ export async function bootstrapCloudRuntime(
       log,
     });
 
+    const resumeContext={merchantId:profile.owner_id,surface:adminOptions.surface,decisions:workbenchConfirmations};
     const worker = new WorkbenchReconciliationWorker(reconciliationStore, {
       workerId: `runtime:${profile.agent_id}`,
       merchantId: profile.owner_id,
@@ -1966,6 +1968,8 @@ export async function bootstrapCloudRuntime(
           return { status: "failed", error: "committed-decision execution is not configured" };
         }
         try {
+          const recovered=await resumeApproval(resumeContext,lease,false);
+          if(recovered)return recovered;
           const frozen=workbenchConfirmations.snapshotForOperation(lease.operationId);
           const grant=frozen?.decision_authorization;
           const authorization=grant && typeof grant==="object" && !Array.isArray(grant)
@@ -2001,11 +2005,11 @@ export async function bootstrapCloudRuntime(
           }
           if(frozen && Object.hasOwn(frozen,"owner_review") &&
              (frozen.candidate_id!==lease.candidateId || frozen.decision!==lease.decision || lease.actorId!==profile.agent_id ||
-              typeof frozen.owner_review!=="string" || frozen.owner_review!==reviewOwner(lease.candidateId)?.[lease.decision]))
+              typeof frozen.owner_review!=="string" || frozen.owner_review!==reviewOwner(lease.candidateId,lease.decision==="approve")?.[lease.decision]))
             return {status:"failed",error:"Owner request changed after signature"};
           if(frozen && Object.hasOwn(frozen,"linked_review") &&
             (frozen.candidate_id!==lease.candidateId || frozen.decision!==lease.decision ||
-             typeof frozen.linked_review!=="string" || frozen.linked_review!==reviewLinked(lease.candidateId)?.[lease.decision]))
+             typeof frozen.linked_review!=="string" || frozen.linked_review!==reviewLinked(lease.candidateId,lease.decision==="approve")?.[lease.decision]))
               return {status:"failed",error:"Linked proposal changed after signature"};
           const outcome = await adminOptions.surface.executeCommittedDecision(
             {
@@ -2038,44 +2042,15 @@ export async function bootstrapCloudRuntime(
           };
         }
       },
-      query: async (lease): Promise<OperationResult> => {
-        if (adminOptions.surface.queryCommittedDecisionOutcome !== undefined) {
-          return await adminOptions.surface.queryCommittedDecisionOutcome({
-            operationId: lease.operationId,
-            candidateId: lease.candidateId,
-            actorId: lease.actorId,
-            decision: lease.decision,
-          });
-        }
-        if (adminOptions.surface.getCandidate === undefined) {
-          return { status: "failed", error: "candidate query is not configured" };
-        }
-        const candidate = adminOptions.surface.getCandidate(
-          reconciliationStore.candidateIdForOperation(lease.operationId) ?? "",
-        );
-        if (candidate === undefined) return { status: "failed", error: "candidate is unavailable" };
-        return candidateReconciliationResult({
-          status: candidate.status,
-          executionClaimed: adminOptions.surface.candidateExecutionWasClaimed?.(
-            candidate.candidate_id,
-          ),
-        });
-      },
+      query: async (lease): Promise<OperationResult> =>
+        await resumeApproval(resumeContext,lease,true) ?? {status:"unknown",error:"approval receipt unavailable"},
     });
-    let workerRunning = false;
     const tick = (): void => {
-      if (workerRunning) return;
-      workerRunning = true;
-      void worker
-        .runOnce()
-        .catch((error: unknown) => {
-          log(
-            `[kiwi-cloud] Workbench reconciliation tick failed: ${error instanceof Error ? error.message : String(error)}\n`,
-          );
-        })
-        .finally(() => {
-          workerRunning = false;
-        });
+      if (approvalWork) return;
+      approvalWork=worker.runOnce().then(()=>undefined)
+        .catch((error:unknown)=>{
+          log(`[kiwi-cloud] Workbench reconciliation tick failed: ${error instanceof Error ? error.message : String(error)}\n`);
+        }).finally(()=>{approvalWork=undefined;});
     };
     whenManagedRuntimeActive(() => {
       reconciliationTimer = setInterval(tick, 5_000);
@@ -2425,7 +2400,7 @@ export async function bootstrapCloudRuntime(
     { id: "weixin_channel", run: () => weixinChannel?.close() },
     { id: "http_server", run: () => closeHttpServer(server) },
     { id: "background_work", after: ["timers"], run: async () => {
-      await Promise.allSettled([directConnectionWork, bindingReconcileWork]);
+      await Promise.allSettled([directConnectionWork, bindingReconcileWork, approvalWork]);
     } },
     { id: "merchant_handler", after: ["http_server", "background_work"], run: () => merchantHandler.close() },
     { id: "statistics", after: ["http_server", "background_work", "heartbeat", "merchant_handler"],

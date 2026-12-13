@@ -2,6 +2,7 @@
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
+import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
 import {verifyApprovalRecovery} from "./fixtures/approval-recovery.mjs";
 import { verifyResumeDecision } from "./fixtures/resume-decision.mjs";
 import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
@@ -1753,6 +1754,11 @@ async function rehearse() {
   assert.equal(replay.revision, 2);
   await boot(root, pilot);
   assert.equal((await mode(granted)).entry_mode, "conversation");
+  const interrupted=await verifyApprovalInterruption({
+    owner,origin,session,request,cookie,device,credentialId,auth:desktopAuth,bindingRef,verifyDesktop,signOneDecision,
+    database:join(data,"state.sqlite"),stop,check,checkRead,mode:()=>mode(granted),
+    boot:()=>boot(root,pilot),restoreEntry:()=>boot(root),rollback:()=>boot(old),
+  });
   const grantFile=join(scratch,"test-device-recovery.json");
   const approvalRecovery=await verifyApprovalRecovery({
     owner,actor,origin,cookie,session,request,login,verifyDesktop,bindingRef,auth:desktopAuth,signChallenge,
@@ -1817,6 +1823,7 @@ async function rehearse() {
       blocked_unverified_binding: true,
       held_pending_approval: true,
       first_device_from_empty: true,
+      interrupted_approvals:interrupted,
       approval_recovery:approvalRecovery,
       backup_device:{active:2,old_signature_required:true,staged_not_active:true,cross_session_denied:true,
         replay_denied:true,backup_signed_product_rejection:true,both_retained_on_rollback:true,rechecked_after_upgrade:true,conversation_login:true},

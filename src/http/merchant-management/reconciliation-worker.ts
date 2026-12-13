@@ -75,6 +75,10 @@ export type OperationResult =
   | { status: "unknown"; error: string };
 
 export function committedDecisionOutcomeResult(outcome: unknown): OperationResult {
+  if (outcome && typeof outcome === "object" && "executionUncertain" in outcome &&
+      outcome.executionUncertain === true) {
+    return {status:"unknown",error:"execution interrupted after the write was attempted"};
+  }
   if (
     outcome !== null &&
     typeof outcome === "object" &&
@@ -142,7 +146,7 @@ export class WorkbenchReconciliationStore {
   private reconciliationInTransaction = false;
   private outboxInTransaction = false;
 
-  constructor(options: { db: DatabaseSync; now?: () => string; jitter?: () => number }) {
+  constructor(options: { db: DatabaseSync; merchantId?: string; now?: () => string; jitter?: () => number }) {
     this.db = options.db;
     this.now = options.now ?? (() => new Date().toISOString());
     this.jitter = options.jitter ?? (() => Math.random() * 0.4 - 0.2);
@@ -164,11 +168,11 @@ export class WorkbenchReconciliationStore {
         const row = this.db
           .prepare(
             `SELECT operation_id, fencing_token FROM workbench_reconciliation_jobs
-             WHERE (status='pending' AND next_attempt_at <= ?)
-                OR (status='leased' AND lease_expires_at <= ?)
+             WHERE (? IS NULL OR merchant_id=?) AND ((status='pending' AND next_attempt_at <= ?)
+                OR (status='leased' AND lease_expires_at <= ?))
              ORDER BY next_attempt_at, operation_id LIMIT 1`,
           )
-          .get(stamp, stamp) as { operation_id: string; fencing_token: number } | undefined;
+          .get(options.merchantId??null, options.merchantId??null, stamp, stamp) as { operation_id: string; fencing_token: number } | undefined;
         return row === undefined
           ? undefined
           : { jobId: row.operation_id, fencingToken: Number(row.fencing_token) };
@@ -363,7 +367,7 @@ export class WorkbenchReconciliationStore {
             `SELECT o.merchant_id, o.operation_id, d.candidate_id, d.approval_generation,
                     o.action_step, o.fencing_token, d.actor_id, d.decision, d.action_digest
              FROM workbench_approval_outbox o
-             JOIN workbench_approval_decisions d ON d.operation_id=o.operation_id
+             JOIN workbench_approval_decisions d ON d.operation_id=o.operation_id AND d.merchant_id=o.merchant_id
              WHERE o.merchant_id=? AND o.operation_id=?`,
           )
           .get(merchantId, input.jobId) as unknown as OutboxRow;
@@ -433,7 +437,7 @@ export class WorkbenchReconciliationStore {
         `SELECT j.merchant_id, j.operation_id, j.attempts, j.first_unknown_at,
                 j.fencing_token, d.candidate_id, d.actor_id, d.decision
          FROM workbench_reconciliation_jobs j
-         JOIN workbench_approval_decisions d ON d.operation_id=j.operation_id
+         JOIN workbench_approval_decisions d ON d.operation_id=j.operation_id AND d.merchant_id=j.merchant_id
          WHERE j.operation_id=?`,
       )
       .get(input.jobId) as unknown as ReconciliationRow;
