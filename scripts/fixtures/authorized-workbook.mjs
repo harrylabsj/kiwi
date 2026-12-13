@@ -29,11 +29,12 @@ export async function verifyAuthorizedWorkbook({
   cookie,
   counts,
   multiSheet,
+  csv,
   local,
 }) {
   const dir = join(root, "second-desktop");
   mkdirSync(dir, { mode: 0o700 });
-  const file = join(dir, "本机测试商品表.xlsx");
+  const file = join(dir, csv ? "本机测试商品表.csv" : "本机测试商品表.xlsx");
   const table = () => JSON.parse(readFileSync(join(state, "products.json"), "utf8"));
   const before = table().products;
   assert.equal(before.length, 1);
@@ -105,6 +106,7 @@ export async function verifyAuthorizedWorkbook({
   tokens.save({ ...token, share_code: "isolated-share-access" });
   writeFileSync(
     file,
+    csv ? '商品名,单价,成本' + "\r\n".repeat(7) + '隔离收纳盒,18.40,"内部成本\r\n禁止上传"\r\n' :
     (multiSheet ? namedWorkbook : singleSheetXlsx)(
       multiSheet ? "补货 & 上架" : "商品",
       '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="8"><c r="A8" t="inlineStr"><is><t>隔离收纳盒</t></is></c><c r="B8"><v>18.40</v></c><c r="C8" t="inlineStr"><is><t>内部成本</t></is></c></row></sheetData></worksheet>',
@@ -164,6 +166,7 @@ export async function verifyAuthorizedWorkbook({
   assert.equal(existsSync(join(dir, "recent-excel.enc")), false);
   const result = await run("approve");
   assert.equal(result.status, "connected");
+  if (csv) assert.doesNotMatch(JSON.stringify(table()), /内部成本|禁止上传|本机测试商品表/);
   const receipt = result.publication;
   assert.equal(receipt.status, "succeeded");
   assert.equal(receipt.published, 1);

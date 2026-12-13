@@ -1035,11 +1035,14 @@ async function run() {
     ownerPassword = Buffer.from(bytes);
     return true;
   };
-  const workbook = join(root, "private-local.xlsx");
+  const csv = process.argv.includes("--csv");
+  const workbook = join(root, csv ? "private-local.csv" : "private-local.xlsx");
   const multiSheet = process.argv.includes("--named-worksheet");
   const worksheet = "春季 & 新品";
+  assert.ok(!csv || !multiSheet);
   writeFileSync(
     workbook,
+    csv ? "\uFEFF商品名称,单价,成本\r\n\r\n\r\n" + title + ',29.90,"私有采购,禁止上传"\r\n' :
     (multiSheet ? namedWorkbook : singleSheetXlsx)(
       multiSheet ? worksheet : "商品",
       '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>' +
@@ -1857,17 +1860,18 @@ async function run() {
   assert.equal(table.merchant_id, ownerAccount.merchantId);
   assert.equal(table.products.length, 1);
   assert.equal(table.products[0].price, 29.9);
-  if (multiSheet) {
+  if (multiSheet || csv) {
     assert.doesNotMatch(JSON.stringify([table, result.publication]), /私有采购|禁止上传|春季|private-local/);
     const run = async (...params) => {
       const output = await promisify(execFile)(process.execPath, [...args, ...params], { env, timeout: 30000 });
       assert.doesNotMatch(output.stdout, /私有采购|禁止上传|春季|private-local/);
       return JSON.parse(output.stdout);
     };
-    const checked = await run("check-excel", "--file", workbook, "--sheet", worksheet);
+    const selectedSheet = multiSheet ? ["--sheet",worksheet] : [];
+    const checked = await run("check-excel", "--file", workbook, ...selectedSheet);
     assert.equal(checked.status, "checked");
     assert.equal(checked.rows[0].row, 4);
-    const prior = await run("excel-receipt", "--file", workbook, "--sheet", worksheet, "--visibility");
+    const prior = await run("excel-receipt", "--file", workbook, ...selectedSheet, "--visibility");
     if (inline) {
       assert.equal(result.publication.operation, undefined);
       assert.deepEqual(prior.rows, result.publication.rows);
@@ -2211,6 +2215,7 @@ async function run() {
       cookie: ownerCookie,
       counts,
       multiSheet,
+      csv,
       local,
     });
     assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 2 });
@@ -2221,6 +2226,7 @@ async function run() {
         deployments: host.publications.length,
         ...counts(),
         existing,
+        ...(csv ? {csv:true,first_row:4,original_receipt:true,original_replayed:true,private_column_omitted:true} : {}),
         ...(multiSheet ? { named_worksheet: true, first_row: 4, ambiguous_before_deployment: true, receipt_verified: true, restart_replayed: true } : {}),
       }),
     );
@@ -2274,6 +2280,7 @@ async function run() {
     JSON.stringify({
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
+      ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
       one_call: !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),

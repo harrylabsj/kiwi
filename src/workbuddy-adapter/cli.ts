@@ -645,8 +645,8 @@ async function serveExcel(dataDir:string):Promise<number>{
       name:workbookTool,
       get description(){
         return server.supportsForm?
-          "在本机表单指定一份 Excel。check 只检查，publish_new 仅新增，update_existing 按明确要求按 SKU 更新。last_receipt 不读文件，只核对本机上次请求。":
-          "只核对本机上次 Excel 上架回执。要检查或发布商品，请由 kiwi-store 技能处理商家本次指定的 .xlsx 文件。";
+          "在本机表单指定一份 Excel 或 CSV。check 只检查，publish_new 仅新增，update_existing 按明确要求按 SKU 更新。last_receipt 不读文件，只核对本机上次请求。":
+          "只核对本机上次表格上架回执。要检查或发布商品，请由 kiwi-store 技能处理商家本次指定的 .xlsx 或 .csv 文件。";
       },
       get inputSchema(){
         return server.supportsForm?workbookSchema:{...workbookSchema,properties:{action:{type:"string",enum:["last_receipt"]}}};
@@ -1071,7 +1071,7 @@ export async function startSetupServer(
 <input type="hidden" name="csrf" value="${csrf}">
 <input type="hidden" name="draft" value="${draftId}">
 ${ownerAvailable ? '<label><input type="checkbox" name="owner_scope" value="1" style="width:auto"> 同时申请 merchant:owner（商家本人明确选择；用于读取自己的报价）</label>' : ""}
-${metadata.scopes_supported.includes("merchant:excel-publish") ? '<label><input type="checkbox" name="excel_scope" value="1" style="width:auto"> 授权从 Excel 新增商品、按明确指令更新已有编号并发布到本店</label>' : ""}
+${metadata.scopes_supported.includes("merchant:excel-publish") ? '<label><input type="checkbox" name="excel_scope" value="1" style="width:auto"> 授权从 Excel 或 CSV 新增商品、按明确指令更新已有编号并发布到本店</label>' : ""}
 ${metadata.scopes_supported.includes("merchant:activity-read") ? '<label><input type="checkbox" name="activity_scope" value="1" style="width:auto"> 只读审批、经营计划、销售机会、跟进和订单状态，不包含金额或客户信息</label>' : ""}
 ${metadata.scopes_supported.includes("merchant:activity-manage") && metadata.scopes_supported.includes("merchant:activity-read") ? '<label><input type="checkbox" name="manage_scope" value="1" style="width:auto"> 允许查询本店经营记录，管理商品计划和内部待办。不对外发送消息或报价</label>' : ""}
 ${metadata.scopes_supported.includes("merchant:activity-record") ? '<label><input type="checkbox" name="record_scope" value="1" style="width:auto"> 允许登记线下订单并创建内部跟进待办，不包含支付、向客户发信和批准报价</label>' : ""}
@@ -2132,7 +2132,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
       const flags = argv.slice(3);
       if (argv[1] !== "--file" || !argv[2] || flags.some(flag => !["--update-existing","--retry-failed"].includes(flag))
           || new Set(flags).size !== flags.length) {
-        process.stderr.write("用法：kiwi-workbuddy-adapter publish-excel --file 绝对路径.xlsx [--sheet 工作表名] [--update-existing] [--retry-failed | --authorize-if-needed]\n");
+        process.stderr.write("用法：kiwi-workbuddy-adapter publish-excel --file 文件绝对路径（.xlsx 或 .csv） [--sheet 工作表名] [--update-existing] [--retry-failed | --authorize-if-needed]\n");
         return 2;
       }
       const paths = pathsFor(dataDir);

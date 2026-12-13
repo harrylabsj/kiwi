@@ -162,3 +162,74 @@ it.each([
 ])("同名、隐藏、重复关联和外部目标不能回退到第一张表 %j", opts => {
   expect(()=>readPublicationSheet(publicationWorkbook(opts),opts.name ?? "商品 & 新品")).toThrow();
 });
+
+describe("WorkBuddy 本机 CSV 商品表", () => {
+  function csv(data: string | Buffer) {
+    const { dir } = workbook();
+    const file = join(dir, "本机私有商品.CSV");
+    writeFileSync(file, data);
+    return file;
+  }
+  it("保留带 BOM、空行和跨行私注后的实际起始行，编号按文本处理，检查不联网", () => {
+    const file = csv('\uFEFF\r\nSKU,商品名,单价,库存,成本,供货备注\r\n\r\n' +
+      '00023,"红色, ""小号""",20.50,,18,"私有\r\n记录"\r\n' +
+      '00024,白色,17,0,15,内部\r\n00023,重复,8,3,7,私有');
+    const network=vi.spyOn(globalThis,"fetch");
+    try {
+      const sheet=readSelectedWorkbook(file);
+      expect(sheet).toEqual({fields:["sku","title","price","stock"],ignored:2,
+        numbers:[4,6,7],rows:[["00023",'红色, "小号"',"20.50",""],["00024","白色","17","0"],["00023","重复","8","3"]]});
+      const report=checkSelectedWorkbook(file);
+      expect(report).toMatchObject({status:"invalid",uploaded:false,local_only:true,store_checked:false,
+        rows:[{row:4,stock:"unspecified"},{row:6,stock:"zero"},{row:7,stock:"positive"}]});
+      expect(JSON.stringify(report)).not.toMatch(/红色|本机私有|00023|私有|20\.50|内部/);
+      expect(network).not.toHaveBeenCalled();
+    } finally { network.mockRestore(); }
+  });
+  it("只发送映射字段及原行号，授权等待时换文件则完全停止",async()=>{
+    const file=csv('商品名,单价,内部底价\n\n工具,10.00,7.53\n');
+    const callTool=vi.fn(async()=>({isError:false,text:"",structuredContent:{
+      status:"succeeded",saved:true,published:1,rows:[{row:3,status:"succeeded"}]}}));
+    const store={
+      ensureToken:async()=>({scope:["merchant:read","merchant:excel-publish"]}),
+      clientFor:async()=>({listTools:async()=>[{name:"kiwi_merchant_publish_excel"}],callTool}),
+    };
+    expect(await publishSelectedWorkbook(file,false,store)).toMatchObject({status:"succeeded",ignored_columns:1});
+    expect(callTool).toHaveBeenCalledExactlyOnceWith("kiwi_merchant_publish_excel",{
+      sheet:{fields:["title","price"],numbers:[3],rows:[["工具","10.00"]],ignored:1},update_existing:false});
+    const replaced=await publishSelectedWorkbook(file,false,{...store,verifyExcelDestination:async()=>{
+      writeFileSync(file,"商品名,单价\n换表,2\n");
+      return true;
+    }});
+    expect(replaced).toEqual({status:"blocked",code:"FILE_CHANGED"});
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["CSV_ENCODING",Buffer.from([0xff,0xfe,0x12,0x00])],
+    ["CSV_ENCODING","商品名,单价\n茶\u0000,18"],
+    ["INVALID_CSV",'商品名,单价\n"坏,5'],
+    ["DUPLICATE_COLUMN","商品名,单价,price\n水,1,3"],
+    ["CSV_COLUMN_COUNT","商品名,单价,成本\n茶,1,200,5"],
+    ["CSV_COLUMN_COUNT","商品名,单价,成本\n茶,15"],
+    ["FORMULA","商品名,单价\n=1+1,20"],
+    ["FORMULA","商品名,单价\n茶,＝1+2"],
+    ["INVALID_CSV_CELL",'商品名,单价\n"茶\n具",20'],
+    ["LIMIT_COLUMNS","商品名,单价"+",成本".repeat(63)+"\n茶,20"],
+    ["LIMIT_ROWS","商品名,单价\n"+"茶,20\n".repeat(101)],
+    ["LIMIT_BYTES",Buffer.alloc(4*1024*1024+1)],
+  ] as const)("异常商品表不派发 %s", async (code,data)=>{
+    const file=csv(data);
+    expect(checkSelectedWorkbook(file)).toMatchObject({status:"invalid",local_only:true,code});
+    const clientFor=vi.fn();
+    expect(await publishSelectedWorkbook(file,true,{
+      ensureToken:async()=>({scope:["merchant:read","merchant:excel-publish"]}),clientFor,
+    })).toMatchObject({status:"invalid",code});
+    expect(clientFor).not.toHaveBeenCalled();
+  });
+  it("CSV 无工作表，避免错误回退到其他表格或软链接", () => {
+    const file=csv("商品名,单价\n示例,1");
+    expect(checkSelectedWorkbook(file,"商品")).toMatchObject({status:"invalid",code:"CSV_NO_WORKSHEET"});
+    symlinkSync(file,file+".csv");
+    expect(checkSelectedWorkbook(file+".csv")).toMatchObject({status:"invalid",code:"CHECK_FILE"});
+  });
+});
