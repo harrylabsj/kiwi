@@ -88,7 +88,6 @@ import { createMerchantFollowApiHandler } from "../http/merchant-follow-api.js";
 import { createMerchantEngagementApiHandler } from "../http/merchant-engagement-api.js";
 import { createMerchantPrivacyApiHandler } from "../http/merchant-privacy-api.js";
 import { MerchantImportDraftStore } from "../http/merchant-management/draft-store.js";
-import { MERCHANT_PRODUCT_HELP_HTML, renderMerchantManagementPage } from "../http/merchant-management/page.js";
 import { createTrustedWorkbenchPageHandler } from "../http/merchant-management/trusted-page.js";
 import { MerchantManagementOperationStore } from "../http/merchant-management/operation-store.js";
 import { resumeApproval } from "../http/merchant-management/approval-resume.js";
@@ -2067,46 +2066,55 @@ export async function bootstrapCloudRuntime(
     });
   }
 
-  // 4.6) 商家工作台首页（/merchant/ 静态壳；数据经 /merchant/api/* 认证获取）。
-  const merchantHomePage: CloudRequestListener = (req, res) => {
-    if (new URL(req.url ?? "/", config.publicOrigin).pathname === "/merchant/product-help.html") {
+  // Keep the fallback available, but never import the legacy operating
+  // surface for a conversation-only instance. Owner pages stand on their own.
+  function legacyEntry({MERCHANT_PRODUCT_HELP_HTML, renderMerchantManagementPage}:
+    typeof import("../http/merchant-management/page.js")) {
+    // 4.6) 商家工作台首页（/merchant/ 静态壳；数据经 /merchant/api/* 认证获取）。
+    const merchantHomePage: CloudRequestListener = (req, res) => {
+      if (new URL(req.url ?? "/", config.publicOrigin).pathname === "/merchant/product-help.html") {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.writeHead(405, { allow: "GET, HEAD" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end(req.method === "HEAD" ? undefined : MERCHANT_PRODUCT_HELP_HTML);
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(renderMerchantManagementPage({
+        productAuthority: fileProductSource !== undefined ? "file" : "exact",
+        catalogConnection: directConnection !== undefined,
+        workbuddyAccess: isWorkbuddyAppOrigin(new URL(config.publicOrigin)),
+        weixinChannel: weixinChannel !== undefined,
+        buyerFollowups: followupEnabled,
+        merchantDisplayNamePlaceholder: MERCHANT_DISPLAY_NAME_PLACEHOLDER,
+        alipayQrLimits: { maxBytes: ALIPAY_QR_MAX_BYTES, maxSide: ALIPAY_QR_MAX_SIDE },
+      }));
+    };
+
+    const merchantWeixinPage: CloudRequestListener = (req, res) => {
       if (req.method !== "GET" && req.method !== "HEAD") {
-        res.writeHead(405, { allow: "GET, HEAD" });
+        res.writeHead(405, { allow: "GET, HEAD", "cache-control": "no-store" });
         res.end();
         return;
       }
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(req.method === "HEAD" ? undefined : MERCHANT_PRODUCT_HELP_HTML);
-      return;
-    }
-    res.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-    });
-    res.end(renderMerchantManagementPage({
-      productAuthority: fileProductSource !== undefined ? "file" : "exact",
-      catalogConnection: directConnection !== undefined,
-      workbuddyAccess: isWorkbuddyAppOrigin(new URL(config.publicOrigin)),
-      weixinChannel: weixinChannel !== undefined,
-      buyerFollowups: followupEnabled,
-      merchantDisplayNamePlaceholder: MERCHANT_DISPLAY_NAME_PLACEHOLDER,
-      alipayQrLimits: { maxBytes: ALIPAY_QR_MAX_BYTES, maxSide: ALIPAY_QR_MAX_SIDE },
-    }));
-  };
-
-  const merchantWeixinPage: CloudRequestListener = (req, res) => {
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      res.writeHead(405, { allow: "GET, HEAD", "cache-control": "no-store" });
-      res.end();
-      return;
-    }
-    res.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
-    });
-    res.end(renderMerchantManagementPage({ productAuthority: "exact", weixinOnly: true }));
-  };
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      });
+      res.end(renderMerchantManagementPage({ productAuthority: "exact", weixinOnly: true }));
+    };
+    return {
+      merchantHomePage,
+      ...(weixinChannel !== undefined && merchantApiHandler !== undefined ? { merchantWeixinPage } : {}),
+    };
+  }
 
   if (signingIdentity !== undefined) {
     whenManagedRuntimeActive(() => {
@@ -2358,9 +2366,8 @@ export async function bootstrapCloudRuntime(
       backup: !!(deviceAccess?.backup && merchantApiHandler),
       recover: !!(deviceAccess?.recovery && merchantApiHandler),
     }),
-    ...(chatPilot?{chatPilotPage}:{merchantHomePage}),
+    ...(chatPilot ? {chatPilotPage} : legacyEntry(await import("../http/merchant-management/page.js"))),
     automaticOpening:!!installed,
-    ...(!chatPilot && weixinChannel !== undefined && merchantApiHandler !== undefined ? { merchantWeixinPage } : {}),
     readiness,
     a2aPaths: [CLOUD_A2A_PATH],
     // I-01 回显探针：默认关闭；只有显式 KIWI_CLOUD_PROBE_ECHO=1 才挂载。

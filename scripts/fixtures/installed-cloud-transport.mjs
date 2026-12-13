@@ -2,9 +2,19 @@
 // Relay the test store's public card and signed Catalog calls to the parent.
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
+// Run the actual installed conversation-only program with the legacy
+// browser shell unavailable. Any load, including a lazy fallback, fails here.
+const legacyPage = pathToFileURL(join(process.cwd(), "app/http/merchant-management/page.js")).href;
+registerHooks({
+  load(url, context, next) {
+    if (url.split(/[?#]/,1)[0] === legacyPage) throw Error("Unexpected legacy workbench load");
+    return next(url, context);
+  },
+});
 assert.equal(typeof process.send, "function");
 const permitted = new Set(["https://kiwi-fixture.app.workbuddy.host", "https://catalog.example"]);
 const waiting = new Map();

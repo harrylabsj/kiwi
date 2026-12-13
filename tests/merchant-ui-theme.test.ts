@@ -17,8 +17,8 @@
 /**
  * 商家侧所有页面共用一个视觉主题。
  *
- * 工作台页面（page.ts）必须保持自包含（verify:browser-artifact 禁止模块
- * 导入），因此它内联同一份令牌；其余 Node 侧页面导入 `MERCHANT_THEME_CSS`。
+ * 工作台和本人页只共享无运行时依赖的控件模板。交给浏览器的页面保持自包含，
+ * 因此工作台内联同一份令牌；其余 Node 侧页面导入 `MERCHANT_THEME_CSS`。
  * 这里锁住两边共用的关键令牌，避免只改一处造成页面风格漂移。
  */
 import { describe, expect, it } from "vitest";
