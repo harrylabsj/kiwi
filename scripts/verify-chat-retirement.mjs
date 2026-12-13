@@ -1,4 +1,4 @@
-// Local rehearsal. Extract pinned historical sources, never run git checkout,
+// Local rehearsal. Use pinned sources or a pinned npm archive, never run git checkout,
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
 import { contentDigest } from "../dist/negotiation/jcs.js";
@@ -29,6 +29,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { tmpdir } from "node:os";
+import { installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import { buildBindingClaims } from "../dist/trust/binding/claims.js";
 import { publicKeyThumbprint } from "../dist/trust/binding/thumbprint.js";
@@ -39,12 +41,15 @@ import { FixedInstanceMcpClient } from "../dist/workbuddy-adapter/mcp-client.js"
 const baseline = "ae38aa2871980b955c83e5db2776773dc143c0dd";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
-if (args.length && !(args.length === 2 && args[0] === "--history"))
-  throw Error("Optional: --history original-git-repo");
-const history = resolve(args[1] ?? root);
+if (args.length && !(args.length === 2 && ["--history", "--cloud-tgz"].includes(args[0])))
+  throw Error("Optional: --history original-git-repo OR --cloud-tgz original-0.12.43.tgz");
+const published = args[0] === "--cloud-tgz";
+// Keep disposable store data on a persistent volume, as required by the cloud
+// runtime. Isolate the published program from the checkout's node_modules.
 const scratch = mkdtempSync(join(root, ".kiwi-upgrade-rehearsal-"));
+const programRoot = published ? mkdtempSync(join(tmpdir(), "kiwi-historical-")) : scratch;
 const data = join(scratch, "state"),
-  old = join(scratch, "baseline"),
+  old = join(programRoot, "baseline"),
   app = join(scratch, "app");
 const origin = "https://migration-fixture.app.workbuddy.host",
   catalog = "https://catalog.example";
@@ -57,7 +62,7 @@ const productFile = join(data, "products.json");
 const profile = join(app, "merchant.yaml");
 const now = () => new Date().toISOString();
 const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
-const load = (from, path) => import(pathToFileURL(join(from, "dist", path + ".js")).href);
+const load = (from, path) => import(pathToFileURL(join(from, published && from === old ? "app" : "dist", path + ".js")).href);
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const save = (file, value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const issuer = generateKeyPairSync("ed25519");
@@ -771,8 +776,9 @@ async function declineOldCounter({ pending, queue, cookie, session, bindingRef, 
   return { decisionRef: receipt.item.operation_id, device, credentialId, backup };
 }
 
-async function rehearse() {
-  for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
+async function prepareBaseline() {
+  if (published) return installHistoricalCloud({ archive: resolve(args[1]), root: programRoot, artifact: old });
+  const history = resolve(args[1] ?? root);
   const archive = join(scratch, "source.tar");
   execFileSync("git", [
     "-C",
@@ -798,6 +804,13 @@ async function rehearse() {
     target: "node22",
     format: "esm",
   });
+  return { source: "historical_sources", source_commit: baseline };
+}
+
+async function rehearse() {
+  for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
+  const baselineProgram = await prepareBaseline();
+  console.log("PASS prepared 0.12.43 baseline", baselineProgram.source);
   const weixin = await verifyWeixinContinuity({ old, root, scratch, load });
   const { writeAdminCredentials } = await load(old, "auth/merchant-sessions");
   writeAdminCredentials(data, { principalId: actor, merchantId: owner, password });
@@ -1858,6 +1871,7 @@ async function rehearse() {
   console.log(
     JSON.stringify({
       baseline: "0.12.43",
+      baseline_program: baselineProgram,
       weixin,
       weixin_cutover: weixinCutover,
       plan_batch:{legacy_plans:3,local_targets:2,external_plan_unchanged:true,paused_revision:4,
@@ -1946,5 +1960,6 @@ try {
 } finally {
   await stop();
   globalThis.fetch = localFetch;
+  if (published) rmSync(programRoot, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });
 }

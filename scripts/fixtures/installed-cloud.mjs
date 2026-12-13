@@ -1,9 +1,10 @@
-/** Local integration only. The test program is built from the working tree,
- * never distributed and never evidence of release approval or provenance. */
+/** Local integration only. Use the working tree for the candidate and a
+ * pinned npm package for a historical deployment rehearsal. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { join, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +18,7 @@ import {
   json,
   sha256,
 } from "../lib/npm-shipping.mjs";
+import { deploymentPlan } from "../../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const stage = join(repo, "build-inputs/release0124-stage");
@@ -75,14 +77,7 @@ export function developmentProgram(source) {
 
 // Reuse only lock-addressed npm blobs. Do not inherit credentials, proxy,
 // NODE_PATH, preload hooks, installed development modules or the user's home.
-export function installCloud({ artifact, root }) {
-  const file = join(artifact, "package-lock.json"),
-    lock = json(file),
-    pkg = json(join(artifact, "package.json"));
-  const before = sha256(readFileSync(file)),
-    manifest = json(join(artifact, "build-manifest.json"));
-  assert.equal(manifest.local_test_only, true);
-  assert.equal(before, manifest.files.find((f) => f.path === "deployment-lock.json").sha256);
+function installDependencies({ artifact, root, file, lock, pkg, before, ignoreScripts = false }) {
   assert.equal(existsSync(join(artifact, "node_modules")), false);
   const cache = join(root, "npm-cache"),
     home = join(root, "install-home");
@@ -115,7 +110,7 @@ export function installCloud({ artifact, root }) {
     encoding: "utf8",
   }).trim();
   assert.equal("npm@" + installer, pkg.packageManager);
-  execFileSync("npm", ["ci", "--offline", "--omit=dev", "--no-audit", "--no-fund"], {
+  execFileSync("npm", ["ci", "--offline", ...(ignoreScripts ? ["--ignore-scripts"] : []), "--omit=dev", "--no-audit", "--no-fund"], {
     cwd: artifact,
     env,
     timeout: 120000,
@@ -132,6 +127,43 @@ export function installCloud({ artifact, root }) {
     assert.equal(json(path).version, row.version);
     installed++;
   }
+  return { installed, installer };
+}
+
+// Keep the historical program and its dependency lock together during rollback.
+// Never execute modules from a merchant workspace or use its configuration.
+export function installHistoricalCloud({ archive, root, artifact }) {
+  const info = lstatSync(archive);
+  assert.ok(info.isFile() && info.size === 3661973, "Expected the original 0.12.43 npm tarball");
+  const bytes = readFileSync(archive);
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  assert.equal(integrity, "sha512-1tqoPQKmkIaPszft/OCl9w2HQzy7LgNKH8bz3M2OwCtazIfD5Szsk279v9gxrE4AEfmfh109y6tDol4Fz8ZMUw==", "Historical npm archive mismatch");
+  const digest = "sha256:d271865b9838fb00648900130f3baaeb182a961a15a9b8138fd5e5c2323ddd48";
+  const source = join(root, "package");
+  execFileSync("tar", ["-xzf", "-", "-C", root], { input: bytes });
+  const plan = deploymentPlan(source, artifact, "0.12.43", digest);
+  plan.copyTo(artifact);
+  const file = join(artifact, "package-lock.json");
+  const before = sha256(readFileSync(file));
+  const dependencies = installDependencies({
+    artifact, root, file, before, lock: json(file), pkg: json(join(artifact, "package.json")), ignoreScripts: true,
+  });
+  plan.verifyInstalled(artifact);
+  return {
+    source: "published_cloud_package", integrity, program_digest: digest, lock_digest: before,
+    source_commit: json(join(artifact, "build-manifest.json")).source_commit, ...dependencies,
+  };
+}
+
+export function installCloud({ artifact, root }) {
+  const file = join(artifact, "package-lock.json"),
+    lock = json(file),
+    pkg = json(join(artifact, "package.json"));
+  const before = sha256(readFileSync(file)),
+    manifest = json(join(artifact, "build-manifest.json"));
+  assert.equal(manifest.local_test_only, true);
+  assert.equal(before, manifest.files.find((f) => f.path === "deployment-lock.json").sha256);
+  const { installed, installer } = installDependencies({ artifact, root, file, lock, pkg, before });
   const pi = assertLockedPiPackages(repo, join(artifact, "node_modules"));
   for (const path of [
     "index.js",
