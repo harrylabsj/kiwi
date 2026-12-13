@@ -78,7 +78,7 @@ import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.2.64";
+const SERVER_VERSION = "0.2.65";
 
 interface StoredBinding {
   openingId?:string;
@@ -1877,7 +1877,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
       const paths=pathsFor(dataDir),binding=loadBinding(paths);
       const result=binding?.openingId?await runChannels(new BoundInstance(paths,binding),
         createFixedInstanceBinding({instanceUrl:binding.instanceUrl,issuer:binding.issuer}),
-        await readCommandInput()):{status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
+        await readCommandInput(),()=>bindingSignature(loadBinding(paths))===bindingSignature(binding)):{status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
       process.stdout.write(JSON.stringify(result)+"\n");
       return ["verified","awaiting_owner"].includes(String(result.status))?0:2;
     }

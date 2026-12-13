@@ -4164,13 +4164,13 @@ export const weixinControls = `function mountWeixin(sequence) {
       if (!active() || qr || busy) return;
       var state = connection.status;
       var conversation = connection.conversation;
-      var displayState = state + ":" + Boolean(conversation && conversation.enabled);
+      var displayState = state + ":" + Boolean(conversation && conversation.enabled) + ":" + Boolean(connection.can_reconnect);
       if (displayState !== previousState) {
         previousState = displayState;
         var labels = {
           disconnected: "未连接", checking: "扫码已确认，正在检查微信连接…",
           connected: "已连接。可以在微信里向机器人发送 /ping 验证收发。",
-          retrying: "微信暂不可用，正在重试…", reconnect_required: "微信会话已失效，请断开后重新扫码。",
+          retrying: "微信暂不可用，正在重试…", reconnect_required: "微信会话已失效。请保留原连接，核对后用原微信扫码。",
           unavailable: "微信通道暂不可用，请稍后刷新。"
         };
         var replyOnPairing = conversation && conversation.enabled && conversation.delivery === "paired_owner";
@@ -4179,6 +4179,10 @@ export const weixinControls = `function mountWeixin(sequence) {
           (WEIXIN_ONLY ? '<dl id="weixin-mobile-capabilities"></dl>' : '') +
           (WEIXIN_ONLY && (!conversation || !conversation.enabled)
             ? '<p class="muted">此实例未启用店主对话，连接后仅支持 /ping，不会调用模型。</p>' : '') +
+          (connection.can_reconnect && state === "reconnect_required"
+            ? '<p>重连只接受原微信账号和原机器人，保留同步位置、跟进草稿和原有本地回信权限。中断前待发的回信不会补发。模型服务需另行确认。</p>' +
+              '<button type="button" class="act primary" id="weixin-reconnect">用原微信重连</button>'
+            : '') +
           (connection.configured
             ? '<button type="button" class="act" id="weixin-disconnect">断开连接</button>'
             : '<button type="button" class="act primary" id="weixin-begin">生成微信二维码</button>') +
@@ -4189,6 +4193,7 @@ export const weixinControls = `function mountWeixin(sequence) {
                 '<div id="weixin-followup-preference"></div>' +
                 '<div id="weixin-digest-proposal"></div><div id="weixin-digest-rules"></div><div id="weixin-digest-results"></div>') + '</section>'
             : '');
+        if ($("weixin-reconnect")) $("weixin-reconnect").onclick = function () { begin(false, true); };
         if (connection.configured) $("weixin-disconnect").onclick = disconnect;
         else $("weixin-begin").onclick = function () { begin(replyOnPairing); };
         draftsLoaded = false;
@@ -4215,7 +4220,7 @@ export const weixinControls = `function mountWeixin(sequence) {
     });
   }
   function disconnect() {
-        if (busy || !window.confirm("断开后，Kiwi 将停止收取并回复店主微信消息。确定断开？")) return;
+        if (busy || !window.confirm("断开会移除原连接、同步位置和本轮对话授权。若只是会话失效，请取消并使用原微信重连。确定断开？")) return;
     busy = true;
     $("weixin-disconnect").disabled = true;
     call("POST", endpoint + "/disconnect", {}).catch(problem).finally(function () { busy = false; reset(); });
@@ -4232,16 +4237,16 @@ export const weixinControls = `function mountWeixin(sequence) {
       for (var x = 0; x < row.length; x++) if (row[x] === "1") ctx.fillRect((x + 4) * module, (y + 4) * module, module, module);
     });
   }
-  function begin(replyOnPairing) {
+  function begin(replyOnPairing, reconnect) {
     if (busy) return;
     busy = true;
     clearTimeout(statusTimer);
-    $("weixin-begin").disabled = true;
-    call("POST", endpoint + "/begin", {}).then(function (attempt) {
+    $(reconnect ? "weixin-reconnect" : "weixin-begin").disabled = true;
+    call("POST", endpoint + (reconnect ? "/reconnect" : "/begin"), {}).then(function (attempt) {
       if (!active()) return;
       qr = attempt.attempt_id;
       panel.innerHTML = '<p id="weixin-scan-state" role="status"></p>' +
-        (replyOnPairing ? pairingNotice : '') +
+        (reconnect ? '<p>请用原微信账号扫码，只恢复原机器人。扫码后需核对连接，未成功时请保留原配置。</p>' : replyOnPairing ? pairingNotice : '') +
         '<canvas id="weixin-qr" role="img" aria-label="微信绑定二维码"></canvas>' +
         '<form id="weixin-verify" hidden><label>手机微信配对码 <input id="weixin-code" type="text" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" autocomplete="off" required></label> ' +
         '<button class="act" id="weixin-submit-code">提交配对码</button></form>' +
@@ -4295,7 +4300,7 @@ export const weixinControls = `function mountWeixin(sequence) {
         var messages = {
           expired: "微信二维码已过期，请重新生成。",
           verify_code_blocked: "配对码错误次数过多，请重新生成二维码。",
-          binded_redirect: "该微信已有绑定，请在手机微信上解除原绑定后重试。"
+          binded_redirect: "微信报告已有绑定。请保留现状，在原设备核对账号与机器人。"
         };
         bar(messages[result.status], true);
         reset();

@@ -73,7 +73,7 @@ import { closeDatabase, closeHttpServer, createCleanup, CleanupError } from "../
 import { A2A_SIGNING_KEY_FILE, loadA2aSigningIdentityFromFile, loadOrCreateA2aSigningIdentity, toJwsSigningIdentity } from "../a2a/signing-key.js";
 import { publicKeyThumbprint } from "../trust/binding/thumbprint.js";
 import { loadProfile, ProfileError } from "../config/profile.js";
-import { createMerchantManagementApiHandler,validStoredCollection } from "../http/merchant-management/api.js";
+import { createMerchantManagementApiHandler,validStoredCollection,validCollectionDetails } from "../http/merchant-management/api.js";
 import { MerchantWeixinChannel } from "../merchant/weixin-channel.js";
 import { createWorkbenchWeixinOwnerOptions } from "../merchant/weixin-owner-source.js";
 import { WeixinOwnerModelSettings } from "../merchant/weixin-owner-model-settings.js";
@@ -2121,7 +2121,7 @@ export async function bootstrapCloudRuntime(
       ...(signedStoreEnabled && merchantApiHandler ? {channelState:(channel:"alipay"|"weixin") => {
         if(channel==="weixin")return weixinChannel?.connectionState() ?? "unavailable";
         if(!collectionStore)return "unavailable";
-        return collectionStore.isEnabled()?"enabled":"disabled";
+        return collectionStore.verifiedSwitch(profile.agent_id,validCollectionDetails);
       }} : {}),
       publicInquiry,
       receptionControl,

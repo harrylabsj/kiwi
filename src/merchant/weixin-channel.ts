@@ -34,7 +34,9 @@ export interface WeixinBindingOwner {
   current: () => boolean;
 }
 
+type Renewal = {key:string;origin:string;cursor:string;principal:string;proof?:string};
 interface Attempt {
+  renewal?: Renewal;
   id: string;
   owner: string;
   generation: number;
@@ -68,8 +70,9 @@ export class MerchantWeixinChannel {
   private configured = false;
   private worker?: { abort: AbortController; done: Promise<void> };
   private closed = false;
+  private stale?: Pick<Renewal,"key"|"origin"|"cursor">;
   private connectedPoll?: { key: string; origin: string; cursor: string };
-  private firstPoll?: { key: string; origin: string; cursor: string; consent: string; updates: GetUpdatesResult };
+  private firstPoll?: { key: string; origin: string; cursor: string; consent: string|undefined; updates: GetUpdatesResult };
 
 
   constructor(options: { dataDir: string; merchantId: string; client?: (baseUrl?: string) => Client; now?: () => number;
@@ -235,6 +238,7 @@ export class MerchantWeixinChannel {
       this.configured = true;
       const credentials = loadCredentials(this.credentialsFile);
       if (!credentials.ilink_user_id) throw new Error("missing paired account");
+      if(existsSync(this.conversationFile))this.openConversation()?.finishReconnect(fingerprint(credentials));
       this.listen(credentials);
     } catch {
       this.state = this.lease ? "reconnect_required" : "unavailable";
@@ -243,12 +247,27 @@ export class MerchantWeixinChannel {
 
   /** Passive read: never start a listener or read the owner's conversation for MCP. */
   connectionState() {
+    if (this.state === "connected") {
+      try {
+        const active = loadCredentials(this.credentialsFile);
+        if (
+          !this.connectedPoll ||
+          this.connectedPoll.key !== fingerprint(active) ||
+          this.connectedPoll.origin !== active.base_url ||
+          this.connectedPoll.cursor !== loadSyncState(this.cursorFile).get_updates_buf
+        )
+          return "unavailable";
+      } catch {
+        return "unavailable";
+      }
+    }
     return this.state;
   }
 
   status(ownerPrincipal?: string) {
     this.restore();
-    const base = { status: this.state, configured: this.configured };
+    const base = { status: this.connectionState(), configured: this.configured,
+      ...(this.state==="reconnect_required"&&this.stale?{can_reconnect:true}:{} ) };
     if (!ownerPrincipal || !this.conversationOptions?.enabled) return base;
     const delivery = this.conversationOptions.replyToOwner ? "paired_owner" as const : "workbench_only" as const;
     const configuredAgent = this.conversationOptions.agent;
@@ -266,22 +285,105 @@ export class MerchantWeixinChannel {
     }
   }
 
-  async begin(owner: WeixinBindingOwner) {
+  private renewal(owner: WeixinBindingOwner): Renewal {
+    this.assertOwner(owner);
+    const stale = this.stale;
+    if (!stale || !owner.principalId || !this.configured || this.state !== "reconnect_required")
+      throw new MerchantWeixinError("conflict", "当前连接无需重连，或原连接尚未核实。");
+    const credentials = loadCredentials(this.credentialsFile);
+    if (
+      !credentials.ilink_user_id ||
+      !credentials.ilink_bot_id ||
+      !credentials.bot_token ||
+      fingerprint(credentials) !== stale.key ||
+      credentials.base_url !== stale.origin ||
+      loadSyncState(this.cursorFile).get_updates_buf !== stale.cursor
+    )
+      throw new MerchantWeixinError("conflict", "原微信连接已变化，保留原配置。");
+    const principal = owner.principalId;
+    const proof = this.openConversation()?.reconnectProof(principal, stale.key);
+    return { ...stale, principal, proof };
+  }
+
+  private async renew(owner: WeixinBindingOwner, attempt: Attempt, credentials: BotCredentials) {
+    const snapshot = attempt.renewal!;
+    const current = () => {
+      this.findAttempt(owner, attempt.id);
+      if (JSON.stringify(this.renewal(owner)) !== JSON.stringify(snapshot))
+        throw new MerchantWeixinError("conflict", "原微信授权已变化，请重新核对。");
+      return loadCredentials(this.credentialsFile);
+    };
+    try {
+      const old = current();
+      if (
+        !credentials.bot_token ||
+        credentials.ilink_user_id !== old.ilink_user_id ||
+        credentials.ilink_bot_id !== old.ilink_bot_id ||
+        credentials.base_url !== old.base_url
+      )
+        throw new MerchantWeixinError("conflict", "请使用原微信账号和原机器人重连，未切换绑定。");
+      // No write or cursor advance until the new connection confirms the original cursor.
+      const signal = AbortSignal.any([attempt.abort.signal, AbortSignal.timeout(45000)]);
+      const updates = await this.client(credentials.base_url).getUpdates(
+        snapshot.cursor,
+        credentials,
+        signal,
+        true,
+      );
+      signal.throwIfAborted();
+      if (!updates.next_sync_buf || !Array.isArray(updates.messages))
+        throw Error("Invalid connection response");
+      await this.stopWorker();
+      current();
+      const conversation = this.openConversation();
+      const next = fingerprint(credentials);
+      if (conversation && snapshot.proof)
+        conversation.stageReconnect(snapshot.principal, snapshot.key, next, snapshot.proof);
+      saveCredentials(this.credentialsFile, credentials);
+      this.stale = undefined;
+      this.clearAttempt(attempt);
+      try {
+        conversation?.finishReconnect(next);
+      } catch {
+        this.state = "unavailable";
+        throw new MerchantWeixinError(
+          "unavailable",
+          "微信连接待核对，请重启原店复核。不要解绑或重复扫码。",
+        );
+      }
+      this.firstPoll = {
+        key: next,
+        origin: credentials.base_url,
+        cursor: snapshot.cursor,
+        consent: conversation?.consent(next),
+        updates,
+      };
+      this.listen(credentials);
+      return { status: "confirmed" as const };
+    } catch (error) {
+      this.clearAttempt(attempt);
+      if (error instanceof MerchantWeixinError) throw error;
+      throw new MerchantWeixinError("unavailable", "暂时无法核实原微信连接，请刷新查看状态。");
+    }
+  }
+
+  async begin(owner: WeixinBindingOwner, reconnect=false) {
     this.assertOwner(owner);
     if (this.disconnecting) throw new MerchantWeixinError("conflict", "微信通道正在断开，请稍后重试。");
     this.lock();
-    if (this.configured || existsSync(this.credentialsFile)) {
-      throw new MerchantWeixinError("conflict", "已有微信绑定，请先断开再重新扫码。");
+    const renewal=reconnect?this.renewal(owner):undefined;
+    if (!renewal && (this.configured || existsSync(this.credentialsFile))) {
+      throw new MerchantWeixinError("conflict", "已有微信绑定。请先核对原连接状态。");
     }
     this.expireAttempt();
     if (this.attempt !== undefined) {
-      if (!this.matches(this.attempt, owner) || this.attempt.qr === undefined) {
+      if (!this.matches(this.attempt, owner) || this.attempt.qr === undefined || JSON.stringify(renewal)!==JSON.stringify(this.attempt.renewal)) {
         throw new MerchantWeixinError("conflict", "另有扫码正在进行，请等待或先取消。");
       }
       return this.qrView(this.attempt, this.attempt.qr.rows);
     }
     const attempt: Attempt = {
-      id: randomUUID(), owner: owner.sessionId, generation: owner.generation,
+      renewal, id: randomUUID(), owner: owner.sessionId, generation: owner.generation,
       current: owner.current, client: this.client(), abort: new AbortController(), expiresAt: this.now() + QR_TTL_MS,
       timer: setTimeout(() => this.clearAttempt(attempt), QR_TTL_MS).unref(),
       state: "waiting", inFlight: false, nextPollAt: 0,
@@ -320,8 +422,9 @@ export class MerchantWeixinChannel {
       switch (result.state) {
         case "confirmed": {
           if (!result.credentials.ilink_user_id) throw new WeixinError("validation", "missing paired account");
-          rmSync(this.cursorFile, { force: true });
           const credentials = { ...result.credentials, saved_at: new Date(this.now()).toISOString() };
+          if(attempt.renewal)return await this.renew(owner,attempt,credentials);
+          rmSync(this.cursorFile, { force: true });
           const conversation = this.openConversation();
           if (conversation !== undefined) {
             // 手机确认只授权当前店主的本地回信；模型数据授权不能从扫码继承。
@@ -386,6 +489,7 @@ export class MerchantWeixinChannel {
     } catch {
       throw new MerchantWeixinError("unavailable", "暂时无法断开微信通道，请稍后重试。");
     }
+    this.stale=undefined;
     this.disconnecting = true;
     this.configured = false;
     this.state = "disconnected";
@@ -444,7 +548,9 @@ export class MerchantWeixinChannel {
 
   private async receive(credentials: BotCredentials, signal: AbortSignal): Promise<void> {
     const client = this.client(credentials.base_url);
-    let cursor = loadSyncState(this.cursorFile).get_updates_buf;
+    const initial = loadSyncState(this.cursorFile);
+    let cursor = initial.get_updates_buf;
+    let seen = new Set(initial.seen);
     const account = credentials.ilink_user_id;
     const key = fingerprint(credentials);
     const assertCurrent = () => {
@@ -479,20 +585,31 @@ export class MerchantWeixinChannel {
         this.firstPoll = undefined;
         if (first && (first.key !== key || first.origin !== credentials.base_url || first.cursor !== cursor ||
             first.consent !== consent)) throw new WeixinError("session_stale", "店主微信绑定已变化。");
-        const updates = first?.updates ?? await client.getUpdates(cursor, credentials, signal);
+        const updates = first?.updates ?? await client.getUpdates(cursor, credentials, signal, true);
         if (signal.aborted) return;
         assertCurrent();
-        this.state = "connected";
         if (account) conversation?.admit(key, account, updates.messages, consent);
-        if (cursor !== updates.next_sync_buf) {
-          saveSyncState(this.cursorFile, { get_updates_buf: updates.next_sync_buf, seen: [] });
+        // A repeated batch after a lost reply must not send the same ping twice.
+        // Use the original account and bot, independent of the rotated token.
+        const nextSeen=new Set(seen);
+        const pings=updates.messages.filter(message=>{
+          if(!account || message.from_user_id!==account || message.text.trim()!=="/ping" ||
+              !message.context_token || !message.message_id) return false;
+          const id=createHash("sha256").update(JSON.stringify([account,credentials.ilink_bot_id,message.message_id])).digest("hex");
+          if(nextSeen.has(id))return false;
+          nextSeen.add(id);
+          return true;
+        });
+        if (cursor !== updates.next_sync_buf || pings.length) {
+          const recent=[...nextSeen].slice(-1024);
+          saveSyncState(this.cursorFile, { get_updates_buf: updates.next_sync_buf, seen:recent });
           cursor = updates.next_sync_buf;
+          seen=new Set(recent);
         }
         this.connectedPoll = { key, origin: credentials.base_url, cursor };
-        // /ping 保持为既有连通性检查；业务答复走持久、去重的店主对话。
-        for (const message of updates.messages) {
+        this.state = "connected";
+        for (const message of pings) {
           if (signal.aborted) return;
-          if (message.from_user_id !== credentials.ilink_user_id || message.text.trim() !== "/ping" || !message.context_token) continue;
           assertCurrent();
           await client.sendMessage({
             to_user_id: credentials.ilink_user_id,
@@ -507,6 +624,10 @@ export class MerchantWeixinChannel {
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof WeixinError && (error.code === "auth" || error.code === "session_stale")) {
+          try {
+            assertCurrent();
+            this.stale={key,origin:credentials.base_url,cursor};
+          } catch {this.stale=undefined;}
           this.state = "reconnect_required";
           return;
         }
