@@ -192,6 +192,21 @@ function grant() {
   save(join(config.openingDir, device.id + ".json"), { approval, signature });
 }
 let changePublicCardForTest = false;
+const cancelBeforePublish = process.argv.includes("--cancel-before-publish");
+let canceled = false;
+async function checkCancellation(replay) {
+  const { approval } = read(join(config.openingDir, device.id + ".json"));
+  const now = Math.floor(Date.now() / 1000);
+  const cancellation = { purpose: "kiwi.cancel-new-store.v1", approval, issued_at: now, expires_at: now + 120 };
+  const signature = sign(null, Buffer.from(canonicalize(cancellation)), authority.privateKey).toString("hex");
+  save(join(config.openingDir, device.id + ".cancel.json"), { cancellation, signature });
+  await promisify(execFile)(python, [
+    join(repo, "scripts/fixtures/cancel-opening.py"), configFile, device.id, replay ? "retry" : "cancel",
+  ], {
+    cwd: catalogRepo, timeout: 20000,
+    env: { PATH: process.env.PATH, PYTHONPATH: catalogRepo, PYTHONDONTWRITEBYTECODE: "1", HOME: root },
+  });
+}
 async function forward(input, init = {}) {
   const url = new URL(String(input)),
     method = init.method ?? "GET";
@@ -236,6 +251,11 @@ async function forward(input, init = {}) {
     body,
     Object.fromEntries(new Headers(init.headers)),
   );
+  if (cancelBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/card-publications")) {
+    assert.equal(result.status, 200);
+    await checkCancellation(false);
+    canceled = true;
+  }
   if (changePublicCardForTest && method === "GET" && url.pathname.endsWith("/agent-card.json")) {
     return Response.json({ ...JSON.parse(result.text), name:"unrelated-shop" });
   }
@@ -1361,6 +1381,33 @@ async function run() {
     console.log("PASS restarted an unactivated store");
   }
   grant();
+  if (cancelBeforePublish) {
+    await later(() => canceled && events.some((event) => event.route.endsWith("/publish") && event.status >= 400));
+    const checkHeld = async (outcome) => {
+      assert.equal(outcome.status, "connected");
+      assert.equal(outcome.code, "CHECK_ACTIVATION");
+      assert.equal(outcome.card_verified, false);
+      assert.equal(outcome.publication, undefined);
+      assert.equal((await closed)[0], 0);
+    };
+    await checkHeld(await (inline ? launch : next()));
+    await stop();
+    await start();
+    const replay = await host.open().resumeStore();
+    if (!inline) assert.deepEqual(replay, { status: "handed_off" });
+    await checkHeld(inline ? replay : await next());
+    assert.equal(presentations, 1);
+    await checkCancellation(true);
+    assert.equal(counts().device, 1);
+    assert.equal(counts().listing, 0);
+    assert.equal(host.publications.length, 1);
+    assert.equal(existsSync(join(desktop, "recent-excel.enc")), false);
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
+    assert.equal(read(join(state, "products.json")).products.length, 0);
+    console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
+      published:false, restarted:true, store_products:0, ...counts()}));
+    return;
+  }
   await later(
     () =>
       counts().card === 1 &&
