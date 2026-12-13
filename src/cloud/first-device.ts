@@ -22,7 +22,7 @@ type Options = {
   merchantId: string;
   actorId: string;
   currentBinding: () => Promise<string | undefined>;
-  confirmations: Pick<WorkbenchConfirmationStore, "firstDeviceStatus">;
+  confirmations: Pick<WorkbenchConfirmationStore, "firstDeviceStatus" | "backupCount">;
   now?: () => number;
 };
 type Registration = NonNullable<MerchantManagementApiOptions["webauthnRegistration"]>;
@@ -61,12 +61,12 @@ export function firstDevice(options: Options) {
   const { file, origin, merchantId, actorId, confirmations } = options;
   const url = new URL(origin),
     now = options.now ?? Date.now;
-  const configured =
-    !!file &&
+  const trustedOrigin =
     url.protocol === "https:" &&
     url.origin === origin &&
     !url.port &&
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(url.hostname);
+  const configured = !!file && trustedOrigin;
   function read(binding: string | undefined) {
     if (!file || !configured || !binding || !/^bound_[a-f0-9]{64}$/.test(binding)) return;
     try {
@@ -148,5 +148,13 @@ export function firstDevice(options: Options) {
         },
       }
     : undefined;
-  return { registration, status };
+  // An active original credential is the independent authority for an addition.
+  // No supplement can issue or replace a first-device grant.
+  const backup = trustedOrigin ? { actorId, origin, currentBinding:options.currentBinding } : undefined;
+  const summary = (binding:string) => {
+    const device_state=status(binding);
+    const count=backup && device_state==="registered" ? confirmations.backupCount(merchantId,actorId,origin) : 0;
+    return { device_state, ...(count>0 ? {backup_available:true, credential_count:count} : {}) };
+  };
+  return { registration, status, backup, summary };
 }
