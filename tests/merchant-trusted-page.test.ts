@@ -98,9 +98,9 @@ describe("trusted Workbench top-level pages", () => {
   it("促销核对页仅接受单笔固定决定，查看页面不会发起审批", async () => {
     const id = "act_11111111-2222-3333-4444-555555555555";
     const revision = "a".repeat(64);
-    for (const decision of ["approve","reject"]) {
-      const path = "/merchant/trusted/review?promotion_" + decision + "=" + id + "&revision=" + revision;
-      for(const invalid of [path+"&next=foo",path+"&reject="+id,path.replace("promotion_", "product_"),path.slice(0,-1)])
+    for (const prefix of ["promotion_","linked_promotion_","linked_broadcast_"]) for (const decision of ["approve","reject"]) {
+      const path = "/merchant/trusted/review?" + prefix + decision + "=" + id + "&revision=" + revision;
+      for(const invalid of [path+"&next=foo",path+"&reject="+id,path.replace(prefix, "product_"),path.slice(0,-1)])
         expect((await fetch(base+invalid)).status).toBe(404);
       const response=await fetch(base+path);
       expect(response.status).toBe(200);
@@ -113,7 +113,7 @@ describe("trusted Workbench top-level pages", () => {
       let destination="";
       const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
       script.runInNewContext({
-        window:{}, URLSearchParams, document:{getElementById:(key:keyof typeof nodes)=>nodes[key]},
+        window:{}, URLSearchParams, document:{querySelector:()=>({textContent:""}),getElementById:(key:keyof typeof nodes)=>nodes[key]},
         location:{pathname:"/merchant/trusted/review",search:new URL(base+path).search,replace:(v:string)=>{destination=v;}},
         fetch:async(url:string,opts?:{body?:string})=>{
           calls.push({url,body:opts?.body});
@@ -126,11 +126,42 @@ describe("trusted Workbench top-level pages", () => {
       await go.onclick!();
       expect(go.disabled).toBe(true);
       expect(calls.at(-1)?.url).toBe("/merchant/api/v1/confirmations");
-      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({candidate_id:id,decision,promotion_review:revision});
+      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({candidate_id:id,decision,[prefix==="promotion_"?"promotion_review":"linked_review"]:revision});
       expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43));
     }
   });
 
+  it("关联广播只展示冻结的公开内容与明确决定，不执行正文或展示权限记录",async()=>{
+    const html=await (await fetch(base+"/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43))).text();
+    const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    for(const mode of ["approve","reject","other","wrong_parent","wrong_audience","unpublished","occupied"]){
+      const decision=mode==="reject"?"reject":"approve";
+      const nodes={go:{disabled:true,textContent:""},snapshot:{textContent:""},status:{textContent:""}};
+      const warning={textContent:""};
+      const snapshot={merchant_id:"shop",candidate_id:"act_1",decision,linked_review:"a".repeat(64),
+        tool:"kiwi_workbench_broadcast_publish",linked_stage:"broadcast",
+        linked_promotion:{promotion_id:"prm_1",revision:2,status:mode==="unpublished"?"withdrawn":"published",
+          starts_at:"2026-12-10T00:00:00Z",ends_at:"2026-12-30T00:00:00Z"},
+        preconditions:{exists:mode==="occupied",broadcast_id:"bct_1"},
+        arguments:{broadcast_id:"bct_1",workflow_id:"pwf_1",authorization:{actor_id:"private-actor"},input:{
+          title:"原始标题",body:"<script>notExecuted()</script>",kind:"promotion_notice",sku_refs:["SKU-A"],
+          promotion_ref:mode==="wrong_parent"?"prm_other":"prm_1",audience:mode==="wrong_audience"?"selected":"public"}}};
+      script.runInNewContext({window:{},URLSearchParams,location:{search:"?ref=wcr_"+"x".repeat(43)},
+        document:{getElementById:(k:keyof typeof nodes)=>nodes[k],querySelector:()=>warning},
+        fetch:async(url:string)=>Response.json(url.endsWith("/session")?{}:{
+          candidate_id:mode==="other"?"act_2":"act_1",decision,expires_at:"2099-01-01T00:00:00Z",snapshot,
+        }),
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+      if(mode==="approve"||mode==="reject"){
+        expect(nodes.go.disabled).toBe(false);
+        expect(nodes.go.textContent).toContain(decision==="approve"?"批准发布公开广播":"拒绝发布公开广播");
+        expect(warning.textContent).toContain(decision==="approve"?"发布不代表送达":"不会因此撤回");
+        for(const text of ["原始标题","<script>notExecuted()</script>","公开范围","SKU-A","未设置"])expect(nodes.snapshot.textContent).toContain(text);
+        expect(nodes.snapshot.textContent).not.toContain("private-actor");
+      }else expect(nodes.go.disabled).toBe(true);
+    }
+  });
   it("促销签名只显示原店、商品、阶梯金额、时间及明确决定，拒绝错配和关联群发", async () => {
     const html=await (await fetch(base+"/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43))).text();
     const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);

@@ -9,6 +9,7 @@ import type { MerchantPromotionStore } from "./promotion-store.js";
 export async function recoverPromotionBroadcastWorkflows(options: {
   merchantId: string;
   workflows: PromotionBroadcastWorkflowStore;
+  matchesPublication?: (candidateId:string,operationId:string)=>boolean;
   promotions: MerchantPromotionStore;
   grants: MerchantGrantStore;
   listPending: () => WriteApprovalCandidate[];
@@ -25,8 +26,23 @@ export async function recoverPromotionBroadcastWorkflows(options: {
   for (const item of options.workflows.listForRecovery(options.merchantId)) {
     let workflow = item.workflow;
     if (workflow.status === "promotion_pending") {
+      // Never revive a rejected pair when a later submission publishes the same draft.
+      if (workflow.promotion_candidate_id) {
+        const original=options.getCandidate(workflow.promotion_candidate_id);
+        if (original && ["rejected","expired","superseded"].includes(original.status)) {
+          options.workflows.markFailed(options.merchantId,workflow.workflow_id,"promotion candidate is terminal");
+          continue;
+        }
+        if(!original || original.arguments.workflow_id!==workflow.workflow_id ||
+          original.arguments.promotion_id!==workflow.promotion_id) continue;
+      }
       const promotion = options.promotions.getPromotion(options.merchantId, workflow.promotion_id);
       if (promotion?.status !== "published") continue;
+      // A different approval may have published this draft. Status alone does
+      // not prove that the original owner also requested a public feed draft.
+      if (workflow.broadcast_requested && options.matchesPublication &&
+          (!workflow.promotion_candidate_id || !promotion.approval_ref ||
+           !options.matchesPublication(workflow.promotion_candidate_id,promotion.approval_ref))) continue;
       workflow = options.workflows.markPromotionPublished(
         options.merchantId,
         workflow.workflow_id,
@@ -58,6 +74,12 @@ export async function recoverPromotionBroadcastWorkflows(options: {
       continue;
     }
     if (workflow.status !== "promotion_published" || !workflow.broadcast_requested) continue;
+    if (options.matchesPublication) {
+      const original=options.promotions.getPromotion(options.merchantId,workflow.promotion_id);
+      if (!workflow.promotion_candidate_id || !original?.approval_ref || original.status!=="published" ||
+          original.revision!==workflow.promotion_revision ||
+          !options.matchesPublication(workflow.promotion_candidate_id,original.approval_ref)) continue;
+    }
     const existing = options
       .listPending()
       .find(

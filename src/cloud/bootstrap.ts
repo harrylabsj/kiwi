@@ -39,6 +39,7 @@ import {createChatReception} from "../merchant/chat-reception.js";
 import { createStoreNames } from "./store-names.js";
 import { createChatPromotions } from "../merchant/chat-promotions.js";
 import { promotionReviews } from "../merchant/promotion-review.js";
+import {linkedReview, linkedProjection} from "../merchant/linked-review.js";
 import {readApprovalReceipt} from "../merchant/approval-receipt.js";
 import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-review.js";
 import { createStoreBulk } from "./store-bulk.js";
@@ -1295,13 +1296,55 @@ export async function bootstrapCloudRuntime(
         orderCorrection={store,origin:config.publicOrigin,owner:profile.agent_id,binding:currentBinding};
       }
     }
+    const approvalDb=managementDb;
+    const reviewLinked = (id:string) => {
+      if(!signedStoreEnabled || !storeActivity || !fileProductSource) return;
+      const candidate=adminOptions.surface.getCandidate?.(id);
+      if(!candidate || candidate.candidate_id!==id)return;
+      return linkedReview(candidate,{
+        actor:profile.agent_id,merchant:profile.owner_id,workflows:promotionWorkflowStore,
+        clock:clockSafety,promotions:promotionStore,feed:feedStore,
+        approvedPromotion:(parent,operation)=>{
+          const prior=adminOptions.surface.getCandidate?.(parent);
+          if(!prior || prior.candidate_id!==parent || prior.tool!=="kiwi_workbench_promotion_publish" ||
+             prior.arguments.workflow_id!==candidate.arguments.workflow_id) return false;
+          const proof=readApprovalReceipt(approvalDb,profile.owner_id,profile.agent_id,prior);
+          return "operation_id" in proof && proof.operation_id===operation &&
+            proof.decision==="approve" && proof.operation_status==="succeeded";
+        },
+      });
+    };
     if(signedStoreEnabled && storeActivity && fileProductSource){
       const db=managementDb;
       storeActivity.approval=(id)=>{
         const candidate=adminOptions.surface.getCandidate?.(id);
         if(!candidate||candidate.candidate_id!==id)throw Error("Unknown approval");
         const receipt = readApprovalReceipt(db,profile.owner_id,profile.agent_id,candidate);
-        if ("operation_id" in receipt || receipt.candidate_status !== "pending_approval") return receipt;
+        if ("operation_id" in receipt || receipt.candidate_status !== "pending_approval") {
+          if ("operation_id" in receipt && receipt.operation_status==="succeeded" && receipt.decision==="approve" &&
+              typeof candidate.arguments.workflow_id==="string") {
+            const flow=promotionWorkflowStore.get(profile.owner_id,candidate.arguments.workflow_id);
+            if (flow?.broadcast_requested && flow.promotion_candidate_id===id &&
+                candidate.tool==="kiwi_workbench_promotion_publish" && flow.promotion_id===candidate.arguments.promotion_id) {
+              if(flow.broadcast_candidate_id && ["broadcast_pending","completed","partial"].includes(flow.status)) {
+                const next=adminOptions.surface.getCandidate?.(flow.broadcast_candidate_id);
+                if(next?.tool==="kiwi_workbench_broadcast_publish" && next.principal_id===profile.agent_id &&
+                   next.arguments.workflow_id===flow.workflow_id && next.candidate_id===flow.broadcast_candidate_id)
+                  return {...receipt, linked_candidate_id:next.candidate_id};
+              }
+              if(flow.status==="partial")return {...receipt, linked_partial:true};
+            }
+            if (flow?.broadcast_candidate_id===id && candidate.tool==="kiwi_workbench_broadcast_publish") {
+              const saved=feedStore.getOperation(profile.owner_id,receipt.operation_id);
+              if (!saved || saved.operation_kind!=="broadcast_publish" || saved.broadcast_id!==candidate.arguments.broadcast_id)
+                throw Error("Feed operation not verified");
+              return {...receipt,feed_recorded:true};
+            }
+          }
+          return receipt;
+        }
+        const linked = reviewLinked(id);
+        if(linked)return {...receipt,...linkedProjection(linked)};
         const review = promotionReviews(candidate, profile.owner_id, profile.agent_id, {
           currentProducts: row => chatPromotions?.current(row),
           promotions: promotionStore, workflows: promotionWorkflowStore, clock: clockSafety,
@@ -1454,6 +1497,11 @@ export async function bootstrapCloudRuntime(
 
     await recoverPromotionBroadcastWorkflows({
       merchantId: profile.owner_id,
+      matchesPublication: (candidateId, operationId) => {
+        const snapshot=workbenchConfirmations.snapshotForOperation(operationId);
+        return snapshot?.merchant_id===profile.owner_id && snapshot.candidate_id===candidateId &&
+          snapshot.decision==="approve" && snapshot.tool==="kiwi_workbench_promotion_publish";
+      },
       workflows: promotionWorkflowStore,
       promotions: promotionStore,
       grants: grantStore,
@@ -1617,6 +1665,7 @@ export async function bootstrapCloudRuntime(
         }),
       }),
       listPending: () => adminOptions.surface.listPending(),
+      reviewLinked: (id,actor) => actor===profile.agent_id ? reviewLinked(id) : undefined,
       reviewPromotion: (id, actor, decision) => actor === profile.agent_id
         ? storeActivity?.approval?.(id)?.["promotion_" + decision] : undefined,
       reviewProductRejection:(id,actor)=>actor===profile.agent_id?storeActivity?.approval?.(id)?.reject_review:undefined,
@@ -1898,9 +1947,10 @@ export async function bootstrapCloudRuntime(
           return { status: "failed", error: "committed-decision execution is not configured" };
         }
         try {
-          const authorization = workbenchConfirmations.authorizationSnapshotForOperation(
-            lease.operationId,
-          );
+          const frozen=workbenchConfirmations.snapshotForOperation(lease.operationId);
+          const grant=frozen?.decision_authorization;
+          const authorization=grant && typeof grant==="object" && !Array.isArray(grant)
+            ? grant as Record<string,unknown> : undefined;
           if (authorization !== undefined) {
             const action = String(authorization["action"] ?? "");
             const allowed =
@@ -1930,6 +1980,10 @@ export async function bootstrapCloudRuntime(
               return { status: "failed", error: "Workbench decision authorization was revoked" };
             }
           }
+          if(frozen && Object.hasOwn(frozen,"linked_review") &&
+            (frozen.candidate_id!==lease.candidateId || frozen.decision!==lease.decision ||
+             typeof frozen.linked_review!=="string" || frozen.linked_review!==reviewLinked(lease.candidateId)?.[lease.decision]))
+              return {status:"failed",error:"Linked proposal changed after signature"};
           const outcome = await adminOptions.surface.executeCommittedDecision(
             {
               operationId: lease.operationId,
@@ -1939,7 +1993,19 @@ export async function bootstrapCloudRuntime(
             },
             workbenchConfirmations,
           );
-          return committedDecisionOutcomeResult(outcome);
+          const result=committedDecisionOutcomeResult(outcome);
+          if(result.status==="succeeded" && lease.decision==="reject"){
+            const candidate=adminOptions.surface.getCandidate?.(lease.candidateId);
+            const id=candidate?.arguments.workflow_id;
+            if(typeof id==="string" && candidate?.status==="rejected"){
+              const w=promotionWorkflowStore.get(profile.owner_id,id);
+              if(w?.status==="promotion_pending" && w.promotion_candidate_id===lease.candidateId)
+                promotionWorkflowStore.markFailed(profile.owner_id,id,"promotion rejected");
+              if(w?.status==="broadcast_pending" && w.broadcast_candidate_id===lease.candidateId)
+                promotionWorkflowStore.markPartial(profile.owner_id,id,"broadcast rejected");
+            }
+          }
+          return result;
         } catch (error) {
           // The executor may have crossed an external side-effect boundary before throwing.
           // Never resubmit: persist UNKNOWN and let the query path reconcile the same operation.
