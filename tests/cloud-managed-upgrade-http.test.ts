@@ -285,6 +285,21 @@ describe("merchant workbench managed upgrade HTTP", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it.each(["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED"])(
+    "保留商品发布检查的状态码 %s，查询原操作仍是已准备", async (code) => {
+      await listen(feature);
+      const owner = await login();
+      expect((await callback(await authorize(owner, BOOTSTRAP), owner.cookie)).status).toBe(303);
+      expect((await post("/prepare",owner,{idempotency_key:"original"})).status).toBe(200);
+      apply.mockRejectedValueOnce(new ManagedUpgradeError(code));
+      const held = await post("/apply", owner, {operation_id:OPERATION_ID});
+      expect(held.status).toBe(409);
+      expect(await held.json()).toEqual({code});
+      const state = await get(UPGRADE + `/status?operation_id=${OPERATION_ID}`, owner.cookie);
+      expect(await state.json()).toMatchObject({operation:{id:OPERATION_ID,state:"prepared"}});
+    },
+  );
+
   it("binds the owner, verifies subsequent sessions, and delegates idempotent prepare and apply", async () => {
     await listen(feature);
     const a = await login();

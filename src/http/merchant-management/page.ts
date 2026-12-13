@@ -967,6 +967,7 @@ function mountRuntimeUpgrade(sequence) {
       Array.prototype.forEach.call(actions.querySelectorAll("button"), function (item) { item.disabled = true; });
       Promise.resolve().then(onClick).catch(function (error) {
         if (!attached()) return;
+        if (heldForStoreWork(error.code)) reconnectUntil = 0;
         report.textContent = errorText(error);
         actions.replaceChildren();
         button("查询当前状态", load, false);
@@ -975,12 +976,18 @@ function mountRuntimeUpgrade(sequence) {
     };
     actions.appendChild(b);
   }
+  function heldForStoreWork(code) {
+    return ["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED",
+      "UPGRADE_APPROVAL_PENDING", "UPGRADE_APPROVAL_STATE_UNVERIFIED"].includes(code);
+  }
   function errorText(error) {
     var messages = {
       workbuddy_verification_required: "请重新验证绑定的 WorkBuddy 账号。",
       bootstrap_required: "首次授权码无效，请向部署者核对。",
       account_mismatch: "当前 WorkBuddy 账号与本店绑定的账号不符。",
       binding_mismatch: "当前商家身份与已登记的升级授权不符。",
+      UPGRADE_PUBLICATION_PENDING: "商品预览尚有效，或有未办结的发布、上下架操作。请核对原批次结果，勿重复提交。仅预览可等到过期后再升级。",
+      UPGRADE_PUBLICATION_STATE_UNVERIFIED: "无法核对原店商品发布记录，请保留原程序和原始回执，暂缓换版。",
       UPGRADE_APPROVAL_PENDING: "本店还有待签名或未核实的操作，请先核对原申请。不要重复提交或清空待办。",
       UPGRADE_APPROVAL_STATE_UNVERIFIED: "暂时无法核实本店审批状态，请保留原版本。",
       UPGRADE_BUSY: "本店已有升级在进行，请查询原操作。",
@@ -1011,6 +1018,8 @@ function mountRuntimeUpgrade(sequence) {
         message = "当前运行版本 " + s.runtimeVersion + "。上次记录 · " +
           (op.state === "already_current" ? "当时未发现更新" : labels[op.state]);` : ""}
       if (op) {
+        if ((op.state === "failed" || op.state === "rolled_back") && heldForStoreWork(op.code))
+          message = "暂缓换版，当前仍运行 " + s.runtimeVersion + "。" + errorText(op);
         message += "（" + op.fromVersion + (op.toVersion ? " → " + op.toVersion : "") + "）";
         if (op.state === "failed" || op.state === "rolled_back") message += op.code ? " · " + op.code : "";
       }

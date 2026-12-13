@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { inspectPublicationWork } from "../src/cloud/publication-review.js";
+import { checkPublicationRollback, inspectPublicationWork } from "../src/cloud/publication-review.js";
 import type { FileListingPreview } from "../src/cloud/file-listing-publication.js";
 import { reviewPublications } from "../src/workbuddy-adapter/publication-review.js";
 
@@ -231,4 +231,29 @@ it("仅原店发布授权能核对，过滤远端字段、行号冲突和虚假�
     });
     expect(await invoke()).toMatchObject({ status: "unverified" });
   }
+});
+
+it("换版只读检查覆盖所有店员，不把离线检查当作店员读取权限", () => {
+  const f = setup();
+  expect(checkPublicationRollback(join(f.dir,"missing"))).toBe("unverified");
+  expect(checkPublicationRollback(f.dir,Number.NaN)).toBe("unverified");
+  expect(checkPublicationRollback(f.dir,stamp)).toBe("clear");
+  expect(existsSync(f.excel)).toBe(false);
+  const other = {...f.job, scope:"d".repeat(64)};
+  save(f.excel,operation+".json",other);
+  expect(checkPublicationRollback(f.dir,stamp)).toBe("pending");
+  expect(()=>f.scan()).toThrow();
+  expect(()=>inspectPublicationWork({dir:f.dir, scope:null as unknown as string, now:stamp,
+    tableDigest:target, draft:()=>f.view})).toThrow();
+  save(f.excel,operation+".json",{...other, scope:""});
+  expect(checkPublicationRollback(f.dir,stamp)).toBe("unverified");
+});
+
+it("换版检查遇到目录替换或未完成的本地保存时停下，不按过期预览放行", () => {
+  const f=setup();
+  save(f.excel,operation+".json",{...f.job, privateOnly:true, productRevision:target,
+    preparing:"sha256:"+"e".repeat(64), rows:[f.job.rows[0]]});
+  expect(checkPublicationRollback(f.dir,stamp+365*86400000)).toBe("pending");
+  symlinkSync(f.excel,f.root,"dir");
+  expect(checkPublicationRollback(f.dir,stamp)).toBe("unverified");
 });

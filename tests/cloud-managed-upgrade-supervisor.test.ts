@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -86,17 +86,18 @@ async function createScenario() {
   const port = address.port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
 
-  async function addBundle(version: string, opts: { ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; identity?: string } = {}) {
+  async function addBundle(version: string, opts: { ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; loseFirstAck?: boolean; identity?: string; publishOnStop?: boolean } = {}) {
     await writeFile(path.join(root, version + ".mjs"), `
       import { createServer } from "node:http";
       import { attachManagedRuntime, guardManagedRuntimeChild, isManagedRuntimeTrafficEnabled, managedUpgradeClient, whenManagedRuntimeActive } from "../ipc.mjs";
-      import { writeFileSync } from "node:fs";
+      import { existsSync, writeFileSync } from "node:fs";
       import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
       await guardManagedRuntimeChild(process.env.KIWI_CLOUD_DATA_DIR);
       const client = managedUpgradeClient();
       const version = ${JSON.stringify(version)};
-      if (${Boolean(opts.dropActivationAck)}) {
+      if (${Boolean(opts.dropActivationAck)} || (${Boolean(opts.loseFirstAck)} &&
+          !existsSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, version + ".activated")))) {
         const original = process.send.bind(process);
         process.send = (message, ...args) => message?.kind === 'activated' ? false : original(message, ...args);
       }
@@ -129,6 +130,12 @@ import { DatabaseSync } from "node:sqlite";
       await new Promise((resolve) => server.listen(Number(process.env.KIWI_CLOUD_PORT), "127.0.0.1", resolve));
       writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, version + ".listening"), version);
       const shutdown = () => {
+        if (${Boolean(opts.publishOnStop)}) {
+          const op = "d".repeat(64);
+          writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, "excel-publications", op + ".json"),
+            JSON.stringify({operation:op, scope:"a".repeat(64), target:"sha256:"+"b".repeat(64),
+              rows:[{row:2,sku:"test"}]}), {mode:0o600});
+        }
         if (!${Boolean(opts.hangs)}) server.close(() => process.exit(0));
       };
       process.on("SIGTERM", shutdown);
@@ -474,3 +481,81 @@ it("preserves a prepared release while signing and avoids booting an older relea
    expect(restored.runtimeVersion).toBe("1.0.0");
  }finally{db.close();await stop(parent);}
 },16000);
+
+it("商品上下架回执未核实时保留原版本，进程异常只重启当前程序，办结后才可回退", async () => {
+  const instance = await createScenario();
+  await instance.addBundle("1.0.0");
+  await instance.addBundle("2.0.0");
+  const parent = instance.launch("2.0.0");
+  const id = await instance.prepare();
+  const dir = path.join(instance.root, "listing-operations");
+  await mkdir(dir, {mode:0o700});
+  const operation = "a".repeat(64);
+  const file = path.join(dir, operation + ".json");
+  const job = {operation,scope:"b".repeat(64),action:"withdraw",listingId:"original",after:"c".repeat(64),
+    newLocal:"sha256:"+"d".repeat(64),sent:true};
+  await writeFile(file, "{", {mode:0o600});
+  expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_PUBLICATION_STATE_UNVERIFIED"});
+  await writeFile(file, JSON.stringify(job));
+  expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_PUBLICATION_PENDING"});
+  expect((await instance.status(id)).operation?.state).toBe("prepared");
+  expect(await readFile(file, "utf8")).toBe(JSON.stringify(job));
+  const settled = JSON.stringify({...job, verified:true});
+  await writeFile(file,settled);
+  await instance.request("apply",id);
+  await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="succeeded");
+  const identity = () => instance.request("identity") as Promise<{pid:number;version:string}>;
+  const before = await identity();
+  const next = "e".repeat(64);
+  const nextFile = path.join(dir,next+".json");
+  const restore = JSON.stringify({...job,operation:next,action:"restore",sent:false});
+  await writeFile(nextFile,restore,{mode:0o600});
+  await instance.request("crash");
+  const after = await instance.waitFor(identity,v=>v.pid!==before.pid);
+  expect(after.version).toBe("2.0.0");
+  expect(await readFile(nextFile,"utf8")).toBe(restore);
+  await writeFile(nextFile,JSON.stringify({...job,operation:next,action:"restore",sent:true,verified:true}));
+  await instance.request("crash");
+  const restored = await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="rolled_back");
+  expect(restored.runtimeVersion).toBe("1.0.0");
+  expect(await readFile(file,"utf8")).toBe(settled);
+  await stop(parent);
+}, 15_000);
+
+it("原进程退出时新增的 Excel 保存记录也必须在试运行前拦下",async()=>{
+  const instance = await createScenario();
+  await instance.addBundle("1.0.0",{publishOnStop:true});
+  await instance.addBundle("2.0.0");
+  await mkdir(path.join(instance.root,"excel-publications"),{mode:0o700});
+  const parent=instance.launch("2.0.0");
+  const id=await instance.prepare();
+  await instance.request("apply",id);
+  const result=await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="rolled_back");
+  expect(result).toMatchObject({runtimeVersion:"1.0.0",operation:{code:"UPGRADE_PUBLICATION_PENDING"}});
+  await expect(readFile(path.join(instance.root,"2.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+  const journal=path.join(instance.root,"excel-publications","d".repeat(64)+".json");
+  expect(JSON.parse(await readFile(journal,"utf8")).rows).toEqual([{row:2,sku:"test"}]);
+  await stop(parent);
+},12_000);
+
+it("候选已开放接待但启动确认丢失，保留新写入的商品申请并等同版重启确认",async()=>{
+  const instance=await createScenario();
+  await instance.addBundle("1.0.0");
+  await instance.addBundle("2.0.0",{loseFirstAck:true,publishOnStop:true});
+  const dir=path.join(instance.root,"excel-publications");
+  await mkdir(dir,{mode:0o700});
+  const parent=instance.launch("2.0.0");
+  const id=await instance.prepare();
+  const oldMarker=path.join(instance.root,"1.0.0.listening");
+  await unlink(oldMarker);
+  await instance.request("apply",id);
+  await instance.waitFor(()=>readFile(path.join(instance.root,"2.0.0.activated"),"utf8"),v=>v==="2.0.0");
+  const active=await instance.status(id);
+  expect(active.operation?.state).toBe("applying");
+  const result=await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="succeeded");
+  expect(result.runtimeVersion).toBe("2.0.0");
+  expect(JSON.parse(await readFile(path.join(dir,"d".repeat(64)+".json"),"utf8")).rows)
+    .toEqual([{row:2,sku:"test"}]);
+  await expect(readFile(oldMarker)).rejects.toMatchObject({code:"ENOENT"});
+  await stop(parent);
+},12_000);

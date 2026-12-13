@@ -14,7 +14,8 @@
  * 文件商品目录发布内核（file-listing-publication）：预览/提交/续办全链路，
  * 本地签名 Catalog 桩；覆盖任务书要求的全部拒绝路径与幂等保证。
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { checkPublicationRollback } from "../src/cloud/publication-review.js";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -491,6 +492,31 @@ describe("WorkBuddy 单品编辑",()=>{
 });
 
 describe("WorkBuddy 商家 Excel 发布",()=>{
+  it("换版检查按原索引和逐行回执核对，不创建目录或覆盖原单", async () => {
+    const {fixture,make,save} = excelFixture();
+    const root = path.join(fixture.dataDir, "excel-publications");
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("clear");
+    expect(existsSync(root)).toBe(false);
+    const sheet = save([["商品名","单价","类目"], ["工具箱","18","工具"]]);
+    const result = await make()({sheet},"owner");
+    expect(result.status).toBe("succeeded");
+    const file = path.join(root, result.operation + ".json");
+    const original = readFileSync(file);
+    const calls = fixture.stub.publishCalls.length;
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("clear");
+    expect(readFileSync(file)).toEqual(original);
+    rmSync(file);
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("unverified");
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, original, {mode:0o600});
+    const job = JSON.parse(original.toString());
+    const draftFile = path.join(fixture.dataDir, "listing-publication", "drafts", job.draft.id + ".json");
+    const draft = JSON.parse(readFileSync(draftFile, "utf8"));
+    draft.items[0].sku = "another";
+    writeFileSync(draftFile, JSON.stringify(draft));
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("unverified");
+    expect(fixture.stub.publishCalls).toHaveLength(calls);
+  });
   it("跨批次保留未确认行，旧预览和失败单不冒充发送；同原店只补记唯一可核实结果", async()=>{
     const {fixture,make,save}=excelFixture();
     const sheet=save([["商品名","单价","类目","SKU"],["木工锯","19.90","工具","TOOL-Q"]]);
@@ -513,6 +539,9 @@ describe("WorkBuddy 商家 Excel 发布",()=>{
       publication_state:"ACTIVE",owner_agent_id:CATALOG_AGENT,merchant_id:MERCHANT,governance_hold:0,republish_required:false};
     const preview=await service().preview([SEL("SKU-A")],"owner");
     const check=async(reconcile=true)=>service().reviewPublications("owner",reconcile);
+    const afterExpiry = Date.parse(preview.expires_at) + 1;
+    expect(checkPublicationRollback(fixture.dataDir, afterExpiry)).toBe("pending");
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("pending");
     expect(await check(false)).toMatchObject({status:"pending",pending_batches:1,uncertain_items:1,open_previews:1,
       examples:[{kind:"excel",uncertain_rows:[2],unsent_rows:[]}]});
     for(const other of [[row,row],[{...row,governance_hold:1}],[{...row,republish_required:true}],
@@ -525,6 +554,8 @@ describe("WorkBuddy 商家 Excel 发布",()=>{
     expect(await check(false)).toMatchObject({status:"pending",uncertain_items:1});
     const report=await check();
     expect(report).toMatchObject({status:"pending",uncertain_items:0,open_previews:1,recovered_items:1});
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("pending");
+    expect(checkPublicationRollback(fixture.dataDir, afterExpiry)).toBe("clear");
     expect(JSON.stringify(report)).not.toMatch(/TOOL-Q|木工锯|lst_original|flp_/);
     expect((await service().getDraft(preview.draft_id,"owner")).receipts[0]?.status).toBe("pending");
     expect(await check()).toMatchObject({status:"pending",recovered_items:0});
@@ -543,6 +574,7 @@ describe("WorkBuddy 商家 Excel 发布",()=>{
     if(mode==="missing")rmSync(file);
     else if(mode==="corrupt")writeFileSync(file,"{");
     else writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),items:{}}));
+    expect(checkPublicationRollback(fixture.dataDir)).toBe("unverified");
     expect((await newService(fixture,{discoveryOnly:true}).reviewPublications("owner",true)).status).toBe("unverified");
     expect((await make()({sheet,retry_failed:true},"owner")).status).toBe("unknown");
     expect(fixture.stub.publishCalls).toHaveLength(1);

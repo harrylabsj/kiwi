@@ -1,3 +1,4 @@
+import { checkPublicationRollback } from "../publication-review.js";
 import { checkApprovalRollback } from "./approval-check.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -148,9 +149,12 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
   const rollbackHold = () => {
     const state = checkApprovalRollback(config.dataDir);
     if (state !== "missing") sawMerchantState = true;
-    if (state === "clear" || (state === "missing" && !sawMerchantState)) return;
-    return state === "unverified" || state === "missing"
-      ? "UPGRADE_APPROVAL_STATE_UNVERIFIED" : "UPGRADE_APPROVAL_PENDING";
+    if (state !== "clear" && !(state === "missing" && !sawMerchantState))
+      return state === "unverified" || state === "missing"
+        ? "UPGRADE_APPROVAL_STATE_UNVERIFIED" : "UPGRADE_APPROVAL_PENDING";
+    const publication = checkPublicationRollback(config.dataDir);
+    if (publication === "unverified") return "UPGRADE_PUBLICATION_STATE_UNVERIFIED";
+    if (publication === "pending") return "UPGRADE_PUBLICATION_PENDING";
   };
   const discarding = new Set<string>();
 
@@ -346,15 +350,16 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       if (stopping) return;
       if (encoded !== undefined && encoded === original && skipSelected) {
         await stop(current);
-        if (!rollbackHold()) {
+        const protectedReason = rollbackHold();
+        if (!protectedReason) {
           lastProtectedRestart = undefined;
           failed.push(encoded);
           continue;
         }
-        // Do not start an older program on unfinished approvals. Reopen the
+        // Do not start an older program on unfinished approvals or publications. Reopen the
         // selected runtime so it can drain or reconcile its own work.
         // A second crash with work still held must not cause a restart loop.
-        if (lastProtectedRestart === encoded) throw new ManagedUpgradeError("UPGRADE_APPROVAL_PENDING");
+        if (lastProtectedRestart === encoded) throw new ManagedUpgradeError(protectedReason);
         lastProtectedRestart = encoded;
       }
       const fellBack = encoded !== original;
@@ -464,6 +469,14 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
         if (stopping) return;
         await stop(current);
         if (stopping) return;
+        // The child enables ingress before sending its activation ack.
+        // On a lost ack or ledger failure it can already have accepted work.
+        // Keep its durable selection and require a fresh ack, with the same
+        // rollback checks as crash recovery, before considering an older build.
+        if (selected !== oldSelection && rollbackHold()) {
+          await recoverRuntime(false);
+          return;
+        }
         if (selected !== oldSelection) {
           transaction(() => saveSelection(oldSelection, oldPrevious));
           selected = oldSelection;
