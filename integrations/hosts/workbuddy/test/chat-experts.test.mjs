@@ -240,3 +240,78 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("经营模式的 12 个客服模板只生成草稿，5 个经营场景保留原店核对", () => {
+  const pilot = createChatPilot(local, synthetic);
+  const support = ["cap-faq", "cap-scripts", "cap-mock"];
+  const forbidden = /kiwi-store|plan-batch|questions|\bmanage\b|\border\b|\bdevice\b|\bobserve\b|登记线下订单/;
+  for (const config of [createChatPreview(local), pilot, renderPlatformChat(platform, pilot)]) {
+    const mode = modes(config).find(m => m.modeId === "insights");
+    assert.doesNotMatch(mode.systemPromptAppend, forbidden);
+    const drafts = mode.scenes.filter(s => support.includes(s.id));
+    assert.equal(drafts.length, 3);
+    assert.equal(drafts.flatMap(s => s.templates).length, 12);
+    for (const scene of drafts) {
+      const text = scene.systemPromptAppend;
+      assert.doesNotMatch(text, forbidden);
+      assert.match(text, /kiwi-merchant-cs-prep/);
+      assert.match(text, /不查店、不写入店铺、不对外发送/);
+      if (scene.id === "cap-mock") assert.match(text, /模拟买家追问/);
+      if (scene.id === "cap-scripts") assert.match(text, /审阅回复/);
+    }
+    const operations = mode.scenes.filter(s => !support.includes(s.id));
+    assert.equal(operations.length, 5);
+    for (const s of operations) {
+      assert.match(s.systemPromptAppend, /核对店主身份/);
+      assert.match(s.systemPromptAppend, /kiwi-store/);
+      assert.doesNotMatch(s.systemPromptAppend, /kiwi-merchant-cs-prep/);
+    }
+  }
+  const supportExpert = buildMarketCandidate(market, pilot, synthetic).experts.find(e => e.categoryId === "cat-service");
+  assert.match(supportExpert.systemPrompt, /不查店、不写入店铺、不对外发送/);
+  assert.doesNotMatch(supportExpert.systemPrompt, forbidden);
+});
+
+test("客服场景错绑、缺失或混入经营技能时，停止生成平台候选", () => {
+  const mixed = config => modes(config).find(m => m.modeId === "insights");
+  const localChange = structuredClone(local);
+  const source = mixed(localChange);
+  source.scenes.find(s => s.id === "cap-faq").expertId = source.scenes.find(s => s.id === "cap-overview").expertId;
+  assert.throws(() => createChatPreview(localChange), /客服场景关联/);
+  const missing = structuredClone(platform);
+  mixed(missing).skills = [];
+  assert.throws(() => renderPlatformChat(missing, createChatPreview(local)), /客服技能关联/);
+  const conflicting = createChatPilot(local, synthetic);
+  mixed(conflicting).scenes.find(s => s.id === "cap-mock").systemPromptAppend += " kiwi-store";
+  assert.throws(() => renderPlatformChat(platform, conflicting), /客服场景混入/);
+  const drifted = structuredClone(market);
+  drifted.experts.find(e => e.categoryId === "cat-service").skillIds.push("os_1234567890abcdef");
+  assert.throws(() => buildMarketCandidate(drifted, createChatPreview(local)), /客服教练技能/);
+});
+
+test("提交 V8 前回读的 1.8.3 与旧版映射到同一会话配置，保留全部专家、图标和授权", () => {
+  const v8Path = join(root, "import/industry-config.1.8.3.json");
+  assert.equal(sha(readFileSync(v8Path)), "ccdf6b6d93e451583e8046651ff5c7d573f6cf4c549f9fe153c2e6a90d2f345f");
+  const v8 = read(v8Path);
+  const before = structuredClone(v8);
+  for (const candidate of [createChatPreview(local), createChatPilot(local, synthetic)]) {
+    const output = renderPlatformChat(v8, candidate);
+    assert.deepEqual(output, renderPlatformChat(platform, candidate));
+    for (const key of ["templateId", "version", "brand", "models", "jointAuth", "authConfig"])
+      assert.deepEqual(output[key], before[key]);
+    let total = 0;
+    for (const mode of modes(output)) {
+      const original = modes(before).find(m => m.modeId === mode.modeId);
+      assert.equal(mode.icon, original.icon);
+      for (const scene of mode.scenes) {
+        const src = original.scenes.find(s => s.id === scene.id);
+        assert.deepEqual(scene.expert, src.expert);
+        assert.equal(scene.icon, src.icon);
+        assert.deepEqual(scene.templates.map(t => t.id), src.templates.map(t => t.id));
+        total += scene.templates.length;
+      }
+    }
+    assert.equal(total, 105);
+  }
+  assert.deepEqual(v8, before);
+});

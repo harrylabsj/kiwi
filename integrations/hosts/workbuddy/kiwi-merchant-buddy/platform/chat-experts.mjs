@@ -1,7 +1,7 @@
 /** One set of instructions for the standalone agents, team and market copy. */
-import { supersededSkills } from "./chat-pilot.mjs";
+import { supersededSkills, supportExpertId, supportGuidance, supportSkillId } from "./chat-pilot.mjs";
 
-export const candidateVersion = "0.3.77";
+export const candidateVersion = "0.3.78";
 const operations =
   "独立恢复最后需新凭据签名，添加备用才用原凭据签名。恢复入口不表示已开始恢复，缺少回执不能推断从未恢复。单类待审先用 approval 的 find_pending 核对原店全部待办。已有促销、公开广播和操作员授权用 approval 逐笔核对，分别由店主签名，不代发、不代授权。查库存用 inventory，商品表记录不保证可售，未知不填零。私有底价只用 floor 交原店本人办理，严禁接收或复述金额。按商家这次的意图办事。多商品经营计划交运营分析师用 plan-batch，禁止逐件提交。磋商历史和日周月报告由运营分析师用 observe 只读核对。遇到 DEVICE_REQUIRED 时由开通顾问用 device 核对，分清首次登记和备用凭据。添加备用凭据需本人用原凭据签名，原凭据全部不可用且店主明确要恢复时仅用 device recover 提供原店独立核验入口。登记码和恢复码不进入会话，登记不能替代逐笔签名。";
 const shared =
@@ -98,7 +98,7 @@ export const roles = [
       ["模拟买家追问交期", "Rehearse delivery questions"],
     ],
     [
-      "用 kiwi-merchant-cs-prep 从本次指定材料提取有依据的答复。逐条标明来源、有效期和资料缺口。价格、交期、售后与退款政策不明确时先澄清或转人工。只在会话中提供草稿，不能代发、公开、批准让利、核实到账或锁定库存。",
+      supportGuidance,
     ],
   ),
   role(
@@ -199,6 +199,9 @@ export function buildMarketCandidate(source, industry, storeId) {
         )
     )
       throw Error("专家与场景不匹配");
+    if (role.category === "cat-service" && (expert.id !== supportExpertId ||
+        expert.skillIds.length !== 1 || expert.skillIds[0] !== supportSkillId))
+      throw Error("客服教练技能或专家关联不一致");
     expert.skillIds = expert.skillIds.filter((id) => !supersededSkills.has(id));
     if (role.skills.includes("kiwi-store") && storeId) expert.skillIds.push(storeId);
     expert.systemPrompt = role.prompt;
