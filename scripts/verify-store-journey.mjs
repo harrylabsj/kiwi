@@ -1735,6 +1735,32 @@ async function run() {
   assert.equal(ready.status, 200);
   assert.equal((await ready.json()).ready, true);
   if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+  if (process.argv.includes("--staff-check")) {
+    const before = counts();
+    const check = spawn(process.execPath, [...args, "staff-check"], {
+      env, stdio: ["pipe", "pipe", "ignore"], timeout: 30000,
+    });
+    const done = once(check, "close");
+    check.stdin.end(JSON.stringify({ sku: table.products[0].sku, quantity: 10 }));
+    let text = "";
+    for await (const part of check.stdout) text += part;
+    assertPrivateValuesAbsent(text);
+    const report = JSON.parse(text);
+    assert.equal((await done)[0], 0, report.code ?? "internal error");
+    assert.equal(report.status, "verified");
+    assert.equal(report.sku, table.products[0].sku);
+    assert.equal(report.quantity, 10);
+    assert.equal(report.simulation, true);
+    assert.equal(report.inquiry_sent, false);
+    assert.equal(report.approval_created, false);
+    assert.equal(report.checks.length, 8);
+    assert.equal(report.checks.find(x => x.id === "stock").status, "unknown");
+    assert.doesNotMatch(text, /青山工具箱|floor_minor|底价|成本|price_minor|buyer_message/);
+    assert.deepEqual(read(join(state, "products.json")), table);
+    assert.deepEqual(counts(), before);
+    console.log(JSON.stringify({ result: "PASS", staff_check: report.checks, ...before }));
+    return;
+  }
   if (process.argv.includes("--bulk")) {
     const { verifyBulkRule } = await import("./fixtures/bulk-rule.mjs");
     const bulk = await verifyBulkRule({ root, args, env, state, table, counts, stop, start, extendOwner, verifyBuyer });
