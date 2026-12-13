@@ -279,3 +279,40 @@ describe("trusted Workbench top-level pages", () => {
     expect(html).not.toContain("innerHTML");
   });
 });
+
+it("店内改名只能由原店页面核对后手动确认，不传入或回显任意外部名称", async () => {
+  const id = "name_" + "a".repeat(48);
+  const path = "/merchant/trusted/review?display=" + id;
+  for (const invalid of [path + "&next=bad", path.slice(0,-1), path + "&display=" + id])
+    expect((await fetch(base+invalid)).status).toBe(404);
+  const response = await fetch(base + path);
+  expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  const html = await response.text();
+  expect(html).not.toContain(id);
+  expect(html).not.toContain("innerHTML");
+  const go = {disabled:true,onclick:undefined as undefined|(()=>Promise<void>)};
+  const nodes = {go,snapshot:{textContent:""},status:{textContent:""}};
+  const calls: object[] = [];
+  new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!).runInNewContext({
+    window:{}, document:{getElementById:(key:keyof typeof nodes)=>nodes[key]}, URLSearchParams,
+    location:new URL(base + path),
+    fetch:async(url:string,init?:{body:string})=>{
+      if (url.endsWith("/session")) return Response.json({csrf_token:"fixture"});
+      expect(url).toEqual("/merchant/api/v1/runtime/display-name/review");
+      const body=JSON.parse(init!.body);
+      calls.push(body);
+      const names={card_name:"公开名",runtime_name:"接待名"};
+      return Response.json(body.action==="inspect"
+        ? {...names,status:"awaiting_owner",display_name:"原名",proposed_display_name:"新名<店>",snapshot:"one",expires_at:new Date().toISOString()}
+        : {...names,status:"applied",display_name:"新名<店>",changed_since:false,public_change:false});
+    },
+  });
+  await new Promise((resolve)=>setImmediate(resolve));
+  expect(calls).toEqual([{action:"inspect",review_id:id}]);
+  for (const name of ["原名","新名<店>","公开名","接待名"]) expect(nodes.snapshot.textContent).toContain(name);
+  expect(go.disabled).toBe(false);
+  await go.onclick!();
+  expect(go.disabled).toBe(true);
+  expect(calls.at(-1)).toEqual({action:"confirm",review_id:id,snapshot:"one"});
+  expect(nodes.status.textContent).toContain("已保存店内显示名");
+});

@@ -52,6 +52,7 @@ import {
   AUTO_QUOTE_SCOPE,
   QUOTE_TERMS_SCOPE,
   CHANNEL_READ_SCOPE,
+  DISPLAY_SCOPE,
   PROMOTION_DRAFT_SCOPE,
   TRIAL_SCOPE,
   INQUIRY_SCOPE,
@@ -890,7 +891,7 @@ function canonicalScope(scopes: string): string {
 }
 
 /** OAuth scope 的中文说明（确认页逐条展示，避免只给技术代号）。 */
-const storeOnly = (scope:string) => scope===QUESTIONS_SCOPE || scope===RESPONSES_SCOPE || scope===AUTO_QUOTE_SCOPE || scope===QUOTE_TERMS_SCOPE || scope===ACTIVITY_MANAGE_SCOPE || scope===CHANNEL_READ_SCOPE || scope===INQUIRY_SCOPE || scope===PROMOTION_DRAFT_SCOPE || scope===TRIAL_SCOPE || scope===RECEPTION_SCOPE || scope===LEGACY_COUNTER_SCOPE || scope===COUNTER_REVIEW_SCOPE || PRICING_SCOPES.includes(scope) || BULK_SCOPES.includes(scope) || scope === ACTIVITY_READ_SCOPE || scope === ACTIVITY_RECORD_SCOPE || scope === PRODUCT_RENEW_SCOPE || scope === PRODUCT_EDIT_SCOPE || scope === EXCEL_PUBLISH_SCOPE || scope === LISTING_SCOPE;
+const storeOnly = (scope:string) => scope===QUESTIONS_SCOPE || scope===RESPONSES_SCOPE || scope===AUTO_QUOTE_SCOPE || scope===QUOTE_TERMS_SCOPE || scope===ACTIVITY_MANAGE_SCOPE || scope===CHANNEL_READ_SCOPE || scope===INQUIRY_SCOPE || scope===DISPLAY_SCOPE || scope===PROMOTION_DRAFT_SCOPE || scope===TRIAL_SCOPE || scope===RECEPTION_SCOPE || scope===LEGACY_COUNTER_SCOPE || scope===COUNTER_REVIEW_SCOPE || PRICING_SCOPES.includes(scope) || BULK_SCOPES.includes(scope) || scope === ACTIVITY_READ_SCOPE || scope === ACTIVITY_RECORD_SCOPE || scope === PRODUCT_RENEW_SCOPE || scope === PRODUCT_EDIT_SCOPE || scope === EXCEL_PUBLISH_SCOPE || scope === LISTING_SCOPE;
 const SCOPE_LABELS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(BULK_SCOPES.map((scope,pct)=>[scope,
     "允许按店主指令修改或取消单品批量还价优惠，最多让利 "+pct+"%。只对达到指定数量的还价生效，不改变底价、普通折扣或限时活动。"])),
@@ -908,6 +909,7 @@ const SCOPE_LABELS: Readonly<Record<string, string>> = {
   [AUTO_QUOTE_SCOPE]: "允许按你的指令关闭或开启全店自动报价和还价。关闭后，支持跟进的店铺会为已核验的买家和商品登记人工报价待办，7 天内可查询。开启后新询价可按当前规则自动应价。不能改价、改折扣、收款或开关店铺接待。",
   [QUOTE_TERMS_SCOPE]: "允许修改全店到货交期和报价有效期，包括清除设置。影响新报价，旧报价可能需要重新核对。不授予改价和折扣权限。",
   [CHANNEL_READ_SCOPE]: "只读本店支付宝收款开关和店主微信连接状态。不读取账号、二维码、对话或密钥，不可更改设置。",
+  [DISPLAY_SCOPE]: "仅允许发起复核并查回执。修改本店内部显示名需店主另行确认，不会修改公开名片、店铺地址或商品。",
   [PROMOTION_DRAFT_SCOPE]: "允许核对本店促销价格、商品和时段，准备发布或撤回促销的待审批申请。仍须店主逐笔签名，不能直接生效或群发。",
   [TRIAL_SCOPE]: "允许按店主明确指令向本店已上架商品发送单价测试询价。每个公开版本最多一次，可能留下会话记录。不会下单、付款或占用库存。",
   [INQUIRY_SCOPE]: "允许按店主指令暂停或开启本店开放询价。开启后，未注册买家也可经 Kiwi 转发询价，Kiwi 将处理转发内容。不会恢复全店接待。",

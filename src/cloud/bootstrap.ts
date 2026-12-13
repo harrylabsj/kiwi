@@ -36,6 +36,7 @@ import {createAutoQuoteControl,effectiveQuotePolicy,storeFollowupMode} from "./s
 import {createStoreQuoteTerms} from "./store-quote-terms.js";
 import {createPublicInquiryControl} from "../merchant/public-inquiry.js";
 import {createChatReception} from "../merchant/chat-reception.js";
+import { createStoreNames } from "./store-names.js";
 import { createChatPromotions } from "../merchant/chat-promotions.js";
 import { promotionReviews } from "../merchant/promotion-review.js";
 import {readApprovalReceipt} from "../merchant/approval-receipt.js";
@@ -518,6 +519,7 @@ export async function bootstrapCloudRuntime(
   profile = loadOrCreateMerchantIdentity(config.dataDir, profile, {
     merchantNameNeedsUpdate: config.merchantNameNeedsUpdate,
   });
+  let storeNames: ReturnType<typeof createStoreNames> | undefined;
   let merchantDisplayName: MerchantDisplayNameStore | undefined;
   let httpReady = false;
   let startOpeningWhenListening:(()=>void)|undefined;
@@ -575,6 +577,7 @@ export async function bootstrapCloudRuntime(
       autoQuote:signedStoreEnabled,
       productRenewal:signedStoreEnabled,
       channelRead:signedStoreEnabled,
+      storeNames: signedStoreEnabled && recordsEnabled,
       promotionDrafts: signedStoreEnabled && recordsEnabled,
       buyerTrial: signedStoreEnabled,
       publicInquiry:signedStoreEnabled,
@@ -1362,6 +1365,14 @@ export async function bootstrapCloudRuntime(
     });
     feedStoreForExecutors = feedStore;
     grantStoreForExecutors = grantStore;
+    if (signedStoreEnabled && recordsEnabled && directConnection?.readPublishedName && governanceRuntime) {
+      const catalog = directConnection.readPublishedName.bind(directConnection);
+      storeNames = createStoreNames({
+        actor:profile.agent_id, merchant:profile.owner_id, db:managementDb, names:displayNames,
+        fallback:profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER, runtimeName:publicMerchantName,
+        catalog, governance:governanceRuntime,
+      });
+    }
     if (signedStoreEnabled && recordsEnabled && fileProductSource && productsFilePath && governanceRuntime) {
       chatPromotions = createChatPromotions({
         db: managementDb, merchant: profile.owner_id, actor: profile.agent_id,
@@ -1546,6 +1557,7 @@ export async function bootstrapCloudRuntime(
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,
       dialogTools: fileProductSource !== undefined,
+      ...(storeNames ? { displayReview: {owner:profile.agent_id, run:storeNames.ownerReview} } : {}),
       merchantDisplayName: {
         current: () => displayNames.current(),
         needsPublicName: () => publicMerchantName() === MERCHANT_DISPLAY_NAME_PLACEHOLDER,
@@ -2071,6 +2083,7 @@ export async function bootstrapCloudRuntime(
     ...(fileProductSource ? { fileProducts: {
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
+      ...(storeNames ? { storeNames } : {}),
       ...(chatPromotions ? { promotions: chatPromotions.call } : {}),
       ...(signedStoreEnabled && filePublication?.buyerTrial ? { buyerTrial: filePublication.buyerTrial } : {}),
       ...(signedStoreEnabled && promotionStoreForExecutors ? {
@@ -2155,6 +2168,7 @@ export async function bootstrapCloudRuntime(
           }}:{}),
           ...(current&&request?{opening_id:openingId(request),activation_pending:waiting}:{}),
           ...(verified&&activeBinding&&deviceAccess?{device_state:deviceAccess.status(storeBindingReference(activeBinding))}:{}),
+          ...(storeNames ? { display_name:merchantDisplayName?.current() ?? profile.name ?? null } : {}),
           store_name: publicMerchantName() ?? null,
           runtime_version: PRODUCT_VERSION,
           managed_upgrade_available:!!(upgradeIdentity&&merchantApiHandler),
