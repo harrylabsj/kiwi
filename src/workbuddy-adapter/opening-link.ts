@@ -193,6 +193,9 @@ export async function readOpeningStatus(
   const ready = published && operating && excelAuthorized && count !== null;
   return {
     status: ready ? "ready_for_excel" : "connected",
+    ...(published && typeof s.display_name === "string" && s.display_name.trim() &&
+        s.display_name.length <= 80 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s.display_name)
+      ? { display_name:s.display_name } : {}),
     store_name:
       typeof s.store_name === "string" &&
       s.store_name.length <= 80 &&

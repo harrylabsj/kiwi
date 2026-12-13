@@ -1967,6 +1967,14 @@ export class CatalogClient {
     return trimmed;
   }
 
+  /** Public read only. The connection service also compares the approved frozen card. */
+  async readPublishedCard(agentId: string, approvedDigest: string): Promise<AgentCard | null> {
+    const id = this.requireAgentId(agentId);
+    const { status, json } = await this.request("GET", `/v1/agents/${encodeURIComponent(id)}/agent-card.json`, {});
+    if (status !== 200 || !isRecord(json) || sha256Json(json) !== approvedDigest) return null;
+    return validateAgentCard(json);
+  }
+
   /**
    * 统一出站：redirect: manual、超时覆盖 body 读取、响应体上限（与
    * cloud-card.ts 同口径）。错误映射：网络/超时/5xx/429 → CATALOG_UNREACHABLE；

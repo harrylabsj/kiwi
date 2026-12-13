@@ -25,6 +25,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
+import { STORE_NAME_READ, STORE_NAME_REVIEW } from "./store-name-input.js";
 import type { MerchantMcpCallResult } from "./merchant-tools.js";
 
 /** 需要审计的只读工具（阶段一：运营报告与洽谈）。 */
@@ -33,6 +34,8 @@ export const READ_AUDIT_TOOLS: ReadonlySet<string> = new Set([
   "kiwi_merchant_publication_review",
   "kiwi_merchant_excel_receipt",
   "kiwi_merchant_channel_status",
+  STORE_NAME_READ,
+  STORE_NAME_REVIEW,
   "kiwi_merchant_promotion_preview",
   "kiwi_merchant_prepare_promotion",
   "kiwi_merchant_buyer_check",

@@ -464,6 +464,7 @@ export interface MerchantConnectionService {
   getPairing(): ConnectionPairing | null;
   ownerProof?(enrollmentId: string, challenge: string): string | null;
   /** 已验证绑定（bound/published 且未过期；published 另经 Catalog 复核）；无则 null。 */
+  readPublishedName?(): Promise<{ name:string; binding:VerifiedBinding } | null>;
   getVerifiedBinding(): Promise<VerifiedBinding | null>;
   /** Locally verified binding identity for the synchronous endpoint challenge. */
   getChallengeIdentity(): { merchantId: string; agentId: string } | undefined;
@@ -1400,6 +1401,19 @@ class ConnectionServiceImpl implements MerchantConnectionService {
     const key = createHash("sha256").update(session.device_code).digest();
     const payload = ["kiwi.owner-proof.v1", enrollmentId, this.origin, challenge].join("\n");
     return createHmac("sha256", key).update(payload).digest("hex");
+  }
+
+  async readPublishedName(): Promise<{ name:string; binding:VerifiedBinding } | null> {
+    const original = this.selectSession(readEnrollmentStore(this.dataDir));
+    if (!original || original.status !== "published" || !original.catalog_agent_id ||
+        !original.frozen_card || cardDigest(original.frozen_card) !== original.preview_digest) return null;
+    const card = await this.client.readPublishedCard(original.catalog_agent_id, original.preview_digest);
+    if (!card || cardDigest(card) !== original.preview_digest) return null;
+    const active = await this.assertPublicationActive(original);
+    const latest = this.selectSession(readEnrollmentStore(this.dataDir));
+    if (!latest || sessionDigest(latest) !== sessionDigest(original) ||
+        !active.cardRevision || !active.merchantId) return null;
+    return {name:card.name, binding:this.verifiedFromPublication(original,active)};
   }
 
   getPairing(): ConnectionPairing | null {
