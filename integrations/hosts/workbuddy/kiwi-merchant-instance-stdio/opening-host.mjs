@@ -2,6 +2,7 @@
  * permission issuance. The platform integration owns all of those decisions.
  * A workspace marker alone has no authority, even if every local hash matches. */
 import { spawnSync } from "node:child_process";
+import { supportsMerchantOpening } from "../../../../scripts/lib/merchant-opening-package.mjs";
 import { installationState, openingReadiness } from "./opening-readiness.mjs";
 import { readAdapterReceipt } from "./opening-result.mjs";
 import { ownerTarget, waitForOwner } from "./opening-owner.mjs";
@@ -57,7 +58,7 @@ function tree(root) {
 }
 function verifyProgram(release) {
   requireMatch(
-    release && isAbsolute(release.directory) && validHash(release.artifactSha256),
+    release && typeof release.directory === "string" && isAbsolute(release.directory) && validHash(release.artifactSha256),
     "RELEASE_NOT_VERIFIED",
   );
   const dir = realpathSync(release.directory);
@@ -96,6 +97,7 @@ function verifyProgram(release) {
     ) && hash(entries.sort().join("\n")) === release.artifactSha256,
     "RELEASE_NOT_VERIFIED",
   );
+  requireMatch(supportsMerchantOpening(pkg, paths), "OPENING_RELEASE_UNSUPPORTED");
   return dir;
 }
 // Only the trusted host can check account-wide store discovery. WorkBuddy's
@@ -253,6 +255,18 @@ export function createOpeningHost(host) {
     const catalogAccount = requireNewStore(evidence);
     return { accountScope: evidence.accountScope, catalogAccount };
   }
+  async function openingRelease(reservation) {
+    let release;
+    try { release = { ...await host.verifiedRelease() }; }
+    catch { throw new Hold("RELEASE_NOT_VERIFIED"); }
+    if (reservation) requireMatch(
+      release.artifactSha256 === reservation.artifact && release.version === reservation.version,
+      "OPENING_RELEASE_CHANGED",
+    );
+    const source = verifyProgram(release);
+    return { release, source };
+  }
+
   async function checkAccount(...args) {
     return guarded(async () => {
       requireMatch(!args.length, "INVALID_OPENING_REQUEST");
@@ -276,7 +290,12 @@ export function createOpeningHost(host) {
         digest = inspection.digest;
         requireMatch(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "CHECK_FILE");
       }
-      const reservation = { ...account, digest, expires: Date.now() + ttl };
+      // Reject an incompatible cloud package before requesting an application.
+      const { release } = await openingRelease();
+      const reservation = {
+        ...account, digest, artifact: release.artifactSha256, version: release.version,
+        expires: Date.now() + ttl,
+      };
       let used = false;
       // Neither the file hash nor an authorization handle crosses JSON/IPC.
       // The host must separately establish permission to reserve the application.
@@ -356,8 +375,7 @@ export function createOpeningHost(host) {
           replay: true,
         };
       }
-      const release = await host.verifiedRelease();
-      const source = verifyProgram(release);
+      const { release, source } = await openingRelease(session?.reservation);
       requireMatch(
         !source.startsWith(app.workspace + sep) && source !== app.workspace,
         "RELEASE_NOT_VERIFIED",
@@ -932,6 +950,7 @@ export function createOpeningHost(host) {
       if (reservation) {
         requireMatch(Date.now() < reservation.expires, "OPENING_EXPIRED");
         matchReservation(reservation, await accountSnapshot());
+        await openingRelease(reservation);
         requireMatch(typeof host.presentOwnerAuthorization === "function", "PRIVATE_OWNER_REQUIRED");
       }
       const { app, dir } = await current(!reservation);

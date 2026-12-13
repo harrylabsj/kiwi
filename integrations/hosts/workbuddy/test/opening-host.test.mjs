@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   existsSync,
@@ -1191,4 +1192,78 @@ test("an expired preflight cannot start preparation or fetch application details
   assert.equal((await ready.openReservedStore()).code, "OPENING_EXPIRED");
   assert.equal(reads, 0);
   assert.equal(f.custody.length, 0);
+});
+
+// Rebuild the synthetic release manifest to distinguish an authentic but
+// incompatible package from a corrupted download.
+function reissueFixture(f, change) {
+  const digest = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const json = file => JSON.parse(readFileSync(file, "utf8"));
+  const pkg = join(f.source, "package.json");
+  const meta = json(pkg);
+  const file = join(f.source, "build-manifest.json");
+  const manifest = json(file);
+  change(meta, manifest);
+  writeFileSync(pkg, JSON.stringify(meta));
+  const entries = manifest.files.map(item => {
+    const bytes = readFileSync(join(f.source, item.path));
+    item.size = bytes.length;
+    item.sha256 = digest(bytes);
+    return item.path + "\0" + item.sha256;
+  });
+  manifest.artifact_sha256 = digest(entries.sort().join("\n"));
+  writeFileSync(file, JSON.stringify(manifest));
+  f.release.artifactSha256 = manifest.artifact_sha256;
+}
+
+test("a verified old release or a partial opening build cannot reserve an app or leave an empty journal", async () => {
+  for (const alter of [
+    pkg => delete pkg.kiwiStoreOpeningProtocol,
+    pkg => { pkg.kiwiStoreOpeningProtocol = "unsupported"; },
+    (_, manifest) => { manifest.files = manifest.files.filter(item => item.path !== "app/cloud/store-opening.js"); },
+    (_, manifest) => { manifest.files = manifest.files.filter(item => item.path !== "app/cloud/merchant-excel.js"); },
+  ]) {
+    const f = await fixture();
+    beforeReservation(f);
+    reissueFixture(f, alter);
+    let attempts = 0;
+    const lookup = f.providers.verifiedApplication;
+    f.providers.verifiedApplication = () => { attempts++; return lookup(); };
+    const input = { storeName: shop, workbook: exampleWorkbook(f) };
+    const blocked = { status: "blocked", code: "OPENING_RELEASE_UNSUPPORTED" };
+    assert.deepEqual(await f.open().preflightStore(input), blocked);
+    assert.equal(attempts, 0);
+    assert.deepEqual(await f.open().prepare(shop), blocked);
+    assert.deepEqual(await f.open().prepare(shop), blocked);
+    assert.equal(existsSync(join(f.privateDir, "opening")), false);
+    assert.equal(existsSync(join(f.providers.desktopDir, "first-excel.enc")), false);
+    assert.equal(f.custody.length, 0);
+    assert.equal(f.publications.length, 0);
+  }
+});
+
+test("a different valid program with the same version is rejected after reservation", async () => {
+  const f = await fixture();
+  beforeReservation(f);
+  const check = await f.open().preflightStore({storeName: shop, workbook: exampleWorkbook(f)});
+  assert.equal(check.status, "ready_for_reservation");
+  const version = f.release.version;
+  reissueFixture(f, pkg => { pkg.description = "different release"; });
+  assert.equal(f.release.version, version);
+  assert.deepEqual(await check.openReservedStore(), {status:"blocked",code:"OPENING_RELEASE_CHANGED"});
+  assert.equal(existsSync(join(f.privateDir,"opening")),false);
+  assert.equal(existsSync(join(f.providers.desktopDir,"first-excel.enc")),false);
+  assert.equal(f.custody.length,0);
+  assert.equal(f.publications.length,0);
+});
+
+test("an unavailable release still permits checking the account and correcting the worksheet", async () => {
+  const f = await fixture();
+  beforeReservation(f);
+  delete f.providers.verifiedRelease;
+  const host = f.open();
+  assert.deepEqual(await host.checkAccount(), {status:"no_existing_store"});
+  assert.equal((await host.preflightStore({storeName:shop,workbook:join(f.privateDir,"missing.xlsx")})).status,"invalid");
+  assert.deepEqual(await host.preflightStore({storeName:shop}), {status:"blocked",code:"RELEASE_NOT_VERIFIED"});
+  assert.equal(existsSync(join(f.privateDir,"opening")),false);
 });

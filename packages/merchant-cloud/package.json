@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",
+  "kiwiStoreOpeningProtocol": "kiwi-store-opening/1",
   "kiwiManagedUpgradeProtocol": "kiwi-managed-upgrade/1",
   "kiwiManagedUpgradeStorageEpoch": 1,
   "files": [

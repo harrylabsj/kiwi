@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Validate all current npm shipping bytes and the actual tarball plan, not metadata equality alone. */
+import { supportsMerchantOpening } from "./lib/merchant-opening-package.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -48,6 +49,7 @@ assert(planned.every((p) => !p.startsWith("node_modules/")), "lightweight packag
 assert(planned.includes("deployment-lock.json"), "lightweight package must include deployment-lock.json");
 assert(!planned.includes("package-lock.json"), "lightweight package must not carry package-lock.json");
 assert(!planned.includes("npm-shrinkwrap.json"), "lightweight package must not carry npm-shrinkwrap.json");
+assert(supportsMerchantOpening(pkg, new Set(planned)), "cloud package missing merchant opening support");
 stage("pack-plan-verified");
 assert.deepEqual(planned, manifest.files.map((r) => r.path).sort(), "shipping file set mismatch");
 for (const row of manifest.files) {
