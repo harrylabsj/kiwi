@@ -115,7 +115,11 @@ function requireNewStore(verified) {
     inventory.existingStores === 1 ? "EXISTING_STORE" : "CHOOSE_ORIGINAL_STORE");
   // An authenticated Catalog lookup can veto creation. It can never replace
   // the independent, complete WorkBuddy account inventory above.
-  if (!Object.hasOwn(inventory,"catalog")) return;
+  const original = verified.confirmedOpening;
+  if (!Object.hasOwn(inventory,"catalog")) {
+    requireMatch(original === undefined, "CHECK_ORIGINAL_OPENING");
+    return;
+  }
   const evidence = inventory.catalog;
   requireMatch(evidence?.accountScope === verified.accountScope &&
     evidence.account?.email_verified === true && validApp(evidence.account.merchant_id),
@@ -124,6 +128,21 @@ function requireNewStore(verified) {
   if (state === "multiple") throw new Hold("CHOOSE_ORIGINAL_STORE");
   if (state === "recoverable") throw new Hold("EXISTING_STORE");
   if (state === "history") throw new Hold("ORIGINAL_STORE_HISTORY");
+  // The private host must independently load the owner's fixed original request.
+  // A pending status or a connector reference alone cannot select an application.
+  if (original !== undefined) {
+    requireMatch(state === "pending" && original?.status === "awaiting_deployment" &&
+      original.merchant_id === evidence.account.merchant_id && validHash(original.intent_digest) &&
+      typeof original.opening_id === "string" && /^opn_[A-Za-z0-9_-]{32}$/.test(original.opening_id) &&
+      typeof original.profile?.name === "string" && original.profile.name.length > 0 &&
+      (original.batch === null || validHash(original.batch?.digest)) &&
+      Number.isSafeInteger(original.consent_expires_at) && original.consent_expires_at * 1000 > Date.now() &&
+      evidence.opening_ref === hash(JSON.stringify([
+        "kiwi.opening-resume.v1", original.merchant_id, original.opening_id, original.intent_digest,
+      ])), "CHECK_ORIGINAL_OPENING");
+    return hash(JSON.stringify(["catalog-opening-v1", verified.accountScope, evidence.opening_ref,
+      original.profile.name, original.batch?.digest ?? null]));
+  }
   if (state === "pending" || state === "intent_only") throw new Hold("CHECK_ORIGINAL_OPENING");
   requireMatch(state === "no_catalog_record", "ACCOUNT_STORES_UNVERIFIED");
   return hash(JSON.stringify(["catalog-account-v1", verified.accountScope, evidence.account.merchant_id]));
@@ -153,7 +172,8 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
   const target = hash(
     JSON.stringify([verified.accountScope, app.app_id, app.origin, app.workspace, app.local_dir]),
   );
-  return { ...app, target, accountScope: verified.accountScope, catalogAccount };
+  return { ...app, target, accountScope: verified.accountScope, catalogAccount,
+    confirmedOpening: openingNew ? verified.confirmedOpening : undefined };
 }
 function preparedConfig(dir, app, name) {
   const config = document(join(dir, "cloud.config.json")),
@@ -253,7 +273,7 @@ export function createOpeningHost(host) {
     try { evidence = await host.verifiedAccountStores(); }
     catch { throw new Hold("ACCOUNT_STORES_UNVERIFIED"); }
     const catalogAccount = requireNewStore(evidence);
-    return { accountScope: evidence.accountScope, catalogAccount };
+    return { accountScope: evidence.accountScope, catalogAccount, confirmedOpening: evidence.confirmedOpening };
   }
   async function openingRelease(reservation) {
     let release;
@@ -282,13 +302,20 @@ export function createOpeningHost(host) {
       requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
       const input = openingInput(request);
       const account = await accountSnapshot();
-      let digest;
+      let digest, rows;
       if (input.workbook) {
         const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
         const inspection = inspectOpeningWorkbook(input.workbook, input.worksheet);
         if (inspection.report.status !== "checked") return inspection.report;
         digest = inspection.digest;
+        rows = inspection.report.rows.length;
         requireMatch(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "CHECK_FILE");
+      }
+      if (account.confirmedOpening) {
+        requireMatch(account.confirmedOpening.profile.name === input.storeName &&
+          account.confirmedOpening.batch?.rows === rows &&
+          (account.confirmedOpening.batch?.digest ?? null) === (digest ? "sha256:" + digest : null),
+          "CHECK_ORIGINAL_OPENING");
       }
       // Reject an incompatible cloud package before requesting an application.
       const { release } = await openingRelease();
@@ -347,6 +374,9 @@ export function createOpeningHost(host) {
         "INVALID_STORE_NAME",
       );
       const { app, dir } = await current();
+      if (session) requireMatch(session.catalogAccount === app.catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
+      if (app.confirmedOpening)
+        requireMatch(storeName === app.confirmedOpening.profile.name, "CHECK_ORIGINAL_OPENING");
       if (session?.reservation) matchReservation(session.reservation, app);
       if (session)
         requireMatch(session.target === app.target && session.dir === dir, "INSTALLATION_MISMATCH");
@@ -1049,8 +1079,18 @@ export function createOpeningHost(host) {
             );
             verifyUnsubmitted(fresh.app, dir, desktop, saved);
           }
+          const approved = fresh.app.confirmedOpening;
+          if (approved) requireMatch(approved.profile.name === input.storeName &&
+            Boolean(input.workbook) === Boolean(approved.batch), "CHECK_ORIGINAL_OPENING");
+          if (approved?.batch && !reservation) {
+            const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
+            const check = inspectOpeningWorkbook(input.workbook, input.worksheet);
+            requireMatch(check.report.status === "checked" && check.report.rows.length === approved.batch.rows &&
+              "sha256:" + check.digest === approved.batch.digest, "CHECK_ORIGINAL_OPENING");
+          }
           if (input.workbook && (!saved || reselect)) {
-            const selected = await local.prepare(input.workbook, input.worksheet, reservation?.digest);
+            const selected = await local.prepare(input.workbook, input.worksheet,
+              reservation?.digest ?? approved?.batch?.digest.slice(7));
             if (selected.status !== "awaiting_opening") return selected;
             requireMatch(/^xsel_[a-f0-9]{48}$/.test(selected.selection), "INVALID_SELECTION");
             session.intent.selection = selected.selection;
@@ -1077,6 +1117,7 @@ export function createOpeningHost(host) {
             );
             replaceIntent(latest.app, dir, desktop, saved, session.intent);
           }
+          session.catalogAccount = fresh.app.catalogAccount;
           const prepared = await prepare(session.storeName, session);
           if (prepared.status !== "prepared") return prepared;
           const submittedOnce = await submitOnce(session);

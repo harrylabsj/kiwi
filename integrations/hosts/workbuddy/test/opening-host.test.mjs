@@ -1267,3 +1267,42 @@ test("an unavailable release still permits checking the account and correcting t
   assert.deepEqual(await host.preflightStore({storeName:shop}), {status:"blocked",code:"RELEASE_NOT_VERIFIED"});
   assert.equal(existsSync(join(f.privateDir,"opening")),false);
 });
+
+test("only the confirmed original opening can continue while Catalog reports pending", async () => {
+  const f = await fixture();
+  const { accountScope } = f.app;
+  const digest = data => "sha256:" + createHash("sha256").update(data).digest("hex");
+  const workbook = exampleWorkbook(f);
+  const confirmedOpening = {
+    opening_id: "opn_" + "x".repeat(32), merchant_id: "mkt_original", status: "awaiting_deployment",
+    intent_digest: digest("consent"), consent_expires_at: Math.floor(Date.now() / 1000) + 300,
+    profile: { name: shop }, batch: { digest: digest(readFileSync(workbook)), rows: 1 },
+  };
+  const catalog = {
+    accountScope, account: { email_verified: true, merchant_id: confirmedOpening.merchant_id },
+    catalog_store_state: "pending", opening_ref: digest(JSON.stringify([
+      "kiwi.opening-resume.v1", confirmedOpening.merchant_id, confirmedOpening.opening_id, confirmedOpening.intent_digest,
+    ])),
+  };
+  f.app.storeInventory = { scope: "account", accountScope, complete: true, existingStores: 0, catalog };
+  f.providers.verifiedAccountStores = async () => f.app;
+  const preflight = () => f.open().preflightStore({ storeName: shop, workbook });
+  for (const change of [{ opening_id: "opn_" + "y".repeat(32) }, { merchant_id: "mkt_other" },
+    { status: "issued" }, { intent_digest: digest("other") }, { consent_expires_at: 0 },
+    { batch: { digest: digest("other"), rows: 1 } }, { batch: { ...confirmedOpening.batch, rows: 2 } },
+    { profile: { name: "其他店" } }]) {
+    f.app.confirmedOpening = { ...confirmedOpening, ...change };
+    assert.equal((await preflight()).code, "CHECK_ORIGINAL_OPENING");
+  }
+  f.app.confirmedOpening = confirmedOpening;
+  assert.equal((await preflight()).status, "ready_for_reservation");
+  assert.equal((await f.open().prepare("其他店")).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal((await f.open().prepare(shop)).status, "prepared");
+  f.providers.authorizePublication = async () => {
+    delete catalog.opening_ref;
+    return true;
+  };
+  assert.equal((await f.open().submitOnce()).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal(f.publications.length, 0);
+  assert.doesNotMatch(readFileSync(join(f.privateDir, "opening", "prepared.json"), "utf8"), /opn_|mkt_original/);
+});

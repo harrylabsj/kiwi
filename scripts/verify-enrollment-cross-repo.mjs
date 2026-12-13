@@ -22,7 +22,7 @@ import path from "node:path";
 import os from "node:os";
 import { readFileSync,mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { createPublicKey,generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createPublicKey,generateKeyPairSync, sign } from "node:crypto";
 import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
 import { CatalogClient, runtimePublicKey } from "../dist/cloud/catalog-client.js";
 import { generateA2aSigningIdentity, toJwsSigningIdentity } from "../dist/a2a/signing-key.js";
@@ -43,11 +43,13 @@ const catalogRoot = path.resolve(
 );
 const python = process.env.KIWI_CATALOG_PYTHON ?? path.join(catalogRoot, ".venv/bin/python");
 const root = mkdtempSync(path.join(os.tmpdir(), "kiwi-enrollment-cross-"));
-const origin = process.argv.includes("--store-opening") ? "https://kiwi-fixture.app.workbuddy.host" : "https://runtime.example";
+const managed = process.argv.includes("--opening-center");
+const automatic = managed || process.argv.includes("--store-opening");
+const origin = automatic ? "https://kiwi-fixture.app.workbuddy.host" : "https://runtime.example";
 const catalog = "https://catalog.example";
 // Test-only stand-in for a trusted deployment authority. The production
 // provisioner must bind the authenticated approval to the exact application.
-const openingAuthority = process.argv.includes("--store-opening") ? generateKeyPairSync("ed25519") : undefined;
+const openingAuthority = automatic ? generateKeyPairSync("ed25519") : undefined;
 const raw = generateA2aSigningIdentity(`${origin}/#key`);
 const identity = { signingIdentity: toJwsSigningIdentity(raw), keyId: raw.keyid };
 const config = {
@@ -122,24 +124,6 @@ const card = buildAgentCard({
     algorithm: "ed25519",
   },
 });
-const stagedOpening = openingAuthority
-  ? await (
-      await import("./fixtures/opening-host.mjs")
-    ).stageIsolatedOpening(root, origin, card.name)
-  : undefined;
-const session = await client.createDeviceEnrollment(
-  {
-    runtimeOrigin: origin,
-    a2aEndpoint: `${origin}/a2a`,
-    generation: 1,
-    serviceEpoch: 1,
-    publicPreview: card,
-    publicProfileRevision: 1,
-    ...(stagedOpening ? { openingAppId: stagedOpening.opening.app_id } : {}),
-  },
-  identity,
-);
-console.log("PASS TS signed device creation -> Python API");
 // 邮箱先行（0.5.6 起）：发码 → 验码换一次性 ticket → 凭 ticket 建号。
 let r = dispatch("POST", "/v1/accounts/register/code", {
   email: "cross-test@example.com",
@@ -162,6 +146,73 @@ r = dispatch("POST", "/v1/accounts/register", {
 assert.equal(r.status, 200, r.text);
 const accountId = JSON.parse(r.text).account_id;
 const cookie = r.headers["set-cookie"].split(";")[0];
+const workbook = path.join(root, "临时商品.xlsx");
+if (automatic) {
+  writeFileSync(workbook,singleSheetXlsx("商品",
+    '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c>'+
+    '<c r="B1" t="inlineStr"><is><t>售价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row>'+
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>跨仓螺丝刀套装</t></is></c>'+
+    '<c r="B2"><v>39.90</v></c><c r="C2"><v>22.85</v></c></row></sheetData></worksheet>'));
+}
+const fileDigest = () => "sha256:" + createHash("sha256").update(readFileSync(workbook)).digest("hex");
+function ownerRequest(method, suffix, body) {
+  const reply = dispatch(method, "/v1/accounts/store-openings" + suffix, body, { cookie, origin: catalog });
+  assert.equal(reply.status, 200, reply.text);
+  return JSON.parse(reply.text);
+}
+function testConnector() {
+    const connector={authorization:"Bearer isolated-recovery-test"};
+    const start=dispatch("POST","/v1/connector-identity/requests",{
+      return_url:"https://connector.kiwi.example/connect/callback",client_label:"isolated recovery"},connector);
+    assert.equal(start.status,200);
+    const request_id=JSON.parse(start.text).request.request_id;
+    const decision=dispatch("POST","/v1/connector-identity/requests/"+request_id+"/decision",{decision:"approve"},{cookie});
+    assert.equal(decision.status,200);
+    const code=new URL(JSON.parse(decision.text).redirect_url).searchParams.get("code");
+    const exchange=dispatch("POST","/v1/connector-identity/exchange",{request_id,code},connector);
+    assert.equal(exchange.status,200);
+    return JSON.parse(exchange.text).credential;
+}
+let intent, lookup;
+if (managed) {
+  const request = {
+    request_id: "isolated-opening-0001",
+    profile: { name: card.name, organization: card.provider.organization,
+      version: card.version, description: card.description },
+    batch: { digest: fileDigest(), rows: 1 },
+  };
+  intent = ownerRequest("POST", "", request);
+  assert.equal(intent.status, "awaiting_consent");
+  const confirmed = ownerRequest("POST", "/" + intent.opening_id + "/confirm",
+    { intent_digest: intent.intent_digest });
+  assert.equal(confirmed.status, "awaiting_deployment");
+  assert.deepEqual(ownerRequest("POST", "", request), confirmed);
+  const token = testConnector().access_token;
+  lookup = () => {
+    const reply = dispatch("GET", "/v1/accounts/me/service-status", undefined, { authorization: "Bearer " + token });
+    assert.equal(reply.status, 200);
+    return { catalog: JSON.parse(reply.text), confirmedOpening: ownerRequest("GET", "/" + intent.opening_id) };
+  };
+  console.log("PASS isolated Catalog session confirmed profile and workbook once before original app preparation");
+}
+const stagedOpening = openingAuthority
+  ? await (
+      await import("./fixtures/opening-host.mjs")
+    ).stageIsolatedOpening(root, origin, card.name, lookup)
+  : undefined;
+const session = await client.createDeviceEnrollment(
+  {
+    runtimeOrigin: origin,
+    a2aEndpoint: `${origin}/a2a`,
+    generation: 1,
+    serviceEpoch: 1,
+    publicPreview: card,
+    publicProfileRevision: 1,
+    ...(stagedOpening ? { openingAppId: stagedOpening.opening.app_id } : {}),
+  },
+  identity,
+);
+console.log("PASS TS signed device creation -> Python API");
 if (!openingAuthority) {
   r = dispatch("GET", `/v1/accounts/enrollments/${session.enrollmentId}`, undefined, { cookie });
   assert.equal(r.status, 200, r.text);
@@ -189,25 +240,57 @@ if (openingAuthority) {
     issued_at: authorizedAt,
     expires_at: authorizedAt + 120,
   };
-  mkdirSync(config.openingDir, { mode: 0o700 });
-  const receipt = (value) => {
-    const signature = sign(
-      null,
-      Buffer.from(canonicalize(value)),
-      openingAuthority.privateKey,
-    ).toString("hex");
-    writeFileSync(
-      path.join(config.openingDir, session.enrollmentId + ".json"),
-      JSON.stringify({ approval: value, signature }),
-      { mode: 0o600 },
-    );
-  };
-  receipt({ ...approval, app_id: "other-valid-workbuddy-application" });
-  const wrong = await client.pollDeviceEnrollment(session.deviceCode, identity);
-  assert.equal(wrong.status, "authorization_pending");
-  assert.equal(wrong.grant, undefined);
-  console.log("PASS correctly signed receipt for a different application was not consumed");
-  receipt(approval);
+  if (managed) {
+    const { inventory, deployment, release, installed } = stagedOpening.attestation;
+    assert.equal(deployment.appId, approval.app_id);
+    assert.equal(deployment.origin, approval.runtime_origin);
+    assert.equal(deployment.accountScope, inventory.accountScope);
+    const host = generateKeyPairSync("ed25519");
+    const target = { ...approval };
+    delete target.actions;
+    const evidence = {
+      ...target, purpose: "kiwi.workbuddy-deployment.v1", opening_id: intent.opening_id,
+      intent_digest: intent.intent_digest, deployment_id: "isolated-deployment-0001",
+      inventory_scope: inventory.scope, inventory_complete: inventory.complete,
+      prior_stores: inventory.existingStores, control_verified: deployment.reused,
+      installed: deployment.ready, artifact_digest: release, running_digest: installed,
+    };
+    const fixture = {
+      evidence, release, db: config.db, issuer: config.openingPublicKey,
+      host: Buffer.from(host.publicKey.export({format:"jwk"}).x, "base64url").toString("hex"),
+      testSeed: Buffer.from(openingAuthority.privateKey.export({format:"jwk"}).d, "base64url").toString("hex"),
+      signature: sign(null, Buffer.from(canonicalize(evidence)), host.privateKey).toString("hex"),
+    };
+    for (let retry = 0; retry < 2; retry++) {
+      const result = spawnSync(python, [fileURLToPath(new URL("./fixtures/opening-center.py", import.meta.url))],
+        { cwd: catalogRoot, env: { ...process.env, PYTHONPATH: catalogRoot },
+          input: JSON.stringify(fixture), encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), "issued");
+    }
+    assert.equal(ownerRequest("GET", "/current").status, "issued");
+    console.log("PASS Catalog issuer accepted independent test host evidence and recovered the same approval");
+  } else {
+    mkdirSync(config.openingDir, { mode: 0o700 });
+    const receipt = (value) => {
+      const signature = sign(
+        null,
+        Buffer.from(canonicalize(value)),
+        openingAuthority.privateKey,
+      ).toString("hex");
+      writeFileSync(
+        path.join(config.openingDir, session.enrollmentId + ".json"),
+        JSON.stringify({ approval: value, signature }),
+        { mode: 0o600 },
+      );
+    };
+    receipt({ ...approval, app_id: "other-valid-workbuddy-application" });
+    const wrong = await client.pollDeviceEnrollment(session.deviceCode, identity);
+    assert.equal(wrong.status, "authorization_pending");
+    assert.equal(wrong.grant, undefined);
+    console.log("PASS correctly signed receipt for a different application was not consumed");
+    receipt(approval);
+  }
   assert.equal(
     calls.some((call) => call.path.includes("/accounts/enrollments/")),
     false,
@@ -474,12 +557,13 @@ if (openingAuthority) {
     dataDir:config.dataDir,productsFile,merchantId:owner,publication,
     refreshRules:async()=>[],operating:()=>true,
   });
-  const workbook=path.join(root,"临时商品.xlsx");
-  writeFileSync(workbook,singleSheetXlsx("商品",
-    '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c>'+
-    '<c r="B1" t="inlineStr"><is><t>售价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row>'+
-    '<row r="2"><c r="A2" t="inlineStr"><is><t>跨仓螺丝刀套装</t></is></c>'+
-    '<c r="B2"><v>39.90</v></c><c r="C2"><v>22.85</v></c></row></sheetData></worksheet>'));
+  if (managed) {
+    const state = ownerRequest("GET", "/" + intent.opening_id);
+    assert.equal(state.status, "published");
+    assert.equal(state.batch.digest, fileDigest());
+    assert.equal(state.batch.rows, 1);
+    console.log("PASS confirmed workbook digest and published opening recovered before separate owner OAuth");
+  }
   const before=calls.filter(c=>c.path.endsWith("/listings/publish")).length;
   const {verifyExcelLoopback}=await import("./fixtures/excel-loopback.mjs");
   // Resolve the same store after the first listing. No desktop opening request,
@@ -490,17 +574,7 @@ if (openingAuthority) {
     const {CloudCardSource}=await import("../dist/discovery/catalog-source/cloud-card.js");
     const {resolveOriginalStore}=await import("../dist/workbuddy-adapter/recovery.js");
     const {storeBindingReference}=await import("../dist/cloud/store-binding-reference.js");
-    const connector={authorization:"Bearer isolated-recovery-test"};
-    const start=dispatch("POST","/v1/connector-identity/requests",{
-      return_url:"https://connector.kiwi.example/connect/callback",client_label:"isolated recovery"},connector);
-    assert.equal(start.status,200);
-    const request_id=JSON.parse(start.text).request.request_id;
-    const decision=dispatch("POST","/v1/connector-identity/requests/"+request_id+"/decision",{decision:"approve"},{cookie});
-    assert.equal(decision.status,200);
-    const code=new URL(JSON.parse(decision.text).redirect_url).searchParams.get("code");
-    const exchange=dispatch("POST","/v1/connector-identity/exchange",{request_id,code},connector);
-    assert.equal(exchange.status,200);
-    const credential=JSON.parse(exchange.text).credential;
+    const credential = testConnector();
     const tools=buildCatalogTools(grant.merchantId,{
       portalBaseUrl:catalog,client:new MerchantPublicationClient({baseUrl:catalog,fetchImpl}),
       credentials:{get:id=>id===grant.merchantId?{token:credential.access_token}:undefined},
