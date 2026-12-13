@@ -44,6 +44,7 @@ import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.
 import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
 import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
 import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { OBSERVE,observeSchema,validObservation } from "./observation.js";
 import { STORE_NAME_READ, STORE_NAME_REVIEW, validStoreName } from "./store-name-input.js";
 import { PROMO_READ, PROMO_DRAFT, validPromo, promotionReadSchema, promotionDraftSchema } from "./promotion-input.js";
 import { TRIAL_READ, TRIAL_SEND, trialSchema, validTrial } from "./buyer-trial-input.js";
@@ -638,6 +639,23 @@ export function buildMerchantMcpTools(
       requireFileOwner(store,actor);
       return readStoreActivity(store,args);
     },
+    ...(options.fileProducts?.observe ? {
+      [OBSERVE]: async (args:Record<string,unknown>,scopes:string[]|undefined,actor:MerchantAuthorization|undefined)=>{
+        const store=options.fileProducts!;
+        const grant=requestGrant(requireFileOwner(store,actor));
+        if(!grant||!scopes?.includes("merchant:read"))throw new MerchantWorkbenchError("auth","请核对原店读取权限。");
+        if(!validObservation(args))throw new MerchantWorkbenchError("validation","请核对报告周期或磋商查询条件。");
+        const state=await store.status?.();
+        if(!state||state.connection!=="published"||state.card_published!==true||
+           typeof state.binding_ref!=="string"||!/^bound_[0-9a-f]{64}$/.test(state.binding_ref))
+          throw new MerchantWorkbenchError("unavailable","原店尚未核实。");
+        try {
+          return {...store.observe!(args,state.binding_ref,grant),binding_ref:state.binding_ref,source:"store-observation"};
+        }catch{
+          throw new MerchantWorkbenchError("unavailable","本次记录或统计暂不可核对。");
+        }
+      }
+    } : {}),
     ...(options.fileProducts?.status ? {
       [STORE_STATUS_TOOL]: async (args: Record<string,unknown>, _scopes: string[] | undefined,
         actor: MerchantAuthorization | undefined) => {
@@ -866,6 +884,10 @@ export function buildMerchantMcpTools(
       name: ACTIVITY_TOOL, description: "按页查询本店待审批、经营计划、销售机会、跟进和订单状态。按单号摘要或记录编号精确核对订单。仅查询，不执行审批或支付。",
       inputSchema:activitySchema,
     }] : []),
+    ...(options.fileProducts?.observe ? [{
+      name:OBSERVE,description:"按本店当前授权只读核对磋商列表、时间线与 UTC 日周月报告。不会发消息或操作审批。",
+      inputSchema:observeSchema,
+    }]:[]),
     ...(options.fileProducts?.status ? [{
       name: STORE_STATUS_TOOL,
       description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
@@ -1400,6 +1422,7 @@ export function buildMerchantMcpTools(
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
     tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name === OBSERVE ? !!scopes?.includes("merchant:read") :
       t.name === STORE_NAME_READ ? !!scopes?.includes("merchant:read") :
       t.name === STORE_NAME_REVIEW ? displayAllowed(scopes) :
       t.name === PROMO_READ || t.name === PROMO_DRAFT ? promoAllowed(scopes) :

@@ -52,7 +52,10 @@ function inspect(value: unknown, now: number) {
   }
   let partial = false;
   let any = false;
-  for (const k of countMetrics) {
+  // Older servers did not provide inquiry metrics. When supplied, their
+  // availability and non-zero values also determine the week status.
+  const inquiry=(["inquiry_buyers","inquiry_events"] as const).filter(k=>Object.hasOwn(report.metrics??{},k));
+  for (const k of [...countMetrics,...inquiry]) {
     const metric = report.metrics?.[k];
     if (metric?.available === false) partial = true;
     else if (

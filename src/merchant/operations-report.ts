@@ -31,6 +31,8 @@
  * （周一为一周开始，与 intelligence metricBucket 同口径）。
  */
 
+export {reportWindow, reportWindowBeijing, beijingIso} from "./report-window.js";
+import {reportWindow,reportWindowBeijing,beijingIso,utcDay,daysBetween} from "./report-window.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { LedgerStore } from "../negotiation/ledger/index.js";
@@ -99,79 +101,6 @@ export interface OperationsReportOptions {
 
 const TOP_SKU_LIMIT = 10;
 const TOP_TERM_LIMIT = 20;
-const DAY_MS = 86_400_000;
-
-function utcDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
-function parseDay(day: string): Date {
-  return new Date(`${day}T00:00:00.000Z`);
-}
-
-function addDays(day: string, delta: number): string {
-  return new Date(parseDay(day).getTime() + delta * DAY_MS).toISOString().slice(0, 10);
-}
-
-/**
- * day/week/month 周期窗口（UTC）。
- * - day：今天 00:00Z 起 1 天；
- * - week：本周周一 00:00Z 起 7 天（周日归上一周，ISO 口径）；
- * - month：本月 1 号 00:00Z 起到下月 1 号（1 月的上一周期跨年到上一年 12 月）。
- */
-/** UTC 日期窗口 → 北京时间边界（UTC 00:00 = 北京 08:00，固定 +08:00 无夏令时）。 */
-export function reportWindowBeijing(window: ReportWindow): ReportWindow & { timezone: "Asia/Shanghai" } {
-  return {
-    since: `${window.since}T08:00:00+08:00`,
-    until_exclusive: `${window.until_exclusive}T08:00:00+08:00`,
-    timezone: "Asia/Shanghai",
-  };
-}
-
-/** UTC ISO 时间 → 北京时间 ISO（固定 +08:00）。 */
-export function beijingIso(utcIso: string): string {
-  const ms = Date.parse(utcIso);
-  if (!Number.isFinite(ms)) return utcIso;
-  return new Date(ms + 8 * 60 * 60 * 1000).toISOString().replace(/Z$/, "+08:00");
-}
-
-export function reportWindow(period: ReportPeriod, now: Date): { current: ReportWindow; previous: ReportWindow } {
-  const today = utcDay(now);
-  if (period === "day") {
-    return {
-      current: { since: today, until_exclusive: addDays(today, 1) },
-      previous: { since: addDays(today, -1), until_exclusive: today },
-    };
-  }
-  if (period === "week") {
-    const weekday = parseDay(today).getUTCDay(); // 0=周日
-    const mondayOffset = weekday === 0 ? -6 : 1 - weekday;
-    const monday = addDays(today, mondayOffset);
-    return {
-      current: { since: monday, until_exclusive: addDays(monday, 7) },
-      previous: { since: addDays(monday, -7), until_exclusive: monday },
-    };
-  }
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth();
-  const monthFirst = `${String(year).padStart(4, "0")}-${String(month + 1).padStart(2, "0")}-01`;
-  const nextMonth = month === 11 ? `${year + 1}-01-01` : `${year}-${String(month + 2).padStart(2, "0")}-01`;
-  const prevMonthFirst =
-    month === 0 ? `${year - 1}-12-01` : `${year}-${String(month).padStart(2, "0")}-01`;
-  return {
-    current: { since: monthFirst, until_exclusive: nextMonth },
-    previous: { since: prevMonthFirst, until_exclusive: monthFirst },
-  };
-}
-
-function daysBetween(window: ReportWindow): string[] {
-  const days: string[] = [];
-  for (let day = window.since; day < window.until_exclusive; day = addDays(day, 1)) {
-    days.push(day);
-  }
-  return days;
-}
-
 /** 有界窗口聚合（stats-store 的 windowTotals：SQL 内一次去重）。 */
 function statsWindowTotals(
   store: ReturnType<typeof openMerchantStatsStore>,
@@ -194,7 +123,7 @@ function ledgerWindowCounts(ledgerDir: string, window: ReportWindow): LedgerWind
   const inquiryTokens = new Map<string, number>();
   for (const negotiationId of ledger.listNegotiations()) {
     for (const event of ledger.events(negotiationId).map((item) => ledger.resolvePayload(item))) {
-      const day = event.recorded_at.slice(0, 10);
+      const day = utcDay(new Date(event.recorded_at));
       if (day < window.since || day >= window.until_exclusive) continue;
       if (event.state_transition?.to_phase === "AGREEMENT_REACHED") agreements.add(negotiationId);
       if (
@@ -265,8 +194,9 @@ export function createOperationsReportBuilder(options: OperationsReportOptions):
       let series: MerchantOperationsReport["series"] = [];
       let topSkus: MerchantOperationsReport["top_skus"] = [];
       if (existsSync(statsPath)) {
-        const store = openMerchantStatsStore({ dbPath: statsPath });
+        let store: ReturnType<typeof openMerchantStatsStore> | undefined;
         try {
+          store = openMerchantStatsStore({ dbPath: statsPath, readOnly: true });
           statsCurrent = statsWindowTotals(store, current);
           statsPrevious = statsWindowTotals(store, previous);
           const daily = new Map(store.dailySince(current.since).map((bucket) => [bucket.day, bucket]));
@@ -278,9 +208,15 @@ export function createOperationsReportBuilder(options: OperationsReportOptions):
               negotiations: bucket?.negotiations ?? 0,
             };
           });
-          topSkus = store.topSkus(current.since, TOP_SKU_LIMIT);
+          topSkus = store.topSkus(current.since, TOP_SKU_LIMIT, current.until_exclusive);
+        } catch {
+          // Never replace unavailable contact evidence with zeros or lose valid ledger metrics.
+          statsCurrent=undefined;
+          statsPrevious=undefined;
+          series=[];
+          topSkus=[];
         } finally {
-          store.close();
+          store?.close();
         }
       }
       let ledgerCounts: LedgerWindowCounts | undefined;

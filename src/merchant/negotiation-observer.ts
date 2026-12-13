@@ -186,6 +186,7 @@ type WirePayload = {
   public_message?: string;
   payload?: {
     type?: string;
+    subject?: { sku?: string };
     /** rfq（§10）：RFQ 明细行。 */
     items?: TermsItem[];
     /** offer（§11）/counter_offer（§12）/conditional_offer（§13）的条款。 */
@@ -253,6 +254,11 @@ function firstItem(terms: TermsShape | undefined): TermsItem | undefined {
 
 /** 首个明细行：rfq 直接给 items；offer-like 从 terms 取。 */
 function firstLineItem(wire: WirePayload | undefined): TermsItem | undefined {
+  if(wire?.payload?.type==="inquiry"){
+    const sku=wire.payload.subject?.sku;
+    if(typeof sku==="string"&&sku.trim()&&sku.trim().length<=256&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sku.trim()))
+      return {sku:sku.trim()};
+  }
   if (wire?.payload?.type === "rfq") return wire.payload.items?.[0];
   return firstItem(termsOf(wire));
 }
@@ -384,6 +390,7 @@ function scanNegotiation(
         ? unitPriceMinor * quantityValue
         : undefined;
     if (item?.sku !== undefined && item.sku !== "") {
+      if(row.sku !== item.sku) delete row.quantity;
       row.sku = item.sku;
       if (item.quantity?.value !== undefined) row.quantity = item.quantity.value;
       // 单价/金额按既有隐私设计不进旁观投影（规则数值属私有数据，A40-1）：
@@ -483,7 +490,9 @@ function scanNegotiation(
   };
 }
 
-export function createNegotiationObserver(options: NegotiationObserverOptions): NegotiationObserver {
+export function createNegotiationObserver(options: NegotiationObserverOptions): NegotiationObserver & {
+  snapshot(status:NegotiationStatusFilter):NegotiationListViewItem[];
+} {
   const ledgerDir = options.ledgerDir;
 
   const loadLedger = (): LedgerStore => {
@@ -567,6 +576,10 @@ export function createNegotiationObserver(options: NegotiationObserverOptions): 
   });
 
   return {
+    // A continuation must see current rows, even inside the polling cache interval.
+    snapshot(status) {
+      return collectFacts(loadLedger(),status).map(fact => fact.row);
+    },
     list(query: NegotiationListQuery): NegotiationListResult {
       const { status, limit, offset } = parseQuery(query);
       const facts = collectFactsCached(loadLedger(), status);
