@@ -22,10 +22,11 @@ import { recoveryAccess, type OpeningLink } from "./opening-link.js";
 
 type Reader = Pick<CloudCardSource, "resolveCloudAgent">;
 type Status = {
+  catalog_store_state?: string;
   listings?: { used?: number };
   account?: { merchant_id?: string; email_verified?: boolean };
   onboarding?: { status?: string };
-  card?: { published?: boolean; agent_id?: string; origin?: string };
+  card?: { published?: boolean; agent_id?: string; origin?: string; binding_ref?: string; card_revision?: number };
 };
 export class RecoveryError extends Error {
   constructor(
@@ -33,6 +34,9 @@ export class RecoveryError extends Error {
       | "ORIGINAL_STORE_UNVERIFIED"
       | "ORIGINAL_ENDPOINT_UNVERIFIED"
       | "STORE_NOT_ACTIVE"
+      | "CHOOSE_ORIGINAL_STORE"
+      | "ORIGINAL_STORE_HISTORY"
+      | "CHECK_ORIGINAL_OPENING"
       | "ACCOUNT_NOT_VERIFIED"
       | "AUTHORIZATION_DENIED"
       | "EXISTING_STORE"
@@ -57,6 +61,12 @@ export async function resolveOriginalStore(
   const { origin, agent_id: agentId, published } = status.card ?? {};
   if (!merchant || typeof merchant !== "string" || status.account?.email_verified !== true)
     throw new RecoveryError("ACCOUNT_NOT_VERIFIED");
+  const state=status.catalog_store_state;
+  if (state==="multiple") throw new RecoveryError("CHOOSE_ORIGINAL_STORE");
+  if (state==="history") throw new RecoveryError("ORIGINAL_STORE_HISTORY");
+  if (state==="pending" || state==="intent_only") throw new RecoveryError("CHECK_ORIGINAL_OPENING");
+  if (state==="no_catalog_record") throw new RecoveryError("STORE_NOT_ACTIVE");
+  if (state!==undefined && state!=="recoverable") throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
   if (status.onboarding?.status !== "published" || published !== true)
     throw new RecoveryError("STORE_NOT_ACTIVE");
   if (
@@ -89,6 +99,12 @@ export async function resolveOriginalStore(
     runtimeOrigin: c.runtime_origin,
     a2aEndpoint: c.a2a_endpoint,
   });
+  // Never mix an older account lookup with a newer binding on the same URL.
+  // Legacy gateways did not supply either field. Partial evidence is invalid.
+  if ((state!==undefined || status.card?.binding_ref!==undefined || status.card?.card_revision!==undefined) &&
+      (state!=="recoverable" || status.card?.binding_ref!==id ||
+       status.card.card_revision!==evidence.cardRevision))
+    throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
   if (expectedId !== undefined && id !== expectedId)
     throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
   if (!(await verifyRecoveryEndpoint(evidence, now, fetchImpl)))
@@ -129,6 +145,7 @@ export function createRecoveryFlow(
     token: StoredAdapterToken | undefined;
   let endpoint: StoreEndpoint | undefined;
   let verifiedAt = 0;
+  let originalRevision: number | undefined;
   let pending = false,
     closed = false;
   function ensureLive() {
@@ -157,6 +174,8 @@ export function createRecoveryFlow(
     if (reply.isError) throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
     const status = reply.structuredContent ?? JSON.parse(reply.text);
     ensureLive();
+    if (originalRevision!==undefined && status.card?.card_revision!==originalRevision)
+      throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
     const link = await resolveOriginalStore(status, source, Date.now, fetch, expectedId, (pin) => {
       endpoint = pin;
       verifiedAt = Date.now();
@@ -168,6 +187,7 @@ export function createRecoveryFlow(
         (status.listings.used > 0 && localProducts === 0))
     )
       throw new RecoveryError("PRODUCT_DATA_UNVERIFIED");
+    originalRevision = status.card?.card_revision;
     if (access !== undefined) link.shareCode = recoveryAccess(access, link.binding.instanceOrigin);
     ensureLive();
     return link;

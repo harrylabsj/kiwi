@@ -203,10 +203,22 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
     kiwi_catalog_get_service_status: async () => {
       const status = await deps.client.fetchServiceStatus(credential());
       if(status.account.merchant_id!==merchantId)return fail("账号与店铺不一致。请重新核对当前连接。");
-      const awaitingConfirmation = status.onboarding.status === "awaiting_merchant_confirmation" &&
+      const state = status.catalog_store_state;
+      const note = {
+        unverified:"目录账号或原店归属暂时无法核实，请在原账号核对。",
+        multiple:"当前目录账号对应多个店铺绑定，须由店主选择原店，不自动选取。",
+        pending:"目录已有接入申请，先核对原申请进度。",
+        history:"目录保留原店或商品历史，当前不能自动找回。请核对原店和授权，不重开。",
+        recoverable:"已定位一处候选原店。仅在店主要求找回时使用 recover-store，继续核对原店签名和本人授权。",
+        intent_only:"只查到开店意图，先核对原应用及部署记录。",
+        no_catalog_record:"当前目录账号未查到接入、绑定、名片或商品记录。仍须核对 WorkBuddy 账号下的原应用。",
+      };
+      const awaitingConfirmation = (state===undefined || state==="pending") &&
+        status.onboarding.status === "awaiting_merchant_confirmation" &&
         status.onboarding.authorization_url !== "" && Date.parse(status.onboarding.expires_at) > Date.now();
       return ok(
         {
+          ...(state ? {catalog_store_state:state}:{}),
           account: status.account,
           onboarding: awaitingConfirmation ? status.onboarding : {
             ...status.onboarding, authorization_url: "", expires_at: "",
@@ -217,7 +229,8 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
           ...(status.first_product ? { first_product: status.first_product } : {}),
           note:
             "分别报告名片激活、心跳、指定 SKU 发布回执和买家实测。名片已发布不等于能询价。" +
-            "已有店铺用 kiwi-store 的 recover-store 恢复原店授权。新店由可信开店流程自动接入，未核实前不要重复开店。",
+            (state ? note[state] : "已有店铺用 kiwi-store 的 recover-store 恢复原店授权。") +
+            "目录状态不能授权创建应用或部署。未核实前不要重复开店。",
         },
         maxChars,
       );
