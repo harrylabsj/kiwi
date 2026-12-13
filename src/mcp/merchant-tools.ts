@@ -25,12 +25,26 @@
  */
 
 import { MERCHANT_OWNER_SCOPE } from "../auth/merchant-scopes.js";
-import type { MerchantAuthorization } from "../auth/merchant-authorization.js";
+import { requestGrant,type MerchantAuthorization } from "../auth/merchant-authorization.js";
+import { VERIFY_MIGRATION,migrationSchema } from "./migration-input.js";
 import type {
   DraftProductChangeResult,
   MerchantWorkbenchSurface,
 } from "../merchant/workbench-service.js";
 import { MerchantWorkbenchError } from "../merchant/workbench-service.js";
+import { ACTIVITY_TOOL, activitySchema } from "./store-activity-schema.js";
+import { readStoreActivity, type StoreActivitySource } from "./store-activity.js";
+import {QUESTIONS_READ,QUESTIONS_CHANGE,questionReadSchema,questionChangeSchema} from "./question-input.js";
+import {AUTO_READ,AUTO_SET} from "../cloud/store-auto-quote.js";
+import {TERMS_READ,TERMS_WRITE,MAX_TTL_SECONDS} from "../cloud/store-quote-terms.js";
+import { EDIT_TOOL, editSchema,RENEW_TOOL,renewalSchema } from "../cloud/product-edit.js";
+import {MANAGE_TOOL,manageSchema} from "./manage-activity-input.js";
+import { RECORD_TOOL, recordSchema } from "./store-record-input.js";
+import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.js";
+import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
+import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
+import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { STORE_STATUS_TOOL,EXTERNAL_PRODUCT_WRITES, readFileProducts, requireFileOwner, type FileProductTools } from "./file-product-tools.js";
 import {
   buildMerchantChatToolDefinition,
   MERCHANT_CHAT_TOOL,
@@ -57,6 +71,8 @@ export interface MerchantMcpCallResult {
 }
 
 export interface MerchantMcpToolsOptions {
+  storeActivity?: StoreActivitySource;
+  fileProducts?: FileProductTools;
   maxChars?: number;
   requestTimeoutMs?: number;
   /** 显式装配的多轮会话管理器；缺失时不暴露对话工具（不虚构能力）。 */
@@ -331,6 +347,46 @@ export function buildMerchantMcpTools(
   const maxChars = options.maxChars ?? MERCHANT_MCP_MAX_RESPONSE_CHARS;
   const timeoutMs = options.requestTimeoutMs ?? MERCHANT_MCP_REQUEST_TIMEOUT_MS;
   const conversation = options.conversation;
+  const reviewName = "kiwi_merchant_publication_review";
+  const retryExcelName="kiwi_merchant_retry_excel";
+  const receiptName = "kiwi_merchant_excel_receipt";
+  const publishName = "kiwi_merchant_publish_excel";
+  const recordsAllowed = (scopes?:string[]) => Boolean(options.storeActivity?.record &&
+    scopes?.includes("merchant:read") && scopes.includes(ACTIVITY_RECORD_SCOPE));
+  const activityAllowed = (scopes?:string[]) => Boolean(options.storeActivity &&
+    scopes?.includes("merchant:read") && scopes.includes(ACTIVITY_READ_SCOPE));
+  const managementAllowed=(scopes?:string[])=>Boolean(options.storeActivity?.manage &&
+    activityAllowed(scopes)&&scopes?.includes(ACTIVITY_MANAGE_SCOPE));
+  const channelTool="kiwi_merchant_channel_status";
+  const channelAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.channelState &&
+    scopes?.includes(CHANNEL_READ_SCOPE)&&scopes.includes("merchant:read"));
+  const receptionTool="kiwi_merchant_reception_control";
+  const receptionAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.receptionControl &&
+    scopes?.includes(RECEPTION_SCOPE)&&scopes.includes("merchant:read"));
+  const legacyCounterTool="kiwi_merchant_legacy_quote_review";
+  const legacyCounterAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.counterReview &&
+    scopes?.includes(LEGACY_COUNTER_SCOPE)&&scopes.includes("merchant:read"));
+  const counterTool="kiwi_merchant_quote_review";
+  const counterAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.counterReview &&
+    scopes?.includes(COUNTER_REVIEW_SCOPE)&&scopes.includes("merchant:read"));
+  const questionsAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.questions&&scopes?.includes("merchant:read")&&scopes.includes(QUESTIONS_SCOPE));
+  const responsesAllowed=(scopes?:string[])=>questionsAllowed(scopes)&&Boolean(scopes?.includes(RESPONSES_SCOPE));
+  const autoAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.autoQuote&&
+    scopes?.includes("merchant:read")&&scopes.includes(AUTO_QUOTE_SCOPE));
+  const termsAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.quoteTerms&&
+    scopes?.includes("merchant:read")&&scopes.includes(QUOTE_TERMS_SCOPE));
+  const bulkAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.bulk && scopes?.includes("merchant:read") && bulkCeiling(scopes)!==undefined);
+  const pricingRead="kiwi_merchant_discount_rule";
+  const pricingWrite="kiwi_merchant_apply_discount";
+  const pricingAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.pricing&&scopes?.includes("merchant:read")&&pricingCeiling(scopes)!==undefined);
+  const visibilityName="kiwi_merchant_change_listing";
+  const visibilityAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.visibility&&scopes?.includes(LISTING_SCOPE)&&scopes.includes("merchant:read"));
+  const renewAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.renewProduct&&
+    scopes?.includes(PRODUCT_RENEW_SCOPE)&&scopes.includes("merchant:read"));
+  const editAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.editProduct &&
+    scopes?.includes(PRODUCT_EDIT_SCOPE)&&scopes.includes("merchant:read"));
+  const publishAllowed = (scopes?: string[]) => Boolean(options.fileProducts?.publishExcel &&
+    scopes?.includes(EXCEL_PUBLISH_SCOPE) && scopes.includes("merchant:read"));
 
   const handlers: Record<
     string,
@@ -340,18 +396,214 @@ export function buildMerchantMcpTools(
       authorization?: MerchantAuthorization,
     ) => Promise<Record<string, unknown>>
   > = {
-    kiwi_merchant_list_products: async () => {
+    ...(options.fileProducts?.visibility?{
+      kiwi_merchant_listing_status:async(args:Record<string,unknown>,_scopes:string[]|undefined,actor:MerchantAuthorization|undefined)=>{
+        const store=options.fileProducts!;
+        const owner=requireFileOwner(store,actor);
+        if(Object.keys(args).some(key=>key!=="sku")) throw new MerchantWorkbenchError("validation","只接受当前店铺的 SKU");
+        return store.visibility!({sku:args.sku,action:"status"},owner.principal_id);
+      },
+    }:{}),
+    [channelTool]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.channelState||!channelAllowed(scopes)||!actor?.scopes.includes(CHANNEL_READ_SCOPE)){
+        throw new MerchantWorkbenchError("auth","本店未授权查询收款和微信状态。");
+      }
+      const owner=requireFileOwner(store,actor);
+      const channel=args.channel;
+      if(Object.hasOwn(args,"migration_ticket")){
+        const grant=requestGrant(owner);
+        const check=channel==="weixin"?store.migrationWeixin:store.migrationCollection;
+        const state=channel==="weixin"?"connected":"enabled";
+        if((channel!=="alipay"&&channel!=="weixin")||Object.keys(args).length!==2||typeof args.migration_ticket!=="string"||
+          !/^[a-f0-9]{64}$/.test(args.migration_ticket)||!grant||!check||
+          !publishAllowed(scopes)||!publishAllowed(owner.scopes)||store.channelState(channel)!==state)
+          throw new MerchantWorkbenchError("auth","无法核实该店的迁移条件。");
+        const ticket=check(grant,args.migration_ticket);
+        if(!ticket)throw new MerchantWorkbenchError("validation","请重新核对原店商品和渠道状态。");
+        return channel==="weixin"?{channel,state,weixin_ticket:ticket}:{channel,state,collection_ticket:ticket};
+      }
+      if(Object.keys(args).length!==1||(channel!=="alipay"&&channel!=="weixin")){
+        throw new MerchantWorkbenchError("validation","仅接受渠道名称。");
+      }
+      const values=channel==="alipay"?["enabled","disabled"]:["disconnected","checking","connected","retrying","reconnect_required"];
+      const state=store.channelState(channel);
+      return {channel,state:values.includes(state)?state:"unavailable"};
+    },
+    [INQUIRY_READ]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.publicInquiry||!scopes?.includes("merchant:read")||!validInquiry(args,false))
+        throw new MerchantWorkbenchError("auth","请先核对原店查询权限。");
+      const owner=requireFileOwner(store,actor);
+      return store.publicInquiry(args,owner.principal_id,owner.merchant_id,
+        scopes.includes(INQUIRY_SCOPE)&&owner.scopes.includes(INQUIRY_SCOPE));
+    },
+    [INQUIRY_WRITE]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.publicInquiry||!scopes?.includes("merchant:read")||!scopes.includes(INQUIRY_SCOPE)||
+         !actor?.scopes.includes(INQUIRY_SCOPE)||!validInquiry(args,true))
+        throw new MerchantWorkbenchError("auth","本店未授权更改开放询价或请求无效。");
+      const owner=requireFileOwner(store,actor);
+      return store.publicInquiry(args,owner.principal_id,owner.merchant_id,true);
+    },
+    [receptionTool]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.receptionControl||!receptionAllowed(scopes)||!actor?.scopes.includes(RECEPTION_SCOPE)){
+        throw new MerchantWorkbenchError("auth","本店未授权控制新询价接待。");
+      }
+      const owner=requireFileOwner(store,actor);
+      return store.receptionControl(args,owner.principal_id,owner.merchant_id);
+    },
+    [legacyCounterTool]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.counterReview||!legacyCounterAllowed(scopes)||!actor?.scopes.includes(LEGACY_COUNTER_SCOPE)){
+        throw new MerchantWorkbenchError("auth","本店未授权核对旧版还价。");
+      }
+      const owner=requireFileOwner(store,actor);
+      return store.counterReview(args,owner.principal_id,owner.merchant_id,true);
+    },
+    [counterTool]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.counterReview||!counterAllowed(scopes)||!actor?.scopes.includes(COUNTER_REVIEW_SCOPE)){
+        throw new MerchantWorkbenchError("auth","本店未授权读取还价与准备单笔确认。");
+      }
+      const owner=requireFileOwner(store,actor);
+      return store.counterReview(args,owner.principal_id,owner.merchant_id);
+    },
+    [QUESTIONS_READ]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.questions||!questionsAllowed(scopes)||!questionsAllowed(actor?.scopes))
+        throw new MerchantWorkbenchError("auth","仅限授权店主查看本店买家待确认问题。");
+      if(args.action!=="list"&&args.action!=="status")throw new MerchantWorkbenchError("validation","只允许查询问题。");
+      const owner=requireFileOwner(store,actor);
+      return store.questions(args,owner.principal_id,owner.merchant_id,false);
+    },
+    [QUESTIONS_CHANGE]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.questions||!responsesAllowed(scopes)||!responsesAllowed(actor?.scopes))
+        throw new MerchantWorkbenchError("auth","需要店主单独授权处理买家问题。");
+      if(args.action!=="preview"&&args.action!=="apply")throw new MerchantWorkbenchError("validation","请先核对单笔答复。");
+      const owner=requireFileOwner(store,actor);
+      return store.questions(args,owner.principal_id,owner.merchant_id,true);
+    },
+    [AUTO_READ]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.autoQuote||!scopes?.includes("merchant:read")||args.action!=="read"||Object.keys(args).length!==1)
+        throw new MerchantWorkbenchError("validation","仅支持查询本店自动报价开关。");
+      const owner=requireFileOwner(store,actor);
+      return store.autoQuote(args,owner.principal_id,owner.merchant_id,autoAllowed(scopes)&&autoAllowed(owner.scopes));
+    },
+    [AUTO_SET]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.autoQuote||!autoAllowed(scopes)||!autoAllowed(actor?.scopes))
+        throw new MerchantWorkbenchError("auth","需要店主单独授权管理全店自动报价。");
+      const owner=requireFileOwner(store,actor);
+      if(args.action!=="enable"&&args.action!=="disable")throw new MerchantWorkbenchError("validation","请核对自动报价状态。");
+      return store.autoQuote(args,owner.principal_id,owner.merchant_id,true);
+    },
+    [TERMS_READ]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.quoteTerms || !scopes?.includes("merchant:read") || (args.action!=="read"&&args.action!=="preview"))
+        throw new MerchantWorkbenchError("validation","仅支持查询和试算到货交期与报价有效期。");
+      const owner=requireFileOwner(store,actor);
+      return store.quoteTerms(args,owner.principal_id,owner.merchant_id,termsAllowed(scopes)&&termsAllowed(owner.scopes));
+    },
+    [TERMS_WRITE]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.quoteTerms||!termsAllowed(scopes)||!termsAllowed(actor?.scopes))
+        throw new MerchantWorkbenchError("auth","需要店主授权修改交期和报价有效期。");
+      const owner=requireFileOwner(store,actor);
+      if(Object.keys(args).length!==1||typeof args.review_id!=="string")throw new MerchantWorkbenchError("validation","请提供原试算编号。");
+      return store.quoteTerms({action:"apply",review_id:args.review_id},owner.principal_id,owner.merchant_id,true);
+    },
+    [BULK_READ]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.bulk||!scopes?.includes("merchant:read")||!["read","preview"].includes(String(args.action)))
+        throw new MerchantWorkbenchError("validation","仅支持读取或试算单品批量还价优惠。");
+      const owner=requireFileOwner(store,actor);
+      const ceiling=bulkCeiling(owner.scopes);
+      return store.bulk(args,owner.principal_id,owner.merchant_id,ceiling===bulkCeiling(scopes)?ceiling:undefined);
+    },
+    [BULK_WRITE]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.bulk||!bulkAllowed(scopes)||bulkCeiling(actor?.scopes)!==bulkCeiling(scopes))
+        throw new MerchantWorkbenchError("auth","店主未授权设置单品批量还价优惠。");
+      const owner=requireFileOwner(store,actor);
+      if(Object.keys(args).sort().join()!=="review_id,sku")throw new MerchantWorkbenchError("validation","请核对商品与试算编号。");
+      return store.bulk({action:"apply",sku:args.sku,review_id:args.review_id},owner.principal_id,owner.merchant_id,bulkCeiling(owner.scopes));
+    },
+    [pricingRead]:async (args,_scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.pricing||!["read","preview"].includes(String(args.action)))throw new MerchantWorkbenchError("validation","仅支持查询或试算折扣。");
+      const owner=requireFileOwner(store,actor);
+      return store.pricing(args,owner.principal_id,owner.merchant_id,pricingCeiling(owner.scopes));
+    },
+    [pricingWrite]:async (args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.pricing||!pricingAllowed(scopes)||pricingCeiling(actor?.scopes)!==pricingCeiling(scopes))throw new MerchantWorkbenchError("auth","店主未授权修改自动让利上限。");
+      const owner=requireFileOwner(store,actor);
+      if(Object.keys(args).length!==1||typeof args.review_id!=="string")throw new MerchantWorkbenchError("validation","请提交本次试算编号。");
+      return store.pricing({action:"apply",review_id:args.review_id},owner.principal_id,owner.merchant_id,pricingCeiling(owner.scopes));
+    },
+    [MANAGE_TOOL]:async(args,scopes,actor)=>{
+      const store=options.storeActivity;
+      if(!store?.manage || !managementAllowed(scopes)||!actor||!managementAllowed(actor.scopes))
+        throw new MerchantWorkbenchError("auth","需要店主授权管理本店计划与内部待办。");
+      const owner=requireFileOwner(store,actor);
+      return store.manage(args,owner.principal_id,owner.merchant_id);
+    },
+    [RECORD_TOOL]: async (args,scopes,actor) => {
+      const store=options.storeActivity;
+      if (!store?.record || !recordsAllowed(scopes) || !actor?.scopes.includes(ACTIVITY_RECORD_SCOPE)) {
+        throw new MerchantWorkbenchError("auth","本店尚未授权登记订单与跟进待办。");
+      }
+      const owner=requireFileOwner(store,actor);
+      return store.record(args,owner.principal_id,owner.merchant_id);
+    },
+    [ACTIVITY_TOOL]: async (args, scopes, actor) => {
+      const store = options.storeActivity;
+      if (!store || !activityAllowed(scopes) || !actor?.scopes.includes(ACTIVITY_READ_SCOPE)) {
+        throw new MerchantWorkbenchError("auth", "本店尚未授予经营记录只读权限。");
+      }
+      requireFileOwner(store,actor);
+      return readStoreActivity(store,args);
+    },
+    ...(options.fileProducts?.status ? {
+      [STORE_STATUS_TOOL]: async (args: Record<string,unknown>, _scopes: string[] | undefined,
+        actor: MerchantAuthorization | undefined) => {
+        if (Object.keys(args).length) throw new MerchantWorkbenchError("validation", "只能核对当前已授权店铺。");
+        const files = options.fileProducts!;
+        const owner = requireFileOwner(files,actor);
+        return { ...await files.status!(),source:"file-product-table",excel_authorized:publishAllowed(owner.scopes),
+          activity_authorized:activityAllowed(owner.scopes),manage_authorized:managementAllowed(owner.scopes),record_authorized:recordsAllowed(owner.scopes),edit_authorized:editAllowed(owner.scopes),listing_authorized:visibilityAllowed(owner.scopes) };
+      },
+    } : {}),
+    kiwi_merchant_list_products: async (args, _scopes, actor) => {
+      if (options.fileProducts) {
+        const store=options.fileProducts;
+        if(args.migration===undefined)return readFileProducts(store,actor,"list",args);
+        const owner=requireFileOwner(store,actor), grant=requestGrant(owner);
+        if(args.migration!==true||args.title!==undefined||args.expires_within_days!==undefined||!store.migrationPage||!grant||
+          !publishAllowed(_scopes)||!owner.scopes.includes(EXCEL_PUBLISH_SCOPE))
+          throw new MerchantWorkbenchError("auth","迁移核对仅限原店授权的完整商品列表。");
+        const input={...args};delete input.migration;
+        const page=await readFileProducts(store,owner,"list",input);
+        const ticket=store.migrationPage(grant,String(input.cursor??"0"),Number(page.count),Number(page.total));
+        return {...page,...(ticket?{migration_ticket:ticket}:{})};
+      }
       const { items, source } = await service.listPublicProducts();
       return { count: items.length, source, items };
     },
-    kiwi_merchant_get_product: async (args) => {
+    kiwi_merchant_get_product: async (args, _scopes, actor) => {
+      if (options.fileProducts) return readFileProducts(options.fileProducts, actor, "get", args);
       const product = await service.getPublicProduct(
         typeof args.sku === "string" ? args.sku : "",
         typeof args.merchant_id === "string" ? args.merchant_id : undefined,
       );
       return { product };
     },
-    kiwi_merchant_get_inventory: async (args) => {
+    kiwi_merchant_get_inventory: async (args, _scopes, actor) => {
+      if (options.fileProducts) return readFileProducts(options.fileProducts, actor, "inventory", args);
       const snapshot = await service.getInventorySnapshot(
         typeof args.sku === "string" ? args.sku : "",
       );
@@ -532,10 +784,166 @@ export function buildMerchantMcpTools(
   } as const;
 
   const tools: MerchantMcpToolDefinition[] = [
+    ...(options.storeActivity?.manage ? [{
+      name:MANAGE_TOOL,description:"按店主明确要求管理商品经营计划，或完成、改期、取消内部待办。只操作本店，不能向客户发信或发布报价。",
+      inputSchema:manageSchema,
+    }]:[]),
+    ...(options.storeActivity?.record ? [{
+      name: RECORD_TOOL, description:"仅按店主明确要求登记线下订单或为现有销售机会建立内部待办。不能确认支付或给客户发信。",
+      inputSchema:recordSchema,
+    }] : []),
+    ...(options.storeActivity ? [{
+      name: ACTIVITY_TOOL, description: "按页查询本店待审批、经营计划、销售机会、跟进和订单状态。按单号摘要或记录编号精确核对订单。仅查询，不执行审批或支付。",
+      inputSchema:activitySchema,
+    }] : []),
+    ...(options.fileProducts?.status ? [{
+      name: STORE_STATUS_TOOL,
+      description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
+      inputSchema: {type:"object",properties:{},additionalProperties:false},
+    }] : []),
+    ...(options.fileProducts?.channelState ? [{
+      name:channelTool, description:"仅查询本店支付宝收款开关或微信连接状态。不能修改设置、核实到账或验证消息送达。",
+      inputSchema:{type:"object",required:["channel"],additionalProperties:false,properties:{
+        channel:{type:"string",enum:["alipay","weixin"]},
+        ...(options.fileProducts.migrationCollection||options.fileProducts.migrationWeixin?{migration_ticket:{type:"string",pattern:"^[a-f0-9]{64}$"}}:{}),
+      }},
+    }]:[]),
+    ...(options.fileProducts?.publicInquiry ? [{
+      name:INQUIRY_READ,description:"只读核验本店开放询价、接待和就绪状态。不会发送测试询价。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{action:{type:"string",enum:["status"]}}},
+    },{
+      name:INQUIRY_WRITE,description:"仅按店主明确要求暂停或开启开放询价。开启须接受 Kiwi 转发未注册买家询价。仅复核原回执时用 recheck。",
+      inputSchema:{type:"object",required:["action","review_id"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["pause","enable","recheck"]},review_id:{type:"string"},terms_version:{type:"string",enum:[TERMS]},
+      }},
+    }]:[]),
+    ...(options.fileProducts?.receptionControl ? [{
+      name:receptionTool, description:"核对接待状态。仅按店主明确要求暂停新询价、续办或拒绝原恢复申请。恢复或拒绝均须本人设备确认。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["status","pause","resume","reject_resume"]},review_id:{type:"string"},operation_id:{type:"string"},candidate_id:{type:"string"},
+      }},
+    }]:[]),
+    ...(options.fileProducts?.counterReview ? [{
+      name:legacyCounterTool,description:"核对旧版未签名人民币还价。仅能按本人指令准备逐笔拒绝，须本人设备签名。禁止批准或报价。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["list","status","reject_legacy"]},cursor:{type:"string"},
+        approval_id:{type:"string"},negotiation_id:{type:"string"},sku:skuParam,currency:{type:"string"},quantity:{type:"integer"},
+        unit:{type:["string","null"]},buyer_offer_minor:{type:"integer"},
+      }},
+    },{
+      name:counterTool,description:"查询签名还价、准备一笔报价批准或拒绝。仅准备，须店主完成独立设备确认并核对结果。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["list","status","approve_counter","reject_counter"]},cursor:{type:"string"},
+        approval_id:{type:"string"},negotiation_id:{type:"string"},sku:skuParam,currency:{type:"string"},quantity:{type:"integer"},
+        unit:{type:["string","null"]},buyer_offer_minor:{type:"integer"},price:{type:"string"},
+      }},
+    }]:[]),
+    ...(options.fileProducts?.questions?[{
+      name:QUESTIONS_READ,description:"按页查看本店买家待确认问题，按回执编号核对状态。无买家身份、聊天原文或答复正文。",inputSchema:questionReadSchema,
+    },{
+      name:QUESTIONS_CHANGE,description:"仅按店主明确指令认领、答复、关闭或撤回一条买家问题。答复供原买家查询，不主动外发。必须先核对内容及版本。",inputSchema:questionChangeSchema,
+    }]:[]),
+    ...(options.fileProducts?.autoQuote ? [{
+      name:AUTO_READ,description:"只查本店自动报价开关、是否支持人工跟进和当前授权。",
+      inputSchema:{type:"object",properties:{action:{type:"string",enum:["read"]}},required:["action"],additionalProperties:false},
+    },{
+      name:AUTO_SET,description:"按店主明确指令和已核对的原规则版本开关自动报价，不改商品、折扣或接待状态。",
+      inputSchema:{type:"object",properties:{action:{type:"string",enum:["enable","disable"]},review_id:{type:"string",pattern:"^aq_[a-f0-9]{48}$"}},required:["action","review_id"],additionalProperties:false},
+    }]:[]),
+    ...(options.fileProducts?.quoteTerms ? [{
+      name:TERMS_READ,description:"查看、试算全店到货交期和报价有效期。试算按当前时间计算，商品和促销截止日可能更早。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["read","preview"]},lead_days:{type:["number","null"],exclusiveMinimum:0},
+        ttl_seconds:{type:["integer","null"],minimum:1,maximum:MAX_TTL_SECONDS}
+      }},
+    },{
+      name:TERMS_WRITE,description:"仅按店主明确指令应用刚才试算的全店到货交期与报价有效期，不修改价格和商品库存。",
+      inputSchema:{type:"object",required:["review_id"],additionalProperties:false,properties:{review_id:{type:"string"}}},
+    }]:[]),
+    ...(options.fileProducts?.bulk ? [{
+      name:BULK_READ,description:"查单品数量门槛及还价优惠，或试算满量优惠。试算不改规则，不返回私有底价。",
+      inputSchema:{type:"object",additionalProperties:false,required:["action","sku"],properties:{
+        action:{type:"string",enum:["read","preview"]},sku:skuParam,bulk_threshold:{type:["integer","null"],minimum:1},
+        discount_percent:{type:["integer","null"],minimum:1,maximum:100}}},
+    },{
+      name:BULK_WRITE,description:"按本人明确指令，应用原商品、原版本和授权范围内的批量还价试算。",
+      inputSchema:{type:"object",additionalProperties:false,required:["sku","review_id"],properties:{
+        sku:skuParam,review_id:{type:"string"}}},
+    }]:[]),
+    ...(options.fileProducts?.pricing ? [{
+      name:pricingRead,description:"核对或试算全店默认及指定 SKU 的自动折扣上限。试算仅为公开还价边界，不提供私有底价或真实报价。",
+      inputSchema:{type:"object",properties:{action:{type:"string",enum:["read","preview"]},sku:skuParam,
+        discount_percent:{type:["integer","null"],minimum:0,maximum:100}},required:["action"],additionalProperties:false},
+    },{
+      name:pricingWrite,description:"仅按店主明确指令在授权额度内应用已核对的自动折扣规则，不修改私有底价和促销。",
+      inputSchema:{type:"object",properties:{review_id:{type:"string"}},required:["review_id"],additionalProperties:false},
+    }]:[]),
+    ...(options.fileProducts?.visibility ? [{
+      name:"kiwi_merchant_listing_status",description:"读取本店 SKU 的目录和本地接待状态、版本和可用名额。",
+      inputSchema:{type:"object",properties:{sku:skuParam},required:["sku"],additionalProperties:false},
+    },{
+      name:visibilityName,description:"按已核实的商品版本下架或恢复原商品，不能解除平台治理限制。",
+      inputSchema:{type:"object",properties:{sku:skuParam,action:{type:"string",enum:["withdraw","restore"]},
+        expected_revision:{type:"string",pattern:"^sha256:[a-f0-9]{64}$"},retry:{type:"boolean"}},required:["sku","action","expected_revision"],additionalProperties:false},
+    }]:[]),
+    ...(options.fileProducts?.renewProduct ? [{
+      name:RENEW_TOOL,description:"按本店单个商品编号和当前版本延长资料有效期。只允许明确的到期时间或延长天数，不改价、不调整库存、不重新发布。",
+      inputSchema:renewalSchema,
+    }]:[]),
+    ...(options.fileProducts?.editProduct ? [{
+      name:EDIT_TOOL,description:"按本店 SKU 和当前版本修改已上架商品。仅名称、类目变更同步公开目录。",
+      inputSchema:editSchema,
+    }] : []),
+    ...(options.fileProducts?.verifyMigration ? [{
+      name:VERIFY_MIGRATION,description:"核对桌面已读取的原店商品摘要，只记录本机迁移检查结果。不修改商品或切换入口。",
+      inputSchema:migrationSchema,
+    }]:[]),
+    ...(options.fileProducts?.reviewPublications ? [{
+      name:reviewName,description:"核对本店商品发布和上下架记录。只补记已由目录证实的结果，不重发商品，不改变经营状态。",
+      inputSchema:{type:"object",properties:{},additionalProperties:false},
+    }]:[]),
+    ...(options.fileProducts?.savedProducts?[{
+      name:SAVED_LIST,description:"只读核对已存入本店但当前目录没有记录的商品，不含撤回和平台暂停项。",
+      inputSchema:{type:"object",additionalProperties:false,properties:{
+        sku:{type:"string",maxLength:120},title:{type:"string",maxLength:120},cursor:{type:"string",pattern:cursorPattern},
+      }},
+    }]:[]),
+    ...(options.fileProducts?.publishSaved?[{
+      name:SAVED_PUBLISH,description:"仅为店主选中的本店商品首次上架。必须提交刚核对的 SKU 和版本，不更新已有目录记录，不更改商品表。",
+      inputSchema:{type:"object",additionalProperties:false,required:["items"],properties:{
+        items:{type:"array",minItems:1,maxItems:20,items:{type:"object",additionalProperties:false,required:["sku","revision"],
+          properties:{sku:{type:"string",maxLength:120},revision:{type:"string",pattern:"^sha256:[a-f0-9]{64}$"},
+            category:{type:"string",maxLength:120}}}},
+      }},
+    }]:[]),
+    ...(options.fileProducts?.retryExcel ? [{
+      name:retryExcelName,description:"仅按店主明确指定的原表行号重试原批次已确认失败的商品。无新文件，不修改店内表，不重发成功或待核实项。",
+      inputSchema:{type:"object",additionalProperties:false,required:["batch","operation","retry_ref","rows"],properties:{
+        batch:{type:"string",pattern:"^[a-f0-9]{64}$"},operation:{type:"string",pattern:"^[a-f0-9]{64}$"},
+        retry_ref:{type:"string",pattern:"^[a-f0-9]{64}$"},rows:{type:"array",minItems:1,maxItems:100,uniqueItems:true,
+          items:{type:"integer",minimum:1,maximum:1048576}}
+      }},
+    }]:[]),
+    ...(options.fileProducts?.excelReceipt ? [{
+      name:receiptName,description:"按本店批次核对 Excel 历史回执。仅在 verify_visibility 为 true 时另查本店公开搜索结果。绝不重发商品或发送询价。",
+      inputSchema:{type:"object",properties:{batch:{type:"string",pattern:"^[a-f0-9]{64}$"},verify_visibility:{type:"boolean",enum:[true]}},required:["batch"],additionalProperties:false},
+    }]:[]),
+    ...(options.fileProducts?.publishExcel ? [{
+      name: publishName,
+      description: "仅由已授权的本机适配器传入校验后的商品列，按本店发布范围执行并返回逐行结果。",
+      inputSchema: { type:"object", properties: {sheet:{type:"object"},first_batch:{type:"boolean"},update_existing:{type:"boolean"},retry_failed:{type:"boolean"}},
+        required:["sheet"],additionalProperties:false },
+    }] : []),
     {
       name: "kiwi_merchant_list_products",
       description: "列出商家自己的目录商品（只读；公开字段白名单，无私有底价/成本）。",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      inputSchema: { type: "object", properties: options.fileProducts ? {
+        ...(options.fileProducts.migrationPage?{migration:{type:"boolean",description:"仅供迁移核对读取完整列表"}}:{}),
+        title: {type:"string",maxLength:120,description:"按完整商品名查找，重名时请确认 SKU。"},
+        expires_within_days:{type:"integer",minimum:0,description:"筛选已到期和未来指定天数内到期的商品资料。0 只列已到期项。"},
+        cursor: { type: "string", pattern: "^[0-9]+$" },
+        limit: { type: "integer", minimum: 1, maximum: 20 },
+      } : {}, additionalProperties: false },
     },
     {
       name: "kiwi_merchant_get_product",
@@ -791,7 +1199,83 @@ export function buildMerchantMcpTools(
     scopes?: string[],
     authorization?: MerchantAuthorization,
   ): Promise<MerchantMcpCallResult> => {
-    const handler = handlers[name];
+    if (name===visibilityName) {
+      try {
+        const store=options.fileProducts;
+        if(!store?.visibility||!visibilityAllowed(scopes)||!authorization?.scopes.includes(LISTING_SCOPE)){
+          throw new MerchantWorkbenchError("auth","本店未授予上下架权限。");
+        }
+        const owner=requireFileOwner(store,authorization);
+        if(args.action!=="withdraw"&&args.action!=="restore")throw new MerchantWorkbenchError("validation","请指定下架或恢复。");
+        return okResult(await store.visibility(args,owner.principal_id),maxChars);
+      } catch(err){return errorResult(err);}
+    }
+    if (name===RENEW_TOOL) {
+      try {
+        const store=options.fileProducts;
+        if(!store?.renewProduct||!renewAllowed(scopes)||!renewAllowed(authorization?.scopes))
+          throw new MerchantWorkbenchError("auth","需要店主单独授权商品资料续期。");
+        const owner=requireFileOwner(store,authorization);
+        return okResult(await store.renewProduct(args,owner.principal_id),maxChars);
+      } catch(err){return errorResult(err);}
+    }
+    if (name===EDIT_TOOL) {
+      try {
+        const store=options.fileProducts;
+        if(!store?.editProduct||!editAllowed(scopes)||!authorization?.scopes.includes(PRODUCT_EDIT_SCOPE)){
+          throw new MerchantWorkbenchError("auth","本店未授予商品编辑权限。");
+        }
+        const owner=requireFileOwner(store,authorization);
+        return okResult(await store.editProduct(args,owner.principal_id),maxChars);
+      } catch(err){return errorResult(err);}
+    }
+    if(name===SAVED_LIST){
+      try {
+        const store=options.fileProducts;
+        if(!store?.savedProducts || !scopes?.includes("merchant:read"))
+          throw new MerchantWorkbenchError("auth","未授权查看本店商品。");
+        const owner=requireFileOwner(store,authorization);
+        return okResult(await store.savedProducts(args,owner.principal_id),maxChars);
+      } catch(err){return errorResult(err);}
+    }
+    if (name === SAVED_PUBLISH || name === publishName || name === retryExcelName || name === receiptName || name===reviewName||name===VERIFY_MIGRATION) {
+      try {
+        const store = options.fileProducts;
+        if (!store?.publishExcel || !publishAllowed(scopes) || !authorization?.scopes.includes(EXCEL_PUBLISH_SCOPE)) {
+          throw new MerchantWorkbenchError("auth", "本店尚未授予 Excel 发布权限。");
+        }
+        const owner = requireFileOwner(store,authorization);
+        if(name===SAVED_PUBLISH){
+          if(!store.publishSaved)throw new MerchantWorkbenchError("validation","本店不支持存量商品首次上架。");
+          return okResult(await store.publishSaved(args,owner.principal_id),maxChars);
+        }
+        if(name===VERIFY_MIGRATION){
+          const grant=requestGrant(owner);
+          if(!store.verifyMigration||!grant)throw new MerchantWorkbenchError("auth","本店未开启原店桌面核验。");
+          return okResult(await store.verifyMigration(args,grant),maxChars);
+        }
+        if(name===reviewName){
+          if(!store.reviewPublications||Object.keys(args).length)
+            throw new MerchantWorkbenchError("validation","仅允许核对本店已登记的商品发布记录。");
+          return okResult(await store.reviewPublications(owner.principal_id,true),maxChars);
+        }
+        if(name===retryExcelName){
+          if(!store.retryExcel)throw new MerchantWorkbenchError("validation","本店不支持按原回执续办。");
+          return okResult(await store.retryExcel(args,owner.principal_id),maxChars);
+        }
+        if(name===receiptName){
+          if(!store.excelReceipt)throw new MerchantWorkbenchError("validation","本店不支持独立查单。");
+          return okResult(await store.excelReceipt(args,owner.principal_id),maxChars);
+        }
+        return okResult(await store.publishExcel(args,owner.principal_id),maxChars);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+    if (options.fileProducts && EXTERNAL_PRODUCT_WRITES.has(name)) {
+      return errorResult(new MerchantWorkbenchError("validation", "该工具不适用于本店的文件商品表。"));
+    }
+    const handler = Object.hasOwn(handlers, name) ? handlers[name] : undefined;
     if (handler === undefined) {
       // 未知工具名：带内 isError（连接器统一处理），而非 JSON-RPC 协议错误。
       return errorResult(new MerchantWorkbenchError("validation", `未知工具 ${name}`));
@@ -815,7 +1299,36 @@ export function buildMerchantMcpTools(
   };
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
-    tools.filter((t) => scopeAllows(scopes, requiredScopeForTool(t.name)));
+    tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name===INQUIRY_READ ? scopes?.includes("merchant:read") :
+      t.name===INQUIRY_WRITE ? scopes?.includes("merchant:read")&&scopes.includes(INQUIRY_SCOPE) :
+      t.name===receptionTool ? receptionAllowed(scopes) :
+      t.name===legacyCounterTool ? legacyCounterAllowed(scopes):
+      t.name===counterTool ? counterAllowed(scopes):
+      t.name===QUESTIONS_READ ? questionsAllowed(scopes) :
+      t.name===QUESTIONS_CHANGE ? responsesAllowed(scopes) :
+      t.name===AUTO_READ ? Boolean(scopes?.includes("merchant:read")) :
+      t.name===AUTO_SET ? autoAllowed(scopes) :
+      t.name===TERMS_READ ? Boolean(scopes?.includes("merchant:read")) :
+      t.name===TERMS_WRITE ? termsAllowed(scopes) :
+      t.name===BULK_READ ? Boolean(scopes?.includes("merchant:read")) :
+      t.name===BULK_WRITE ? bulkAllowed(scopes) :
+      t.name===pricingWrite ? pricingAllowed(scopes) :
+      t.name===visibilityName ? visibilityAllowed(scopes) :
+      t.name===RENEW_TOOL ? renewAllowed(scopes) :
+      t.name===EDIT_TOOL ? editAllowed(scopes) :
+      t.name === MANAGE_TOOL ? managementAllowed(scopes) :
+      t.name === RECORD_TOOL ? recordsAllowed(scopes) :
+      t.name === ACTIVITY_TOOL ? activityAllowed(scopes) :
+      t.name === SAVED_LIST ? Boolean(scopes?.includes("merchant:read")) :
+      t.name === SAVED_PUBLISH ? publishAllowed(scopes) :
+      t.name === VERIFY_MIGRATION ? Boolean(options.fileProducts?.verifyMigration && publishAllowed(scopes)) :
+      t.name === reviewName ? Boolean(options.fileProducts?.reviewPublications && publishAllowed(scopes)) :
+      t.name === retryExcelName ? Boolean(options.fileProducts?.retryExcel && publishAllowed(scopes)) :
+      t.name === receiptName ? Boolean(options.fileProducts?.excelReceipt && publishAllowed(scopes)) :
+      t.name === publishName ? publishAllowed(scopes) :
+      (!options.fileProducts || !EXTERNAL_PRODUCT_WRITES.has(t.name)) &&
+      scopeAllows(scopes, requiredScopeForTool(t.name)));
 
   return { tools, listTools, call };
 }

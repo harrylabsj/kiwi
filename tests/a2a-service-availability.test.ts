@@ -186,6 +186,15 @@ describe("T012：显式暂停 → 停止新询价（真实 HTTP 面）", () => {
     // 对端必须能把这个错误与"参数错/方法不存在"区分开：它应当重试或换通道，而不是改请求
     expect(error?.code).toBe(JSONRPC_CODES.UNAVAILABLE);
     expect(error?.message).toContain("PAUSED");
+    for (const version of ["0.3", undefined]) {
+      const legacy=await fetch(origin+"/a2a",{
+        method:"POST",headers:{"content-type":"application/json",authorization:`Bearer ${BEARER}`,
+          ...(version?{"a2a-version":version}:{})},
+        body:JSON.stringify({jsonrpc:"2.0",id:"old",method:"message/send",
+          params:{message:{role:"user",messageId:"legacy",parts:[{kind:"text",text:"库存？"}]}}}),
+      });
+      expect(await legacy.json()).toMatchObject({error:{code:JSONRPC_CODES.UNAVAILABLE,data:{state:"PAUSED"}}});
+    }
     // 只暴露状态与失败组件名，不泄漏商家私密信息
     expect(error?.message).not.toContain("unit_price");
     expect(error?.message).not.toContain("min_unit_price_private");
@@ -202,6 +211,9 @@ describe("既有会话的判定依据", () => {
       { identity: "buyer-1", identityVerified: true },
     );
     expect(registry.findByContextId("ctx-1")?.id).toBe("task-existing");
+    expect(registry.findByContextId("ctx-1",{identity:"buyer-2",identityVerified:true})).toBeUndefined();
+    expect(registry.findByContextId("ctx-1",{identity:"buyer-1",identityVerified:false})).toBeUndefined();
+    expect(registry.findByContextId("ctx-1",{identity:"buyer-1",identityVerified:true})?.id).toBe("task-existing");
     expect(registry.findByContextId("ctx-unknown")).toBeUndefined();
     expect(registry.findByContextId("")).toBeUndefined();
   });

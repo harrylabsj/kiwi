@@ -177,6 +177,13 @@ export class WorkbenchConfirmationError extends Error {
   }
 }
 
+export interface FirstDeviceGrant {
+  grantId: string;
+  context: string;
+  expiresAt: string;
+  isCurrent: () => boolean;
+}
+
 export class WorkbenchConfirmationStore {
   private readonly db: DatabaseSync;
   private readonly now: () => string;
@@ -203,7 +210,28 @@ export class WorkbenchConfirmationStore {
     );
   }
 
+  firstDeviceStatus(merchantId:string,actorId:string,origin:string,grantId?:string){
+    const credentials=this.db.prepare(
+      "SELECT rp_id,origin,revoked_at FROM workbench_webauthn_credentials WHERE merchant_id=? AND actor_id=?"
+    ).all(merchantId,actorId);
+    if(credentials.some(c=>c.revoked_at===null&&c.origin===origin&&c.rp_id===new URL(origin).hostname))
+      return "registered";
+    if(credentials.length||this.db.prepare("SELECT 1 FROM workbench_webauthn_registrations WHERE merchant_id=? AND actor_id=? AND used_at IS NOT NULL LIMIT 1").get(merchantId,actorId))
+      return "recovery_required";
+    if(grantId&&this.db.prepare("SELECT 1 FROM workbench_webauthn_registrations WHERE registration_id=?").get("wrg_first_"+grantId))
+      return "started";
+    return "none";
+  }
+
+  private requireFirstDevice(grant:FirstDeviceGrant,merchant:string,actor:string,origin:string,finishing:boolean){
+    if(!/^[a-f0-9]{64}$/.test(grant.grantId)||!/^[a-f0-9]{64}$/.test(grant.context)||
+       !(Date.parse(grant.expiresAt)>Date.parse(this.now()))||!grant.isCurrent()||
+       this.firstDeviceStatus(merchant,actor,origin,grant.grantId)!==(finishing?"started":"none"))
+      throw new WorkbenchConfirmationError("invalid_registration","first device authorization is no longer available");
+  }
+
   async beginCredentialRegistration(input: {
+    firstDevice?:FirstDeviceGrant;
     merchantId: string;
     actorId: string;
     rpName: string;
@@ -227,9 +255,12 @@ export class WorkbenchConfirmationStore {
       );
     }
     const challenge = randomBytes(32).toString("base64url");
-    const registrationId = `wrg_${randomBytes(18).toString("base64url")}`;
+    const grant=input.firstDevice;
+    if(grant)this.requireFirstDevice(grant,merchantId,actorId,origin,false);
+    const registrationId = grant?"wrg_first_"+grant.grantId:`wrg_${randomBytes(18).toString("base64url")}`;
     const stamp = this.now();
-    const expiresAt = new Date(Date.parse(stamp) + 5 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Math.min(Date.parse(stamp) + 5 * 60 * 1000,
+      grant?Date.parse(grant.expiresAt):Infinity)).toISOString();
     const existing = this.db
       .prepare(
         `SELECT credential_id FROM workbench_webauthn_credentials
@@ -242,8 +273,9 @@ export class WorkbenchConfirmationStore {
       userName: requireText(input.userName, "userName"),
       userDisplayName: requireText(input.userDisplayName, "userDisplayName"),
       userID: createHash("sha256").update(`${merchantId}\0${actorId}`).digest(),
-      challenge,
-      timeout: 5 * 60 * 1000,
+      // Pass bytes. Passing a base64url string would encode it a second time.
+      challenge: Buffer.from(challenge,"base64url"),
+      timeout: Date.parse(expiresAt)-Date.parse(stamp),
       attestationType: "none",
       excludeCredentials: existing.map((credential) => ({ id: credential.credential_id })),
       authenticatorSelection: {
@@ -252,17 +284,21 @@ export class WorkbenchConfirmationStore {
       },
       supportedAlgorithmIDs: [COSEALG.ES256],
     });
-    this.db
+    inImmediateTransaction(this.db,()=>{
+      if(grant)this.requireFirstDevice(grant,merchantId,actorId,origin,false);
+      this.db
       .prepare(
         `INSERT INTO workbench_webauthn_registrations
          (registration_id, merchant_id, actor_id, challenge, rp_id, origin,
           expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(registrationId, merchantId, actorId, challenge, rpId, origin, expiresAt, stamp);
+      .run(registrationId, merchantId, actorId, options.challenge, rpId, origin, expiresAt, stamp);
+    });
     return { registration_id: registrationId, expires_at: expiresAt, options };
   }
 
   async finishCredentialRegistration(input: {
+    firstDevice?:FirstDeviceGrant;
     registrationId: string;
     merchantId: string;
     actorId: string;
@@ -289,6 +325,10 @@ export class WorkbenchConfirmationStore {
     ) {
       throw new WorkbenchConfirmationError("invalid_registration", "registration is missing, used or misbound");
     }
+    const grant=input.firstDevice;
+    if(grant?input.registrationId!=="wrg_first_"+grant.grantId:input.registrationId.startsWith("wrg_first_"))
+      throw new WorkbenchConfirmationError("invalid_registration","registration grant mismatch");
+    if(grant)this.requireFirstDevice(grant,input.merchantId,input.actorId,row.origin,true);
     if (Date.parse(row.expires_at) <= Date.parse(this.now())) {
       throw new WorkbenchConfirmationError("invalid_registration", "registration challenge expired");
     }
@@ -324,6 +364,7 @@ export class WorkbenchConfirmationStore {
       .toString();
 
     return inImmediateTransaction(this.db, () => {
+      if(grant)this.requireFirstDevice(grant,input.merchantId,input.actorId,row.origin,true);
       const consumed = this.db
         .prepare(
           `UPDATE workbench_webauthn_registrations SET used_at=?
@@ -434,6 +475,28 @@ export class WorkbenchConfirmationStore {
     return authorization !== null && typeof authorization === "object" && !Array.isArray(authorization)
       ? (authorization as Record<string, unknown>)
       : undefined;
+  }
+
+  /** Only reuse an unsigned locator for the identical owner-reviewed service
+   * snapshot. A committed decision is terminal even while its worker is pending. */
+  pendingServiceConfirmation(input: {
+    merchantId: string; actorId: string; candidateId: string; decision: "approve" | "reject";
+    actionDigest: string; actionSnapshot: Readonly<Record<string, unknown>>;
+  }) {
+    if (input.actionSnapshot.tool !== "kiwi_workbench_service_resume" ||
+        this.readDecision(input.merchantId, input.candidateId, 1)) {
+      throw new WorkbenchConfirmationError("confirmation_expired", "service decision unavailable");
+    }
+    const row = this.db.prepare(
+      `SELECT operation_id, request_ref, expires_at FROM workbench_confirmation_requests
+       WHERE merchant_id=? AND actor_id=? AND candidate_id=? AND decision=? AND action_digest=?
+       AND snapshot_json=? AND approval_generation=1 AND expected_version=1 AND consumed_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+    ).get(input.merchantId,input.actorId,input.candidateId,input.decision,input.actionDigest,
+      JSON.stringify(input.actionSnapshot)) as {operation_id:string;request_ref:string;expires_at:string}|undefined;
+    const now = Date.parse(this.now());
+    if (!row || !(Date.parse(row.expires_at) > now && Date.parse(row.expires_at) <= now + 300000)) return;
+    return {operation_id:row.operation_id,request_ref:row.request_ref,expires_at:row.expires_at};
   }
 
   createRequest(input: {

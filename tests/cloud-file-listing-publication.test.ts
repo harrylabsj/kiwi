@@ -28,7 +28,6 @@ import { publicKeyThumbprint, jwkThumbprint } from "../src/trust/binding/thumbpr
 import {
   createFileListingPublicationService,
 } from "../src/cloud/file-listing-publication.js";
-import { createFileProductSource } from "../src/cloud/product-source.js";
 import { findFileProductQaSku, readPublishedCloudProduct } from "../src/cloud/public-product-qa.js";
 import type { AgentProfile } from "../src/config/profile.js";
 import { testProfile, testBuyerProfile } from "./helpers.js";
@@ -43,6 +42,14 @@ import { KiwiCatalogMerchantIndex } from "../src/buyer-core/merchant-index.js";
 import { KiwiBuyerService } from "../src/buyer-core/service.js";
 import { TaskApprovalStore } from "../src/buyer-core/store.js";
 import { buildKiwiTools } from "../src/mcp/tools.js";
+
+import { signedListingDigest } from "../src/cloud/listing-publisher.js";
+import { productRevision } from "../src/cloud/product-edit.js";
+import { createProductPublisher, excelBatchDigest } from "../src/cloud/merchant-excel.js";
+import { createFileProductSource, loadProductTableSnapshot } from "../src/cloud/product-source.js";
+import { readSelectedWorkbook, publishSelectedWorkbook } from "../src/workbuddy-adapter/publish-excel.js";
+import { singleSheetXlsx, columnName, xmlEscape } from "../src/fs/office-xml.js";
+import { DEFAULT_TRADE_PLATFORM_RULES } from "../src/handoff/trade-platform-rules.js";
 
 const CATALOG = "https://catalog.example";
 const ORIGIN = "https://shop.example";
@@ -312,6 +319,487 @@ function newService(
 }
 
 const SEL = (sku: string, category = "widgets") => ({ sku, category });
+
+function excelFixture(now = () => new Date()) {
+  const fixture = createFixture();
+  const original = productTable(OWNER);
+  const first = {...original.products[0],stock:9,category:"tools"};
+  const table = {...original,merchant_id:MERCHANT,products:[first,original.products[1]]};
+  writeFileSync(fixture.productsFile,JSON.stringify(table));
+  const makeBoth = () => createProductPublisher({
+    merchantId:OWNER, dataDir:fixture.dataDir, productsFile:fixture.productsFile,
+    publication:newService(fixture,{discoveryOnly:true,now}), operating:()=>true,now,
+    refreshRules:async()=>DEFAULT_TRADE_PLATFORM_RULES,
+  });
+  const file = path.join(fixture.dataDir,"五金 商品.xlsx");
+  const save = (grid:string[][]) => {
+    const rows = grid.map((cells,r) => '<row r="'+(r+1)+'">'+cells.map((value,c)=>
+      '<c r="'+columnName(c)+(r+1)+'" t="inlineStr"><is><t>'+xmlEscape(value)+'</t></is></c>').join("")+'</row>').join("");
+    writeFileSync(file,singleSheetXlsx("商品",'<worksheet><sheetData>'+rows+'</sheetData></worksheet>'));
+    return readSelectedWorkbook(file);
+  };
+  const read = () => loadProductTableSnapshot(fixture.productsFile,OWNER).records;
+  return {fixture,makeBoth,make:()=>makeBoth().publishExcel,receipt:()=>makeBoth().excelReceipt,retry:()=>makeBoth().retryExcel,edit:()=>makeBoth().editProduct,renew:()=>makeBoth().renewProduct,read,save,file};
+}
+
+describe("商品资料续期",()=>{
+  it("原资料已过期时从店铺当前时间起算，原价格库存及私有资料不变。重启后原请求不叠加",async()=>{
+    let time=Date.now();
+    const {fixture,read,renew}=excelFixture(()=>new Date(time));
+    const table=JSON.parse(readFileSync(fixture.productsFile,"utf8"));
+    table.products[0].valid_until=new Date(time-86400000).toISOString();
+    writeFileSync(fixture.productsFile,JSON.stringify(table));
+    const [old,other]=read();
+    const authority=createFileProductSource({file:fixture.productsFile,merchantId:OWNER,now:()=>time});
+    expect(authority.describeSku("SKU-A")).toMatchObject({available:false,code:"PRODUCT_EXPIRED"});
+    const args={sku:"SKU-A",expected_revision:productRevision(OWNER,old!),extend_days:30};
+    const result=await renew()(args,"alice");
+    const until=new Date(time+30*86400000).toISOString();
+    expect(result).toMatchObject({status:"succeeded",replay:false,published:0,catalog_sync:"not_needed",
+      renewal:{prior:old!.valid_until,valid_until:until,paused:false}});
+    expect(read()[0]).toEqual({...old,valid_until:until,updated_at:new Date(time).toISOString()});
+    expect(read()[1]).toEqual(other);
+    expect(authority.describeSku("SKU-A")).toEqual({available:true});
+    expect(JSON.stringify(result)).not.toContain(NOTE_MARKER);
+    const saved=readFileSync(fixture.productsFile);
+    time+=60000;
+    expect(await renew()(args,"alice")).toEqual({...result,replay:true});
+    expect(await renew()({...args,extend_days:31},"alice")).toMatchObject({code:"PRODUCT_CHANGED"});
+    expect(await renew()(args,"bob")).toMatchObject({code:"PRODUCT_CHANGED"});
+    expect(readFileSync(fixture.productsFile)).toEqual(saved);
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+    expect(fixture.fetchCalls.every(r=>r.method==="GET")).toBe(true);
+  });
+  it("模拟续期写表后进程退出。恢复时核对同一回执，不重复延长或创建发布草稿",async()=>{
+    const {fixture,read,renew}=excelFixture();
+    const original=loadProductTableSnapshot(fixture.productsFile,OWNER).digest;
+    const args={sku:"SKU-A",expected_revision:productRevision(OWNER,read()[0]!),extend_days:14};
+    const receipt=await renew()(args,"owner");
+    expect(receipt.status).toBe("succeeded");
+    const file=path.join(fixture.dataDir,"excel-publications",receipt.operation+".json");
+    const journal=JSON.parse(readFileSync(file,"utf8"));
+    writeFileSync(file,JSON.stringify({...journal,preparing:original}));
+    const saved=readFileSync(fixture.productsFile);
+    expect(await renew()(args,"owner")).toEqual({...receipt,replay:true});
+    expect(JSON.parse(readFileSync(file,"utf8"))).not.toHaveProperty("preparing");
+    writeFileSync(file,JSON.stringify({...journal,privateOnly:false}));
+    expect(await renew()(args,"owner")).toMatchObject({status:"unknown"});
+    expect(readFileSync(fixture.productsFile)).toEqual(saved);
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+  it("有效商品从原截止起算。允许带时区的绝对截止，拒绝缩短有效期或混入其他操作",async()=>{
+    const {fixture,read,renew,edit}=excelFixture();
+    const old=read()[0]!;
+    const prior={sku:old.sku,expected_revision:productRevision(OWNER,old)};
+    const saved=readFileSync(fixture.productsFile);
+    for(const more of [{extend_days:0},{extend_days:1.5},{extend_days:-1},{extend_days:"30"},{valid_until:"2031-02-29T12:00:00Z"},
+      {valid_until:"2031-02-17"},{valid_until:"2031-01-01T00:00:00+14:30"},{extend_days:30,price:12},
+      {extend_days:30,valid_until:"2033-06-20T10:00:00Z"},{extend_days:30,retry_failed:true},{extend_days:30,merchant_id:"other"}])
+      expect(await renew()({...prior,...more},"owner")).toMatchObject({status:"invalid"});
+    expect(await edit()({...prior,changes:{valid_until:"2031-01-01T00:00:00Z"}},"owner")).toMatchObject({status:"invalid"});
+    for(const valid_until of [old.valid_until,"2029-03-01T15:45:03Z"])
+      expect(await renew()({...prior,valid_until},"owner")).toMatchObject({code:"RENEWAL_MUST_EXTEND"});
+    expect(readFileSync(fixture.productsFile)).toEqual(saved);
+    const result=await renew()({...prior,extend_days:1},"owner");
+    expect(result).toMatchObject({status:"succeeded",renewal:{valid_until:"2030-01-02T00:00:00.000Z"}});
+    const next=await renew()({...prior,expected_revision:result.revision,valid_until:"2030-04-01T08:00:00+08:00"},"owner");
+    expect(next).toMatchObject({status:"succeeded",renewal:{valid_until:"2030-04-01T00:00:00.000Z"}});
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+  it.each(["withdrawn","paused","governance","duplicate","wrong-store","sample"])("下架商品续期不恢复，遇到不一致时停止 %s",async mode=>{
+    const {fixture,read,renew}=excelFixture();
+    const table=JSON.parse(readFileSync(fixture.productsFile,"utf8"));
+    const row=table.products[0];
+    row.valid_until="2024-01-01T00:00:00.000Z";
+    if(["withdrawn","paused"].includes(mode))row.status="paused";
+    if(mode==="wrong-store")table.merchant_id="other";
+    if(mode==="sample")row.test=true;
+    writeFileSync(fixture.productsFile,JSON.stringify(table));
+    const remote={merchant_id:MERCHANT,owner_agent_id:CATALOG_AGENT,source_product_ref:"SKU-A",listing_type:"product",listing_id:"lst_current",
+      publication_state:mode==="withdrawn"?"WITHDRAWN":"ACTIVE",governance_hold:mode==="governance"?1:0,republish_required:false};
+    const original=fixture.fetchImpl;
+    fixture.fetchImpl=async(input,init)=>new URL(String(input)).pathname.endsWith("/listings")?
+      Response.json({ok:true,slots:{used:2,total:2,enabled:true},results:mode==="duplicate"?[remote,{...remote,listing_id:"lst_other"}]:[remote]}):
+      original(input,init);
+    const saved=readFileSync(fixture.productsFile);
+    const request={sku:"SKU-A",expected_revision:productRevision(OWNER,read()[0]!),extend_days:1};
+    const result=await renew()(request,"owner");
+    if(mode==="withdrawn"){
+      expect(result).toMatchObject({status:"succeeded",renewal:{paused:true}});
+      expect(read()[0]!.status).toBe("paused");
+      expect(createFileProductSource({file:fixture.productsFile,merchantId:OWNER}).describeSku("SKU-A")).toMatchObject({code:"PRODUCT_PAUSED"});
+    }else{
+      expect(result.status).toBe("blocked");
+      expect(readFileSync(fixture.productsFile)).toEqual(saved);
+    }
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+});
+describe("WorkBuddy 单品编辑",()=>{
+  it("仅改价和库存不触发目录写入，保留私有信息，按版本拒绝旧指令",async()=>{
+    const {fixture,edit,read}=excelFixture();
+    const [prior,other]=read();
+    const before=productRevision(OWNER,prior!);
+    const request={sku:"SKU-A",expected_revision:before,changes:{price:"0.29",currency:"CNY",unit:"piece",stock:0}};
+    const result=await edit()(request,"owner");
+    expect(result).toMatchObject({status:"succeeded",catalog_sync:"not_needed",published:0,replay:false});
+    expect(read()[0]).toEqual({...prior,price:0.29,stock:0,updated_at:expect.any(String)});
+    expect(read()[1]).toEqual(other);
+    expect(result.revision).toBe(productRevision(OWNER,read()[0]!));
+    expect(await edit()(request,"owner")).toMatchObject({status:"succeeded",replay:true});
+    expect(await edit()({...request,changes:{stock:2}},"owner")).toMatchObject({code:"PRODUCT_CHANGED"});
+    expect(read()[0]!.stock).toBe(0);
+    expect(await edit()({...request,expected_revision:result.revision,changes:{stock:null}},"owner")).toMatchObject({status:"succeeded"});
+    expect(read()[0]!.stock).toBeUndefined();
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+    expect(JSON.stringify(result)).not.toContain(NOTE_MARKER);
+  });
+  it("仅同步指定商品的公开名称类目，重启后回查原回执",async()=>{
+    const {fixture,edit,read}=excelFixture();
+    const request={sku:"SKU-A",expected_revision:productRevision(OWNER,read()[0]!),changes:{title:"新版商品",category:"工具"}};
+    const result=await edit()(request,"owner");
+    expect(result).toMatchObject({status:"succeeded",published:1});
+    expect(await edit()(request,"owner")).toMatchObject({status:"succeeded",replay:true});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+    expect(fixture.stub.publishCalls[0]!.body).toMatchObject({source_product_ref:"SKU-A",title:"新版商品",category:"工具"});
+    expect(JSON.stringify(fixture.stub.publishCalls)).not.toMatch(/stock|price|supply_note/);
+    expect(read()[0]!.stock).toBe(9);
+  });
+  it("分店、旧版、禁用商品、币种、单位和未允许字段不符时均不修改",async()=>{
+    const {fixture,edit,read}=excelFixture();
+    const rows=read();
+    const request={sku:"SKU-A",expected_revision:productRevision(OWNER,rows[0]!),changes:{stock:2}};
+    for (const changes of [{},{stock:-1},{status:"active"},{price:19},{price:"1.234",currency:"CNY",unit:"piece"},
+      {price:"20",currency:"CNY",unit:"箱"},{price:"1",currency:"USD",unit:"piece"},{title:""},{test:false},{supply_note:"override"}]){
+      expect(["invalid","blocked"]).toContain((await edit()({...request,changes},"owner")).status);
+    }
+    for (const patch of [{sku:"SKU-B"},{sku:"missing"},{merchant_id:"other"},{expected_revision:productRevision("other",rows[0]!)}]){
+      expect(["invalid","blocked"]).toContain((await edit()({...request,...patch},"owner")).status);
+    }
+    expect(read()).toEqual(rows);
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+  });
+  it("公开同步未确认时不回滚本店数据，也不重复发送",async()=>{
+    const {fixture,edit,read}=excelFixture();
+    const request={sku:"SKU-A",expected_revision:productRevision(OWNER,read()[0]!),changes:{title:"待核对商品"}};
+    fixture.stub.failSku["SKU-A"]={status:503};
+    expect(await edit()(request,"owner")).toMatchObject({status:"pending",saved:true});
+    expect(await edit()({...request,retry_failed:true},"owner")).toMatchObject({status:"pending",replay:true});
+    expect(read()[0]!.title).toBe("待核对商品");
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+});
+
+describe("WorkBuddy 商家 Excel 发布",()=>{
+  it("跨批次保留未确认行，旧预览和失败单不冒充发送；同原店只补记唯一可核实结果", async()=>{
+    const {fixture,make,save}=excelFixture();
+    const sheet=save([["商品名","单价","类目","SKU"],["木工锯","19.90","工具","TOOL-Q"]]);
+    const sku=sheet.fields.includes("sku")?"TOOL-Q":"";
+    expect(sku).toBe("TOOL-Q");
+    fixture.stub.failSku[sku]={status:503};
+    const pending=await make()({sheet},"owner");
+    expect(pending.status).toBe("pending");
+    const job=JSON.parse(readFileSync(path.join(fixture.dataDir,"excel-publications",pending.operation+".json"),"utf8"));
+    const draft=JSON.parse(readFileSync(path.join(fixture.dataDir,"listing-publication","drafts",job.draft.id+".json"),"utf8"));
+    const actual=draft.items[0].listing_digest.slice(7);
+    let rows:Record<string,unknown>[]=[];
+    let signals=0;
+    const service=()=>newService(fixture,{discoveryOnly:true,reserveTest:()=>{},fetchImpl:async(url,init)=>{
+      if(String(url).includes("/listings?"))return Response.json({ok:true,results:rows});
+      if(String(url).includes("launch-signals")){signals++;return Response.json({ok:true});}
+      return fixture.fetchImpl(url,init);
+    }});
+    const row={listing_type:"product",listing_id:"lst_original",source_product_ref:sku,listing_digest:actual,
+      publication_state:"ACTIVE",owner_agent_id:CATALOG_AGENT,merchant_id:MERCHANT,governance_hold:0,republish_required:false};
+    const preview=await service().preview([SEL("SKU-A")],"owner");
+    const check=async(reconcile=true)=>service().reviewPublications("owner",reconcile);
+    expect(await check(false)).toMatchObject({status:"pending",pending_batches:1,uncertain_items:1,open_previews:1,
+      examples:[{kind:"excel",uncertain_rows:[2],unsent_rows:[]}]});
+    for(const other of [[row,row],[{...row,governance_hold:1}],[{...row,republish_required:true}],
+      [{...row,listing_digest:"0".repeat(64)}],[{...row,publication_state:"WITHDRAWN"}]]){
+      rows=other;
+      expect(await check()).toMatchObject({status:"pending",recovered_items:0});
+    }
+    rows=[row];
+    expect(await service().reviewPublications("another",true)).toEqual({status:"unverified",code:"CHECK_PUBLICATION_HISTORY"});
+    expect(await check(false)).toMatchObject({status:"pending",uncertain_items:1});
+    const report=await check();
+    expect(report).toMatchObject({status:"pending",uncertain_items:0,open_previews:1,recovered_items:1});
+    expect(JSON.stringify(report)).not.toMatch(/TOOL-Q|木工锯|lst_original|flp_/);
+    expect((await service().getDraft(preview.draft_id,"owner")).receipts[0]?.status).toBe("pending");
+    expect(await check()).toMatchObject({status:"pending",recovered_items:0});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+    expect(signals).toBe(0);
+    fixture.rebind("other-binding");
+    expect(await check()).toMatchObject({status:"unverified"});
+  });
+  it.each(["corrupt","missing","empty"])("历史回执丢失或损坏时不得借续办重复发布 %s",async mode=>{
+    const {fixture,make,save}=excelFixture();
+    const sheet=save([["商品名","单价","类目"],["工具箱","18","工具"]]);
+    const sent=await make()({sheet},"owner");
+    expect(sent.status).toBe("succeeded");
+    const journal=JSON.parse(readFileSync(path.join(fixture.dataDir,"excel-publications",sent.operation+".json"),"utf8"));
+    const file=path.join(fixture.dataDir,"listing-publication","receipts",journal.draft.id+".receipts.json");
+    if(mode==="missing")rmSync(file);
+    else if(mode==="corrupt")writeFileSync(file,"{");
+    else writeFileSync(file,JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),items:{}}));
+    expect((await newService(fixture,{discoveryOnly:true}).reviewPublications("owner",true)).status).toBe("unverified");
+    expect((await make()({sheet,retry_failed:true},"owner")).status).toBe("unknown");
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+  it("首批保护在云端再次核对空店，历史查单只校验原草稿，不写表或重发",async()=>{
+    const {fixture,make,receipt,save}=excelFixture();
+    const sheet=save([["商品名","单价","类目","成本"],["白色胶带","19.90","耗材","PRIVATE"]]);
+    const batch=excelBatchDigest(sheet,false);
+    const before=readFileSync(fixture.productsFile);
+    expect(await make()({sheet,first_batch:true,update_existing:true},"alice")).toMatchObject({status:"invalid"});
+    expect(await make()({sheet,first_batch:true},"alice")).toMatchObject({code:"CHECK_EXISTING_PRODUCTS",saved:false});
+    expect(await receipt()({batch},"alice")).toMatchObject({status:"unknown"});
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+    expect(readFileSync(fixture.productsFile)).toEqual(before);
+    const published=await make()({sheet},"alice");
+    expect(published.status).toBe("succeeded");
+    const saved=readFileSync(fixture.productsFile);
+    expect(await receipt()({batch},"bob")).toMatchObject({status:"unknown"});
+    expect(await receipt()({batch:excelBatchDigest(sheet,true)},"alice")).toMatchObject({status:"unknown"});
+    expect(await receipt()({batch,retry_failed:true},"alice")).toMatchObject({status:"invalid"});
+    expect(await receipt()({batch:"../wrong"},"alice")).toMatchObject({status:"invalid"});
+    const historical=await receipt()({batch},"alice");
+    expect(published.rows).toEqual([{row:2,status:"succeeded",action:"added",visibility:"unknown"}]);
+    expect(historical).toMatchObject({status:"succeeded",historical:true,operation:published.operation});
+    expect(historical.rows).toEqual([{row:2,status:"succeeded",action:"added"}]);
+    expect(historical).not.toHaveProperty("visibility_checked_at");
+    expect(JSON.stringify(historical)).not.toMatch(/PRIVATE|白色胶带|19\.90/);
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+    expect(readFileSync(fixture.productsFile)).toEqual(saved);
+  });
+  it("本地 xlsx 仅上传商品列，两件变三件，签名发布后重启再发不增写",async()=>{
+    const {fixture,make,read,save,file}=excelFixture();
+    const old=read();
+    const sheet=save([["商品名","单价","类目","成本","内部备注"],["钢卷尺","19.90","测量工具","SECRET-COST","SECRET-MEMO"]]);
+    expect(sheet.ignored).toBe(2);
+    expect(JSON.stringify(sheet)).not.toContain("SECRET");
+    const send=()=>publishSelectedWorkbook(file,false,{
+      ensureToken:async()=>({scope:["merchant:read","merchant:excel-publish"]}),
+      clientFor:async()=>({
+        listTools:async()=>[{name:"kiwi_merchant_publish_excel"}],
+        callTool:async(name,args)=>{
+          expect(name).toBe("kiwi_merchant_publish_excel");
+          expect(JSON.stringify(args)).not.toContain(file);
+          return {text:"",isError:false,structuredContent:await make()(args,"alice")};
+        },
+      }),
+    });
+    expect(await send()).toMatchObject({status:"succeeded",published:1,ignored_columns:2,rows:[{row:2,action:"added"}],
+      buyer_search:{row:2,state:"unknown"}});
+    expect(fixture.fetchCalls.some(fc=>fc.path.includes("inquiries"))).toBe(false);
+    expect(read().slice(0,2)).toEqual(old);
+    expect(read()).toHaveLength(3);
+    const product=read()[2]!;
+    expect(product).toMatchObject({title:"钢卷尺",currency:"CNY",unit:"件",price:19.9,category:"测量工具"});
+    expect(product.stock).toBeUndefined();
+    const quote = createFileProductSource({file:fixture.productsFile,merchantId:OWNER});
+    expect(await quote.source.getProduct(product.sku)).toMatchObject({price:19.9,title:"钢卷尺"});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+    expect(fixture.stub.publishCalls[0]!.body).toMatchObject({source_product_ref:product.sku,title:"钢卷尺"});
+    expect(JSON.stringify(fixture.stub.publishCalls)).not.toMatch(/19\.9|SECRET|supply_note|stock|price/);
+    expect(await send()).toMatchObject({status:"succeeded",replay:true});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+    expect(read()).toHaveLength(3);
+  });
+  it("更新需显式指定，库存留空保留、零值落盘，未列出的商品不变",async()=>{
+    const {make,save,read}=excelFixture();
+    const old=read();
+    const sheet=save([["SKU","商品名","单价","库存"],["SKU-A","Widget Alpha","29.50",""]]);
+    const publish=make();
+    expect(await publish({sheet},"alice")).toMatchObject({status:"invalid"});
+    expect(read()).toEqual(old);
+    expect(await publish({sheet,update_existing:true},"alice")).toMatchObject({status:"succeeded"});
+    expect(read()[0]).toMatchObject({price:29.5,stock:9,unit:"piece",moq:2,supply_note:old[0]!.supply_note});
+    expect(read()[1]).toEqual(old[1]);
+    sheet.rows[0]![3]="0";
+    expect(await publish({sheet,update_existing:true},"alice")).toMatchObject({status:"succeeded"});
+    expect(read()[0]!.stock).toBe(0);
+  });
+  it("整批拦截重号、空价格、暂停商品和超额，新品无类目标为未分类",async()=>{
+    const {make,save,read,fixture}=excelFixture();
+    const old=read();
+    const publish=make();
+    const run=(grid:string[][]) => publish({sheet:save(grid),update_existing:true},"alice");
+    expect(await run([["商品名","价格"],["商品一","1"],["商品一","2"]])).toMatchObject({status:"invalid"});
+    expect(await run([["商品名","价格"],["商品二",""]])).toMatchObject({status:"invalid"});
+    expect(await run([["SKU","商品名","价格"],["SKU-B","暂停项","10"]])).toMatchObject({code:"LISTING_CONFLICT"});
+    expect(await run([["商品名","价格"],...["甲","乙","丙","丁"].map(t=>[t,"5"])])).toMatchObject({code:"CAPACITY_EXCEEDED"});
+    expect(read()).toEqual(old);
+    expect(fixture.stub.publishCalls).toHaveLength(0);
+    expect(await run([["商品名","价格"],["商品三","5"]])).toMatchObject({status:"succeeded"});
+    expect(read()[2]!.category).toBe("未分类");
+  });
+  it("整批 100 行逐项核对公开版本。移走文件后重查，分页中断不损坏原回执，不重发或询价",async()=>{
+    const {make,receipt,fixture,file,save}=excelFixture();
+    const sheet=save([["商品编号","商品名","单价","进价"],...Array.from({length:100},(_,i)=>["REF"+i,"名称"+i,"17.80","13.55"])]);
+    const batch=excelBatchDigest(sheet,false);
+    const original=fixture.fetchImpl;
+    let state="ok",searches=0;
+    const sent:string[]=[];
+    fixture.fetchImpl=async(input,init)=>{
+      const url=new URL(String(input));
+      if(init?.method==="POST")sent.push(url.pathname);
+      if(url.pathname.endsWith("/listings"))return Response.json({ok:true,slots:{used:2,total:200,enabled:true},results:[],next_cursor:null});
+      if(url.pathname!=="/v1/listings/search")return original(input,init);
+      searches++;
+      const offset=url.searchParams.get("cursor")==="next"?50:0;
+      if(state==="broken"&&offset)return new Response(null,{status:503});
+      const when=new Date().toISOString();
+      const results=fixture.stub.publishCalls.slice(offset,offset+50).map(({body},i)=>({
+        listing:{...body,listing_id:"lst_flp_"+(offset+i+1),listing_digest:signedListingDigest(body).slice(7),
+          publication_state:"ACTIVE",listing_freshness_state:"FRESH",published_at:when,updated_at:when,fresh_until:"2030-01-01"},
+        merchant:{merchant_id:MERCHANT,display_name:"Fixture"},
+        agent:{catalog_agent_id:CATALOG_AGENT,verification_level:"commerce_verified",freshness_state:"fresh",administrative_state:"active"},
+        authority:"discovery_projection",requires_direct_confirmation:true,listing_freshness_state:"FRESH",
+      }));
+      if(offset&&state==="changed"){
+        results[0]!.listing.listing_digest="c".repeat(64);
+        results.pop();
+      }
+      if(offset&&state==="switch")fixture.rebind("different");
+      return Response.json({ok:true,results:results.reverse(),next_cursor:offset?"":"next"});
+    };
+    const first=await make()({sheet},"alice");
+    expect(first).toMatchObject({published:100,status:"succeeded"});
+    expect((first.rows as {visibility:string}[]).every(r=>r.visibility==="found")).toBe(true);
+    expect(JSON.stringify(first).length).toBeLessThan(12000);
+    expect(searches).toBe(2);
+    const table=readFileSync(fixture.productsFile);
+    rmSync(file);
+    const check=()=>receipt()({batch,verify_visibility:true},"alice");
+    for(const extra of [{verify_visibility:false},{verify_visibility:1},{verify_visibility:true,send:true}])
+      expect(await receipt()({batch,...extra},"alice")).toMatchObject({status:"invalid"});
+    expect(await receipt()({batch,verify_visibility:true},"bob")).toMatchObject({status:"unknown"});
+    expect(await receipt()({batch},"alice")).not.toHaveProperty("visibility_checked_at");
+    expect(searches).toBe(2);
+    state="changed";
+    const changed=await check();
+    expect(changed).toMatchObject({published:100,historical:true});
+    expect((changed.rows as {visibility:string}[]).filter(r=>r.visibility!=="found")).toMatchObject([
+      {row:52,visibility:"changed"},{row:101,visibility:"not_found"}]);
+    expect(JSON.stringify(changed)).not.toMatch(/REF|名称|(?:[:"]13\.55[,}"]|":13\.55)|lst_flp_|private-grant/);
+    state="broken";
+    const failed=await check();
+    expect(failed).toMatchObject({published:100,status:"succeeded"});
+    expect((failed.rows as {visibility:string}[]).every(r=>r.visibility==="unknown")).toBe(true);
+    state="switch";
+    const switched=await check();
+    expect((switched.rows as {visibility:string}[]).every(r=>r.visibility==="unknown")).toBe(true);
+    expect(fixture.stub.publishCalls).toHaveLength(100);
+    expect(sent.every(path=>path==="/v1/listings/publish")).toBe(true);
+    expect(readFileSync(fixture.productsFile)).toEqual(table);
+  },20000);
+  it("原表移走后只续办指定的失败行。成功、结果未知、其他店主及失效回执不会派发",async()=>{
+    const {make,save,receipt,retry,fixture,file}=excelFixture();
+    const sheet=save([["商品编号","商品名","价格"],["NEW-1","商品甲","1"],["NEW-2","商品乙","2"],["NEW-3","商品丙","3"]]);
+    sheet.numbers=[3,7,12];
+    const batch=excelBatchDigest(sheet,false);
+    fixture.stub.failSku["NEW-2"]={status:410,code:"LISTINGS_CAPACITY_EXCEEDED"};
+    fixture.stub.failSku["NEW-3"]={status:503};
+    const initial=await make()({sheet},"alice");
+    expect(initial).toMatchObject({status:"partial",published:1,failed:1,pending:1});
+    const table=readFileSync(fixture.productsFile);
+    rmSync(file);
+    const reviewed=await receipt()({batch},"alice");
+    expect(reviewed.retry_ref).toMatch(/^[a-f0-9]{64}$/);
+    const original={batch,operation:initial.operation,retry_ref:reviewed.retry_ref,rows:[7]};
+    for(const rows of [[3],[12],[7,12],[2],[3,7]]){
+      expect(await retry()({...original,rows},"alice")).toMatchObject({code:"ONLY_FAILED_ROWS"});
+    }
+    for(const rows of [[],[7,7],[12,7],[3.5],["7"]]){
+      expect(await retry()({...original,rows},"alice")).toMatchObject({status:"invalid"});
+    }
+    expect(await retry()({...original,update_existing:true},"alice")).toMatchObject({status:"invalid"});
+    expect(await retry()(original,"bob")).toMatchObject({status:"unknown"});
+    expect(await retry()({...original,operation:"0".repeat(64)},"alice")).toMatchObject({status:"blocked"});
+    expect(fixture.stub.publishCalls).toHaveLength(3);
+    // The same failure code on another attempt must still invalidate the old review.
+    const repeated=await Promise.all([retry()(original,"alice"),retry()(original,"alice")]);
+    expect(repeated.filter(r=>r.retried_rows)).toHaveLength(1);
+    expect(fixture.stub.publishCalls).toHaveLength(4);
+    delete fixture.stub.failSku["NEW-2"];
+    const next=await receipt()({batch},"alice");
+    expect(next.retry_ref).not.toBe(reviewed.retry_ref);
+    expect(await retry()(original,"alice")).toMatchObject({code:"REVIEW_CURRENT_BATCH"});
+    const result=await retry()({...original,retry_ref:next.retry_ref},"alice");
+    expect(result).toMatchObject({status:"partial",published:2,pending:1,failed:0,retried_rows:[7],
+      rows:[{row:3,status:"succeeded"},{row:7,status:"succeeded"},{row:12,status:"pending"}]});
+    expect(fixture.stub.publishCalls.map(r=>r.body.source_product_ref)).toEqual(["NEW-1","NEW-2","NEW-3","NEW-2","NEW-2"]);
+    expect(fixture.stub.publishCalls[4]?.key).toBe(fixture.stub.publishCalls[1]?.key);
+    expect(readFileSync(fixture.productsFile)).toEqual(table);
+    expect(await receipt()({batch},"alice")).not.toHaveProperty("retry_ref");
+  });
+  it("两行失败仅续办点名行，原草稿过期后仍能查单但不能续办另一行",async()=>{
+    let clock=Date.now();
+    const {make,save,receipt,retry,fixture}=excelFixture(()=>new Date(clock));
+    const sheet=save([["商品编号","商品名","价格"],["NEW-1","商品甲","1"],["NEW-2","商品乙","2"]]);
+    const batch=excelBatchDigest(sheet,false);
+    for(const sku of ["NEW-1","NEW-2"])fixture.stub.failSku[sku]={status:410,code:"LISTINGS_CAPACITY_EXCEEDED"};
+    const initial=await make()({sheet},"alice");
+    const reviewed=await receipt()({batch},"alice");
+    for(const sku of ["NEW-1","NEW-2"])delete fixture.stub.failSku[sku];
+    const original={batch,operation:initial.operation,retry_ref:reviewed.retry_ref,rows:[3]};
+    clock+=14*60000;
+    expect(await retry()(original,"alice")).toMatchObject({published:1,failed:1,retried_rows:[3],
+      rows:[{row:2,status:"failed"},{row:3,status:"succeeded"}]});
+    const latest=await receipt()({batch},"alice");
+    expect(latest.retry_ref).toMatch(/^[a-f0-9]{64}$/);
+    clock+=60000;
+    const after=await receipt()({batch},"alice");
+    expect(after).toMatchObject({published:1,failed:1,historical:true});
+    expect(after).not.toHaveProperty("retry_ref");
+    expect(await retry()({...original,retry_ref:latest.retry_ref,rows:[2]},"alice")).toMatchObject({code:"REVIEW_CURRENT_BATCH"});
+    expect(fixture.stub.publishCalls.map(r=>r.body.source_product_ref)).toEqual(["NEW-1","NEW-2","NEW-2"]);
+  });
+  it("失败项续办不会覆盖变化后的原商品表或使用换绑前的凭据",async()=>{
+    const {make,save,receipt,retry,fixture}=excelFixture();
+    const sheet=save([["商品编号","商品名","价格"],["NEW-1","商品甲","1"]]);
+    const batch=excelBatchDigest(sheet,false);
+    fixture.stub.failSku["NEW-1"]={status:410};
+    const initial=await make()({sheet},"alice");
+    const reviewed=await receipt()({batch},"alice");
+    const original={batch,operation:initial.operation,retry_ref:reviewed.retry_ref,rows:[2]};
+    const before=readFileSync(fixture.productsFile);
+    const table=JSON.parse(before.toString());
+    table.products[0].stock=8;
+    writeFileSync(fixture.productsFile,JSON.stringify(table));
+    expect(await retry()(original,"alice")).toMatchObject({status:"blocked"});
+    writeFileSync(fixture.productsFile,before);
+    fixture.rebind("new-binding");
+    expect(await retry()(original,"alice")).toMatchObject({status:"unknown"});
+    expect(fixture.stub.publishCalls).toHaveLength(1);
+  });
+  it("显式续办只重试明确失败的原商品，变更文件不能当成原单",async()=>{
+    const {make,save,fixture}=excelFixture();
+    const sheet=save([["商品编号","商品名","价格"],["NEW-A","商品甲","1"],["NEW-B","商品乙","2"]]);
+    fixture.stub.failSku["NEW-B"]={status:410,code:"LISTINGS_CAPACITY_EXCEEDED"};
+    expect(await make()({sheet},"alice")).toMatchObject({status:"partial",published:1,failed:1});
+    delete fixture.stub.failSku["NEW-B"];
+    expect(await make()({sheet},"alice")).toMatchObject({status:"partial",replay:true,failed:1});
+    expect(fixture.stub.publishCalls).toHaveLength(2);
+    expect(await make()({sheet,retry_failed:true},"alice")).toMatchObject({status:"succeeded",published:2});
+    expect(fixture.stub.publishCalls.map(c=>c.body.source_product_ref)).toEqual(["NEW-A","NEW-B","NEW-B"]);
+    expect(fixture.stub.publishCalls[1]!.key).toBe(fixture.stub.publishCalls[2]!.key);
+    sheet.rows[0]![2]="10";
+    expect(await make()({sheet,retry_failed:true},"alice")).toMatchObject({code:"NO_ORIGINAL_BATCH"});
+    expect(fixture.stub.publishCalls).toHaveLength(3);
+  });
+  it("响应未知时按原草稿对账，不重复提交，不把部分成功报成全部成功",async()=>{
+    const {make,save,fixture}=excelFixture();
+    const sheet=save([["商品编号","商品名","价格"],["NEW-A","商品甲","1"],["NEW-B","商品乙","2"]]);
+    fixture.stub.failSku["NEW-B"]={status:503};
+    expect(await make()({sheet},"alice")).toMatchObject({status:"partial",published:1,pending:1});
+    expect(await make()({sheet},"alice")).toMatchObject({status:"partial",replay:true,published:1,pending:1});
+    expect(await make()({sheet,retry_failed:true},"alice")).toMatchObject({status:"partial",pending:1});
+    expect(fixture.stub.publishCalls).toHaveLength(2);
+  });
+});
 
 describe("file listing publication core", () => {
   it("单件与批量均拦截测试品、暂停、过期及已撤回的首次上架", async () => {
@@ -1276,5 +1764,104 @@ describe("actual Hermes kiwi_search preserves published marketplace URLs", () =>
       expect(product).not.toHaveProperty("paid");
       expect(requested.sort()).toEqual(["/v1/agents/search","/v1/listings/search","/v1/merchant-publications/search"]);
     } finally { store.close(); }
+  });
+});
+
+describe("会话选择本店已保存、尚未发布的商品",()=>{
+  function savedFixture(){
+    const {fixture,makeBoth}=excelFixture();
+    const table=JSON.parse(readFileSync(fixture.productsFile,"utf8"));
+    const [first]=table.products;
+    const persist=()=>writeFileSync(fixture.productsFile,JSON.stringify(table));
+    for(const [i,sku] of ["SKU-C","SKU-NEW","SKU-OTHER","SKU-NOCAT","SKU-EXPIRED","SKU-TEST","SKU-PAUSED"].entries()){
+      const row={...first,sku,title:"本地新品"+i,supply_note:"private-only",stock:217};
+      if(sku==="SKU-NOCAT") delete row.category;
+      if(sku==="SKU-EXPIRED") row.valid_until="2020-01-01T00:00:00Z";
+      if(sku==="SKU-TEST") row.test=true;
+      if(sku==="SKU-PAUSED")row.status="paused";
+      table.products.push(row);
+    }
+    persist();
+    const list=async (query:Record<string,unknown>={},who="owner")=>makeBoth().savedProducts(query,who);
+    const select=async(sku:string)=>{
+      const page=await list({sku});
+      expect(page.status).toBe("verified");
+      const [item]=page.items as {sku:string;revision:string}[];
+      return {sku:item!.sku,revision:item!.revision};
+    };
+    const publish=(items:unknown[],who="owner")=>makeBoth().publishSaved({items},who);
+    return {fixture,makeBoth,table,persist,list,select,publish};
+  }
+  it("只读筛出没有目录记录的条目，排除在架、暂停和明确撤回，不返回私有值",async()=>{
+    const f=savedFixture();
+    const before=readFileSync(f.fixture.productsFile);
+    const result=await f.list();
+    expect(result).toMatchObject({status:"verified",total:6,count:6,next_cursor:null,items:[
+      {sku:"SKU-NEW",state:"ready"},{sku:"SKU-OTHER",state:"ready"},
+      {sku:"SKU-NOCAT",state:"category_required"},{sku:"SKU-EXPIRED",state:"expired"},
+      {sku:"SKU-TEST",state:"test"},{sku:"SKU-PAUSED",state:"paused"},
+    ]});
+    expect(JSON.stringify(result)).not.toMatch(/private-only|stock|price|supply_note|SKU-C"/);
+    expect(await f.list({title:"本地新品1"})).toMatchObject({total:1,items:[{sku:"SKU-NEW"}]});
+    expect(await f.list({sku:"SKU-C"})).toMatchObject({total:0});
+    expect(readFileSync(f.fixture.productsFile)).toEqual(before);
+    expect(f.fixture.stub.publishCalls).toHaveLength(0);
+  });
+  it("首次按点名编号发布，重启回读、重放和补齐目录类目均不修改原表",async()=>{
+    const f=savedFixture();
+    const before=readFileSync(f.fixture.productsFile);
+    const selected=[await f.select("SKU-NEW"),{...await f.select("SKU-NOCAT"),category:"工具"}];
+    const first=await f.publish(selected);
+    expect(first).toMatchObject({status:"succeeded",published:2,replay:false});
+    expect(f.fixture.stub.publishCalls.map(c=>c.body.source_product_ref)).toEqual(["SKU-NEW","SKU-NOCAT"]);
+    expect(f.fixture.stub.publishCalls[1]?.body.category).toBe("工具");
+    expect(JSON.stringify(f.fixture.stub.publishCalls)).not.toMatch(/private-only|供货|stock|price/);
+    expect(await f.publish(selected)).toMatchObject({status:"succeeded",operation:first.operation,replay:true});
+    const prior=await f.makeBoth().excelReceipt({batch:first.batch},"owner");
+    expect(prior).toMatchObject({status:"succeeded",historical:true,operation:first.operation});
+    expect((await f.makeBoth().excelReceipt({batch:first.batch},"other")).status).toBe("unknown");
+    expect(f.fixture.stub.publishCalls).toHaveLength(2);
+    expect(readFileSync(f.fixture.productsFile)).toEqual(before);
+  });
+  it("旧版本、错人、暂停、缺类目和名额不足都整批拦截",async()=>{
+    const f=savedFixture();
+    const target=await f.select("SKU-NEW");
+    for(const sku of ["SKU-NOCAT","SKU-EXPIRED","SKU-PAUSED","SKU-TEST"]){
+      expect((await f.publish([target,await f.select(sku)])).status).toBe("blocked");
+    }
+    expect((await f.publish([target,target])).status).toBe("invalid");
+    expect((await f.publish([{...target,price:"9"}])).status).toBe("invalid");
+    expect((await f.publish([{...target,category:"其他"}])).status).toBe("blocked");
+    expect((await f.publish([target],"other")).status).toBe("blocked");
+    expect((await f.publish([{...target,sku:"SKU-C"}])).status).toBe("blocked");
+    f.table.products.find((row:{sku:string})=>row.sku===target.sku).stock=99;
+    f.persist();
+    expect(await f.publish([target])).toMatchObject({code:"PRODUCT_CHANGED"});
+    f.table.products.push(...["X1","X2","X3","X4"].map(sku=>({...f.table.products[0],sku,title:sku})));
+    f.persist();
+    const full=await Promise.all(["X1","X2","X3","X4"].map(sku=>f.select(sku)));
+    expect(await f.publish(full)).toMatchObject({code:"CAPACITY_EXCEEDED"});
+    expect(f.fixture.stub.publishCalls).toHaveLength(0);
+  });
+  it("旧草稿和在途商品不改发，明确失败行走原回执及原签名键",async()=>{
+    const f=savedFixture();
+    const draft=newService(f.fixture,{discoveryOnly:true});
+    const first=await f.select("SKU-NEW");
+    await draft.preview([{sku:first.sku,category:"tools"}],"owner");
+    expect((await f.list({sku:first.sku})).items).toMatchObject([{state:"review_required"}]);
+    expect(await f.publish([first])).toMatchObject({code:"CHECK_ORIGINAL_RECEIPT"});
+    const selected=[await f.select("SKU-OTHER"),{...await f.select("SKU-NOCAT"),category:"工具"}];
+    f.fixture.stub.failSku["SKU-OTHER"]={status:503};
+    f.fixture.stub.failSku["SKU-NOCAT"]={status:410};
+    const attempted=await f.publish(selected);
+    expect(attempted).toMatchObject({pending:1,failed:1});
+    const history=await f.makeBoth().excelReceipt({batch:attempted.batch},"owner");
+    const retry={batch:attempted.batch,operation:attempted.operation,retry_ref:history.retry_ref};
+    expect((await f.list({sku:"SKU-OTHER"})).items).toMatchObject([{state:"review_required"}]);
+    expect(await f.makeBoth().retryExcel({...retry,rows:[1]},"owner")).toMatchObject({code:"ONLY_FAILED_ROWS"});
+    delete f.fixture.stub.failSku["SKU-NOCAT"];
+    expect(await f.makeBoth().retryExcel({...retry,rows:[2]},"owner")).toMatchObject({published:1,pending:1});
+    expect(f.fixture.stub.publishCalls).toHaveLength(3);
+    expect(f.fixture.stub.publishCalls[2]?.key).toBe(f.fixture.stub.publishCalls[1]?.key);
   });
 });

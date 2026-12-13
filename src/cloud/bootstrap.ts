@@ -31,6 +31,22 @@
  */
 
 import { createServer, type Server } from "node:http";
+import {createAutoQuoteControl,effectiveQuotePolicy,storeFollowupMode} from "./store-auto-quote.js";
+import {createStoreQuoteTerms} from "./store-quote-terms.js";
+import {createPublicInquiryControl} from "../merchant/public-inquiry.js";
+import {createChatReception} from "../merchant/chat-reception.js";
+import {readApprovalReceipt} from "../merchant/approval-receipt.js";
+import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-review.js";
+import { createStoreBulk } from "./store-bulk.js";
+import { createStorePricing } from "./store-pricing.js";
+import { createProductPublisher } from "./merchant-excel.js";
+import {createActivityManager} from "../mcp/manage-activity.js";
+import { createStoreRecorder,createOrderReceiptCheck } from "../mcp/store-records.js";
+import {storeBindingReference} from "./store-binding-reference.js";
+import {openingId} from "./opening-request.js";
+import {conversationInstall} from "./conversation-install.js";
+import {desktopReadback} from "./desktop-readback.js";
+import { createStoreOpening } from "./store-opening.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -45,13 +61,14 @@ import { NegotiationApprovalStore } from "../a2a/server/negotiation-approvals.js
 import { createNegotiationOps } from "../merchant/negotiation-ops.js";
 import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, createAlipayQrView, hasAlipayReadSignature } from "./alipay-collection-http.js";
 import { ALIPAY_QR_VIEW_PATH } from "../handoff/alipay-qr-request.js";
+import {firstDevice} from "./first-device.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 import { closeDatabase, closeHttpServer, createCleanup, CleanupError } from "../lifecycle/close.js";
 import { A2A_SIGNING_KEY_FILE, loadA2aSigningIdentityFromFile, loadOrCreateA2aSigningIdentity, toJwsSigningIdentity } from "../a2a/signing-key.js";
 import { publicKeyThumbprint } from "../trust/binding/thumbprint.js";
 import { loadProfile, ProfileError } from "../config/profile.js";
-import { createMerchantManagementApiHandler } from "../http/merchant-management/api.js";
+import { createMerchantManagementApiHandler,validStoredCollection } from "../http/merchant-management/api.js";
 import { MerchantWeixinChannel } from "../merchant/weixin-channel.js";
 import { createWorkbenchWeixinOwnerOptions } from "../merchant/weixin-owner-source.js";
 import { WeixinOwnerModelSettings } from "../merchant/weixin-owner-model-settings.js";
@@ -113,6 +130,7 @@ import {
 } from "../merchant-core/ownership/runtime.js";
 import { WORKBENCH_CURRENCY_TABLE_VERSION } from "../merchant/application/money.js";
 import { OnboardingStore } from "./onboarding/store.js";
+import {createStoreQuestions} from "../mcp/store-questions.js";
 import { BuyerFollowups } from "../merchant-core/support/buyer-followups.js";
 import { findFileProductQaSku, readPublishedCloudProduct } from "./public-product-qa.js";
 import { CatalogClient } from "./catalog-client.js";
@@ -163,6 +181,7 @@ import {
   type CloudProductRecord,
 } from "./product-source.js";
 import { runCardPublicationReadiness, runReadiness, type ReadinessInputs, type ReadinessCheckResult, type ReadinessReport } from "./readiness.js";
+import {checkPilotState,evaluateChatPilot,chatPilotPage,pilotTargetsStore,pilotCollectionRevision} from "./chat-pilot.js";
 import { loadOrCreateMerchantIdentity } from "./merchant-identity.js";
 import { MERCHANT_DISPLAY_NAME_PLACEHOLDER, MerchantDisplayNameStore } from "./merchant-display-name.js";
 import { createMerchantConnectionService, MerchantConnectError, type MerchantConnectionService } from "./connect-service.js";
@@ -477,19 +496,64 @@ export async function bootstrapCloudRuntime(
   // 生产禁演示价回退（设计 §10.2）：演示价会让"商品源失联"看起来像有报价。
   assertNoDemoPriceFallback(profile);
   assertDataDirNotClobbered(config.dataDir);
+  const requestedPilot=(options.env??process.env).KIWI_WORKBUDDY_CHAT_PILOT_OWNER?.trim();
+  let installed:ReturnType<typeof conversationInstall>;
+  try{
+    installed=conversationInstall(config,profile);
+  }catch{
+    throw new CloudStartupError("CHAT_INSTALL_STATE_INVALID","新店会话入口与原应用或店铺状态不符，已停止初始化。");
+  }
+  // Never run first-install initialization in a targeted upgrade with missing state.
+  let pilotPrincipal:string|undefined;
+  if(requestedPilot&&!installed){
+    try {
+      if(pilotTargetsStore(config.dataDir,profile.owner_id,requestedPilot))pilotPrincipal=checkPilotState(config,requestedPilot);
+    }catch{
+      throw new CloudStartupError("CHAT_PILOT_STATE_INVALID","会话试点需要原店完整的身份、密钥、授权库、经营库与商品表。");
+    }
+  }
   profile = loadOrCreateMerchantIdentity(config.dataDir, profile, {
     merchantNameNeedsUpdate: config.merchantNameNeedsUpdate,
   });
   let merchantDisplayName: MerchantDisplayNameStore | undefined;
+  let httpReady = false;
+  let startOpeningWhenListening:(()=>void)|undefined;
+  const excelEnabled = ((options.env ?? process.env).KIWI_WORKBUDDY_EXCEL_PUBLISH === "1" ||
+    (config.workbuddyOpening !== undefined && config.workbuddyOpening.runtime_owner === profile.owner_id)) &&
+    Boolean(config.productsFile && config.catalogUrl && !config.sample);
   const publicMerchantName = () => merchantDisplayName?.publicPreview() ?? profile.name;
-  if (config.productsFile !== undefined && !config.sample) {
+  if (!installed&&requestedPilot===profile.owner_id&&(!pilotPrincipal||pilotPrincipal!==profile.agent_id))
+    throw new CloudStartupError("CHAT_PILOT_STATE_INVALID","无法核实原店身份，未进入会话试点。");
+  if (config.productsFile !== undefined && !config.sample && !pilotPrincipal && (!installed||installed.fresh)) {
     ensureInitialEmptyProductTable(config.productsFile, profile.owner_id);
   }
   importAdminBootstrap(config.artifactRoot, config.dataDir, profile, log);
   const serviceState = MutableServiceState.fromDeclared(options.env?.KIWI_CLOUD_SERVICE_STATE);
 
   // 2) 商家面装配（审批/策略/商品/RFQ/工具面）；认证走 OAuth（issuer = 公网 origin）。
+  const recordsEnabled = !config.sample && ((options.env ?? process.env).KIWI_WORKBUDDY_ACTIVITY_RECORD === "1" ||
+    (config.workbuddyOpening !== undefined && config.workbuddyOpening.runtime_owner === profile.owner_id));
   let assembly: MerchantRuntimeAssembly;
+  const signedStoreEnabled=excelEnabled && config.a2aAuth.mode==="signature" && config.publicOrigin.startsWith("https://");
+  const followupMode=storeFollowupMode(
+    options.env?.KIWI_BUYER_FOLLOWUPS??process.env.KIWI_BUYER_FOLLOWUPS, !!installed, signedStoreEnabled,
+  );
+  const followupEnabled=!!followupMode;
+  const productQaEnabled=(options.env?.KIWI_BUYER_PRODUCT_QA??process.env.KIWI_BUYER_PRODUCT_QA)==="1";
+  const buyerCases=followupEnabled?new BuyerFollowups(
+    path.join(config.dataDir,"a2a"),profile.owner_id,()=>new Date().toISOString(),followupMode==="quotes",
+  ):undefined;
+  const counterContext=signedStoreEnabled?{
+    owner:profile.agent_id,merchantId:profile.owner_id,
+    queue:NegotiationApprovalStore.forDataDir(config.dataDir),
+    product:(sku:string)=>fileProductSource?.list().find(row=>row.sku===sku),
+    policy:()=>assembly.pricingRuntime.reviewedSnapshot().policy,
+    operating:()=>serviceState.state==="OPERATING",
+  }:undefined;
+  let deviceAccess:ReturnType<typeof firstDevice>|undefined;
+  let publicInquiry:ReturnType<typeof createPublicInquiryControl>|undefined;
+  let receptionControl:ReturnType<typeof createChatReception>|undefined;
+  let counterReview:ReturnType<typeof createCounterReview>|undefined;
   let feedStoreForExecutors: MerchantFeedStore | undefined;
   let grantStoreForExecutors: MerchantGrantStore | undefined;
   let promotionStoreForExecutors: MerchantPromotionStore | undefined;
@@ -498,6 +562,21 @@ export async function bootstrapCloudRuntime(
     (() => Promise<{ ready: boolean; checks: Record<string, { ok: boolean }> }>) | undefined;
   try {
     assembly = await assembleMerchantRuntime({
+      ...(requestedPilot===profile.owner_id&&!installed?{
+        onGrantRotation:(previous:string,current:string)=>desktop.rotate(previous,current),
+      }:{}),
+      excelPublish: excelEnabled,
+      buyerQuestions:signedStoreEnabled&&followupEnabled,
+      quoteTerms:signedStoreEnabled,
+      autoQuote:signedStoreEnabled,
+      productRenewal:signedStoreEnabled,
+      channelRead:signedStoreEnabled,
+      publicInquiry:signedStoreEnabled,
+      receptionControl:signedStoreEnabled,
+      counterReview:signedStoreEnabled,
+      storeActivity: !config.sample,
+      manageActivity: signedStoreEnabled && recordsEnabled,
+      storeRecords: recordsEnabled,
       profile,
       dataDir: config.dataDir,
       host: config.bindHost,
@@ -513,6 +592,7 @@ export async function bootstrapCloudRuntime(
       adminDefaultNext: "/merchant/",
       adminPendingBackLink: { href: "/merchant/", label: "返回商家工作台" },
       extraExecutors: [
+        ...(counterContext?[counterDecisionExecutor(counterContext)]:[]),
         ...createBroadcastExecutors({
           merchantId: profile.owner_id,
           getStore: () => feedStoreForExecutors,
@@ -720,7 +800,11 @@ export async function bootstrapCloudRuntime(
       : {}),
     profile,
     // A2A quotes must use the same effective policy that the workbench updates.
-    merchantPolicy: assembly.currentPolicy,
+    merchantPolicy: signedStoreEnabled ? () => effectiveQuotePolicy(assembly.pricingRuntime, assembly.currentPolicy) : assembly.currentPolicy,
+    usePolicyQuoteTtl:signedStoreEnabled,
+    enforceAutoQuote:signedStoreEnabled,
+    buyerFollowupsEnabled:followupMode,
+    buyerProductQaEnabled:productQaEnabled,
     publicMerchantName,
     advertisedBase: config.publicOrigin,
     a2aPath: CLOUD_A2A_PATH,
@@ -733,7 +817,7 @@ export async function bootstrapCloudRuntime(
     ...(a2aSigningIdentity !== undefined ? { signingIdentity: a2aSigningIdentity } : {}),
     ...(fileProductSource !== undefined ? { productSource: {
       ...fileProductSource.source,
-      ...(process.env.KIWI_BUYER_PRODUCT_QA === "1" && config.catalogUrl !== undefined && !config.sample ? {
+      ...(productQaEnabled && config.catalogUrl !== undefined && !config.sample ? {
         findBuyerQaSku: (question: string) => findFileProductQaSku(fileProductSource, question),
         getPublicProductFacts: readPublishedCloudProduct({
           source: fileProductSource, profile, dataDir: config.dataDir, publicOrigin: config.publicOrigin, catalogUrl: config.catalogUrl,
@@ -835,16 +919,19 @@ export async function bootstrapCloudRuntime(
   //      MerchantApplicationService；权威操作记录落 state.sqlite。管理面未装配
   //      （无 admin 会话）时不挂载——/merchant/api 维持别名/404 旧行为。
   const adminOptions = assembly.serverOptions.admin;
+  let storeActivity: import("../mcp/store-activity.js").StoreActivitySource | undefined;
   const productsFilePath = config.productsFile;
   const applyPolicyOverride = assembly.service.policyApplier;
   const weixinEnv = options.env ?? process.env;
   const modelSettings = new WeixinOwnerModelSettings(profile, config.dataDir, weixinEnv);
+  let chatPilot = !!installed;
   const weixinChannel = adminOptions === undefined ? undefined : new MerchantWeixinChannel({
     dataDir: config.dataDir,
     merchantId: profile.owner_id,
     modelSettings,
     conversation: createWorkbenchWeixinOwnerOptions({
       flag: weixinEnv.KIWI_WEIXIN_OWNER_PREVIEW,
+      conversationEntry: () => chatPilot,
       modelSettings,
       dataDir: config.dataDir,
       adminDir: adminOptions.adminDir,
@@ -931,6 +1018,18 @@ export async function bootstrapCloudRuntime(
         : {}),
     });
     const merchantOperations = new MerchantOperationsSurface({ facade: cloudOperationsFacade });
+    if (!config.sample) storeActivity = {
+      merchantId: profile.owner_id, ownerPrincipalId: profile.agent_id,
+      operations: cloudOperationsFacade, pending: assembly.readPending,
+      orderReceipt:createOrderReceiptCheck(managementDb,profile.owner_id,profile.agent_id),
+      ...(signedStoreEnabled&&recordsEnabled ? {manage:createActivityManager({
+        db:managementDb,operations:cloudOperationsFacade,ownerPrincipalId:profile.agent_id,governance:governanceRuntime,
+        product:sku=>fileProductSource?.list().find(p=>p.sku===sku),
+      })}:{}),
+      ...(recordsEnabled ? {record:createStoreRecorder({
+        db:managementDb,operations:cloudOperationsFacade,ownerPrincipalId:profile.agent_id,governance:governanceRuntime,
+      })} : {}),
+    };
     if (governanceRuntime?.active === true) {
       customerDataMaintenance = new CustomerDataMaintenance({
         merchantId: profile.owner_id,
@@ -1000,6 +1099,15 @@ export async function bootstrapCloudRuntime(
         },
       });
       const connection = directConnection;
+      const advance = config.workbuddyOpening && productsFilePath ? createStoreOpening({
+        request: config.workbuddyOpening,
+        connection, dataDir: config.dataDir, ownerId: profile.owner_id, origin: config.publicOrigin,
+        currentStoreName: publicMerchantName, operating: () => serviceState.state === "OPERATING",
+        newTable: () => {
+          const table = loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table;
+          return table !== undefined && !table.merchant_id && table.products.length === 0;
+        },
+      }) : () => connection.reconcile();
       let directRunning = false;
       let ticksSincePublishedCheck = 0;
       let lastSummaryPublished = false;
@@ -1013,25 +1121,26 @@ export async function bootstrapCloudRuntime(
           }
           return;
         }
-        if (directRunning) return;
+        if (directRunning || (config.workbuddyOpening && !httpReady)) return;
         // 审查 P2：published 会话每 5s 无条件打一次 Catalog 公开读（约 17k/天）。
         // 已发布稳定后降为 60s 复查一次；onboarding（preparing/authorized/bound）
         // 仍按 5s 推进。显式 reconcile（用户操作）不受此节流影响。
         ticksSincePublishedCheck += 1;
         if (lastSummaryPublished && ticksSincePublishedCheck < 12) return;
         directRunning = true;
-        directConnectionWork = connection.reconcile()
+        directConnectionWork = advance()
           .then((summary) => {
             lastSummaryPublished = summary.status === "published";
             ticksSincePublishedCheck = 0;
           })
-          .catch(() => log("[kiwi-cloud] 目录连接暂未完成，请在工作台查看状态。\n"))
+          .catch(() => log("[kiwi-cloud] 目录连接尚待核验，请按原店铺查询开通进度。\n"))
           .finally(() => { directRunning = false; });
       };
       whenManagedRuntimeActive(() => {
         directConnectionTimer = setInterval(tickConnection, 5_000);
         directConnectionTimer.unref();
-        tickConnection();
+        if(config.workbuddyOpening&&!httpReady)startOpeningWhenListening=tickConnection;
+        else tickConnection();
       });
     }
     catalogMerchantIdForProducts = () => {
@@ -1139,6 +1248,57 @@ export async function bootstrapCloudRuntime(
       });
     }
     const workbenchConfirmations = new WorkbenchConfirmationStore({ db: managementDb });
+    if(signedStoreEnabled&&directConnection&&productsFilePath){
+      const connection=directConnection;
+      deviceAccess=firstDevice({
+        file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
+        dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
+        merchantId:profile.owner_id,actorId:profile.agent_id,confirmations:workbenchConfirmations,
+        currentBinding:async()=>{
+          const active=await connection.getVerifiedBinding();
+          if(!active?.cardRevision||active.runtimeOrigin!==config.publicOrigin||
+             active.keyThumbprint!==publicKeyThumbprint(signingIdentity.publicKeyPem)||
+             !(Date.parse(active.expiresAt)>Date.now())||
+             loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
+            return;
+          return storeBindingReference(active);
+        },
+      });
+    }
+    if(signedStoreEnabled && storeActivity && fileProductSource){
+      const db=managementDb;
+      storeActivity.approval=(id)=>{
+        const candidate=adminOptions.surface.getCandidate?.(id);
+        if(!candidate||candidate.candidate_id!==id)throw Error("Unknown approval");
+        return readApprovalReceipt(db,profile.owner_id,profile.agent_id,candidate);
+      };
+    }
+    const managementOperations = new MerchantManagementOperationStore({ db: managementDb });
+    if(signedStoreEnabled&&directConnection){
+      const connection=directConnection;
+      publicInquiry=createPublicInquiryControl({
+        owner:profile.agent_id,merchantId:profile.owner_id,state:serviceState,readiness,
+        admissionOpen:!config.a2aKillSwitch&&config.a2aAdmission!=="closed",
+        inspect:change=>connection.inspectPublicInquiry(change),
+      });
+    }
+    const resumeDb=managementDb;
+    if(signedStoreEnabled) receptionControl=createChatReception({
+      owner:profile.agent_id,merchantId:profile.owner_id,state:serviceState,core:assembly.service,
+      confirmations:workbenchConfirmations,operations:managementOperations,readiness,
+      resumeReceipt:(id:string)=>{
+        const candidate=assembly.service.getCommand(id);
+        if(!candidate || candidate.tool!=="kiwi_workbench_service_resume" || candidate.risk!=="service_resume")return;
+        return readApprovalReceipt(resumeDb,profile.owner_id,profile.agent_id,candidate);
+      },
+      pendingResumes:()=>assembly.readPending()
+        .filter(candidate=>candidate.tool==="kiwi_workbench_service_resume" && Date.parse(candidate.expires_at)>Date.now())
+        .map(candidate=>{
+          const receipt=readApprovalReceipt(resumeDb,profile.owner_id,profile.agent_id,candidate);
+          return {candidate,decided:"operation_id" in receipt};
+        }),
+    });
+    if(counterContext)counterReview=createCounterReview({...counterContext,core:assembly.service,confirmations:workbenchConfirmations});
     const reconciliationStore = new WorkbenchReconciliationStore({ db: managementDb });
     const clockSafety = new ClockSafetyStore({ db: managementDb, alerts: reconciliationStore });
     const workbenchCursorKey = loadOrCreateFeedCursorKey(config.dataDir);
@@ -1340,6 +1500,7 @@ export async function bootstrapCloudRuntime(
       storeTests = registry;
       filePublication = createFileListingPublicationService({
         discoveryOnly:true, dataDir:config.dataDir, productsFile:productsFilePath, profile,
+        operating:()=>serviceState.state==="OPERATING",
         catalogUrl: config.catalogUrl, publicOrigin:config.publicOrigin,
         platformRules:tradePlatformRulesCache.current(),
         platformRulesProvider: () => tradePlatformRulesCache.current(),
@@ -1353,6 +1514,7 @@ export async function bootstrapCloudRuntime(
       ...(weixinChannel !== undefined ? { weixinChannel } : {}),
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,
+      dialogTools: fileProductSource !== undefined,
       merchantDisplayName: {
         current: () => displayNames.current(),
         needsPublicName: () => publicMerchantName() === MERCHANT_DISPLAY_NAME_PLACEHOLDER,
@@ -1384,6 +1546,7 @@ export async function bootstrapCloudRuntime(
         }),
       }),
       listPending: () => adminOptions.surface.listPending(),
+      reviewProductRejection:(id,actor)=>actor===profile.agent_id?storeActivity?.approval?.(id)?.reject_review:undefined,
       mintCandidateConfirmation: (input) => adminOptions.store.createConfirmation(input),
       executeDecision: async (input) => {
         if (input.approve) {
@@ -1504,7 +1667,7 @@ export async function bootstrapCloudRuntime(
         db: managementDb,
         now: () => new Date().toISOString(),
       }),
-      operations: new MerchantManagementOperationStore({ db: managementDb }),
+      operations: managementOperations,
       // M4 §5.4：开通向导与 /admin/onboarding 读**同一份** OnboardingStore（同一个
       // state.sqlite），不复制状态机。`platformEvidence` 适配器分两种情况：
       //   - 配了 catalog_url（KIWI_CATALOG_URL）：由 Catalog 串联（§4.6/P3）接管
@@ -1548,6 +1711,7 @@ export async function bootstrapCloudRuntime(
         },
       } : {}),
       workbenchConfirmations,
+      webauthnRegistration:deviceAccess?.registration,
       workbenchReconciliation: reconciliationStore,
       workbenchEvents: eventProjectionStore,
       followerSummary: () => followStore.activeCount(profile.owner_id),
@@ -1569,7 +1733,7 @@ export async function bootstrapCloudRuntime(
         : {}),
       // WP11 会话旁观/运营报告：与 A2A 节点同一事实源（<dataDir>/a2a 账本 +
       // stats.sqlite），只读投影，不新增写路径。
-      ...(process.env.KIWI_BUYER_FOLLOWUPS === "1" ? { buyerFollowups: new BuyerFollowups(path.join(config.dataDir, "a2a"), profile.owner_id, () => new Date().toISOString()) } : {}),
+      ...(buyerCases?{buyerFollowups:buyerCases}:{}),
       negotiationObserver: createNegotiationObserver({
         ledgerDir: path.join(config.dataDir, "a2a"),
       }),
@@ -1665,7 +1829,7 @@ export async function bootstrapCloudRuntime(
           if (authorization !== undefined) {
             const action = String(authorization["action"] ?? "");
             const allowed =
-              action === "grants.manage" || action === "service.resume"
+              action === "grants.manage" || action === "service.resume" || action==="counter.decide"
                 ? authorization["actor_id"] === lease.actorId &&
                   authorization["actor_role"] === "owner"
                 : isCurrentGrantAuthorization(grantStore, {
@@ -1777,7 +1941,7 @@ export async function bootstrapCloudRuntime(
       catalogConnection: directConnection !== undefined,
       workbuddyAccess: isWorkbuddyAppOrigin(new URL(config.publicOrigin)),
       weixinChannel: weixinChannel !== undefined,
-      buyerFollowups: process.env.KIWI_BUYER_FOLLOWUPS === "1",
+      buyerFollowups: followupEnabled,
       merchantDisplayNamePlaceholder: MERCHANT_DISPLAY_NAME_PLACEHOLDER,
       alipayQrLimits: { maxBytes: ALIPAY_QR_MAX_BYTES, maxSide: ALIPAY_QR_MAX_SIDE },
     }));
@@ -1810,7 +1974,173 @@ export async function bootstrapCloudRuntime(
   }
 
   // 5) 单端口路由：A2A 面 / 商家面 / 管理面 / 探针，各自鉴权边界不变。
-  const merchantHandler = createMerchantHttpHandler(assembly.serverOptions);
+  // Never opt an existing collection into a cutover just because its store
+  // was selected. Both pins belong to the operator, never an MCP request.
+  const collectionPin=!installed && requestedPilot===profile.owner_id ?
+    (options.env??process.env).KIWI_WORKBUDDY_CHAT_PILOT_COLLECTION_VERSION:undefined;
+  const collectionCheck=collectionPin===undefined?undefined:()=>{
+    if(!managementDb||!collectionStore||!merchantApiHandler||!buyerHandler||
+       !alipayLandingHandler||!alipayQr||config.a2aKillSwitch||!adminOptions||
+       collectionStore.merchantId!==profile.owner_id||!counterContext)return;
+    const current=collectionStore.current();
+    if(!current||current.version!==collectionPin||!validStoredCollection(current))return;
+    if(counterContext.queue.list("approved",true).some(row=>row.alipay_total_minor!==undefined))return;
+    return pilotCollectionRevision(managementDb,profile.owner_id,profile.agent_id,collectionPin);
+  };
+  const weixinPin=!installed && requestedPilot===profile.owner_id ?
+    weixinEnv.KIWI_WORKBUDDY_CHAT_PILOT_WEIXIN_EPOCH:undefined;
+  const weixinCheck=weixinPin===undefined?undefined:()=>{
+    if(!adminOptions||!merchantApiHandler||!weixinChannel)return;
+    return weixinChannel.migrationRevision(profile.agent_id,weixinPin);
+  };
+  const desktop=desktopReadback({
+    collection:collectionCheck,weixin:weixinCheck,
+    dir:config.dataDir,owner:profile.owner_id,principal:profile.agent_id,
+    products:()=>{
+      if(!fileProductSource)throw Error("Product source unavailable");
+      return fileProductSource.list();
+    },
+  });
+  let desktopBinding:import("./connect-service.js").VerifiedBinding|undefined;
+  const evaluatePilot=()=>evaluateChatPilot({
+    collection:collectionCheck,weixin:weixinCheck,
+    config,owner:profile.owner_id,principal:profile.agent_id,requested:installed?undefined:requestedPilot,
+    enabled:signedStoreEnabled&&recordsEnabled&&!!merchantApiHandler&&!!adminOptions,
+    db:managementDb,pending:()=>assembly.readPending().length+
+      (counterContext?.queue.list("pending",true).length??0),state:serviceState.state,
+    binding:async()=>directConnection?.getVerifiedBinding(),
+    desktopReadVerified:(binding)=>{
+      if(!desktop.valid(binding))return false;
+      desktopBinding=binding;
+      return true;
+    },
+    reviewPublications:async(active)=>filePublication?.reviewPublications(profile.agent_id,false,active)??{status:"unverified"},
+    catalogMerchant:()=>productsFilePath?loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id:undefined,
+    ready:async()=> {
+      assembly.pricingRuntime.reviewedSnapshot();
+      return (await readiness()).ready;
+    },
+  });
+  let pilotStatus=await evaluatePilot();
+  if(pilotStatus==="enabled" && weixinPin!==undefined){
+    // Recheck the whole admission after long-poll I/O, including revoked grants and pending approvals.
+    pilotStatus=await weixinChannel?.checkMigrationConnection(profile.agent_id,weixinPin)
+      ? await evaluatePilot() : "protected_channel_in_use";
+  }
+  chatPilot=!!installed||pilotStatus==="enabled";
+  if(requestedPilot&&!installed)log("[kiwi-cloud] chat pilot: "+pilotStatus+"\n");
+  const merchantHandler = createMerchantHttpHandler({
+    ...assembly.serverOptions,
+    ...(installed?{pairing:undefined}:{}),
+    ...(chatPilot&&adminOptions?{admin:{...adminOptions,chatPilot:true,defaultNext:"/"}}:{}),
+    storeActivity,
+    ...(fileProductSource ? { fileProducts: {
+      merchantId: profile.owner_id,
+      ownerPrincipalId: profile.agent_id,
+      ...(signedStoreEnabled&&filePublication ? {reviewPublications:filePublication.reviewPublications} : {}),
+      ...(!chatPilot&&requestedPilot===profile.owner_id&&signedStoreEnabled&&recordsEnabled&&filePublication?{
+        migrationPage:desktop.page,
+        ...(collectionCheck?{migrationCollection:desktop.channel}:{}),
+        ...(weixinCheck?{migrationWeixin:(grant:string,ticket:string)=>desktop.channel(grant,ticket,"weixin")}:{}),
+        verifyMigration:async(args:Record<string,unknown>,grant:string)=>{
+          const active=await directConnection?.getVerifiedBinding();
+          const summary=await directConnection?.getSummary();
+          if(!active||!summary?.published||active.bindingId!==summary.bindingId||active.agentId!==summary.agentId||
+            active.cardRevision!==summary.cardRevision||active.runtimeOrigin!==config.publicOrigin||
+            active.keyThumbprint!==publicKeyThumbprint(signingIdentity.publicKeyPem)||!productsFilePath||
+            serviceState.state!=="OPERATING"||
+            loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
+            return {status:"unverified",code:"CHECK_ORIGINAL_STORE"};
+          return desktop.record(args,grant,active);
+        },
+      }:{}),
+      ...(excelEnabled && filePublication?.visibility ? {visibility:filePublication.visibility} : {}),
+      ...(signedStoreEnabled && merchantApiHandler ? {channelState:(channel:"alipay"|"weixin") => {
+        if(channel==="weixin")return weixinChannel?.connectionState() ?? "unavailable";
+        if(!collectionStore)return "unavailable";
+        return collectionStore.isEnabled()?"enabled":"disabled";
+      }} : {}),
+      publicInquiry,
+      receptionControl,
+      counterReview,
+      ...(signedStoreEnabled&&buyerCases?{questions:createStoreQuestions({
+        queue:buyerCases,merchantId:profile.owner_id,ownerPrincipalId:profile.agent_id,
+      })}:{}),
+      ...(signedStoreEnabled?{autoQuote:createAutoQuoteControl({
+        runtime:assembly.pricingRuntime,owner:profile.agent_id,merchant:profile.owner_id,followups:!!buyerCases,
+      })}:{}),
+      ...(signedStoreEnabled?{quoteTerms:createStoreQuoteTerms({
+        runtime:assembly.pricingRuntime,merchantId:profile.owner_id,ownerPrincipalId:profile.agent_id,
+      })}:{}),
+      ...(excelEnabled ? {bulk:createStoreBulk({
+        runtime:assembly.pricingRuntime,merchantId:profile.owner_id,ownerPrincipalId:profile.agent_id,
+        products:()=>fileProductSource.list(),
+      }),pricing:createStorePricing({
+        runtime:assembly.pricingRuntime,merchantId:profile.owner_id,ownerPrincipalId:profile.agent_id,
+        products:()=>fileProductSource.list(),
+      })}:{}),
+      status: async () => {
+        const activeBinding = signedStoreEnabled ? await directConnection?.getVerifiedBinding().catch(()=>null) : null;
+        const connection = await directConnection?.getSummary().catch(() => undefined);
+        const listing = connection?.published
+          ? await filePublication?.listPublished(profile.agent_id,false,false).catch(() => undefined)
+          : undefined;
+        let productCount: number | null = null;
+        try {
+          await marketplacePlatforms();
+          productCount = fileProductSource.list().length;
+        } catch { /* An unreadable file cannot be reported as an empty shop. */ }
+        const verified=connection?.published&&activeBinding&&activeBinding.runtimeOrigin===config.publicOrigin&&
+          activeBinding.keyThumbprint===publicKeyThumbprint(signingIdentity.publicKeyPem)&&
+          activeBinding.bindingId===connection.bindingId&&activeBinding.agentId===connection.agentId&&
+          activeBinding.cardRevision===connection.cardRevision&&Date.parse(activeBinding.expiresAt)>Date.now();
+        const request=config.workbuddyOpening;
+        const current=request?.runtime_owner===profile.owner_id&&request.origin===config.publicOrigin;
+        const age=request?Date.now()-Date.parse(request.created_at):-1;
+        const waiting=current&&!!connection&&serviceState.state==="OPERATING"&&age>=0&&age<30*60000&&
+          !connection.published&&["idle","awaiting_confirmation","authorized","bound"].includes(connection.status)&&
+          (connection.code===null||connection.code==="CATALOG_RUNTIME_NOT_READY");
+        return {
+          ...(verified&&activeBinding?{binding_ref:storeBindingReference(activeBinding)}:{}),
+          ...(verified&&activeBinding&&installed&&current&&request?{runtime_identity:{
+            agentId:activeBinding.agentId,merchantId:activeBinding.merchantId,bindingId:activeBinding.bindingId,
+            bindingVersion:activeBinding.bindingVersion,keyId:signingIdentity.keyid,publicKeyPem:signingIdentity.publicKeyPem,
+          }}:{}),
+          ...(current&&request?{opening_id:openingId(request),activation_pending:waiting}:{}),
+          ...(verified&&activeBinding&&deviceAccess?{device_state:deviceAccess.status(storeBindingReference(activeBinding))}:{}),
+          store_name: publicMerchantName() ?? null,
+          runtime_version: PRODUCT_VERSION,
+          managed_upgrade_available:!!(upgradeIdentity&&merchantApiHandler),
+          entry_mode:chatPilot?"conversation":"legacy",
+          entry_source:installed?"new_store":chatPilot?"pilot":"legacy",
+          pilot_status:pilotStatus,
+          ...(!chatPilot&&collectionCheck?{migration_collection_required:true}:{}),
+          ...(!chatPilot&&weixinCheck?{migration_weixin_required:true}:{}),
+          ...(signedStoreEnabled && merchantApiHandler ? {
+            channel_pages:{alipay:!!collectionStore,weixin:!!weixinChannel},
+          }:{}),
+          service_state: serviceState.state,
+          connection: connection?.status ?? "unknown",
+          card_published: signedStoreEnabled ? Boolean(verified) : connection?.published ?? null,
+          local_products: productCount,
+          active_products: listing?.results.filter(item => item.publication_state === "ACTIVE").length ?? null,
+          slots: listing?.slots ?? null,
+          pending_approvals: adminOptions ? assembly.readPending().length : null,
+          observed_at: new Date().toISOString(),
+        };
+      },
+      ...(excelEnabled && filePublication && productsFilePath
+        ? createProductPublisher({
+          merchantId: profile.owner_id, dataDir: config.dataDir,
+          productsFile: productsFilePath, publication: filePublication,
+          refreshRules: marketplacePlatforms, operating: () => serviceState.state === "OPERATING",
+        }) : {}),
+      list: async () => {
+        await marketplacePlatforms();
+        return fileProductSource.list();
+      },
+    } } : {}),
+  });
   const router = createCloudRouter({
     a2aHandler: core.server.handler(),
     merchantHandler: merchantHandler.handler,
@@ -1818,9 +2148,16 @@ export async function bootstrapCloudRuntime(
     ...(publicFeedHandler !== undefined ? { publicFeedHandler } : {}),
     ...(buyerHandler !== undefined ? { buyerHandler } : {}),
     ...(alipayLandingHandler !== undefined ? { alipayLandingHandler } : {}),
-    trustedPageHandler: createTrustedWorkbenchPageHandler(),
-    merchantHomePage,
-    ...(weixinChannel !== undefined && merchantApiHandler !== undefined ? { merchantWeixinPage } : {}),
+    trustedPageHandler: createTrustedWorkbenchPageHandler({
+      ...(signedStoreEnabled && merchantApiHandler ? {
+        ...(collectionStore ? {collection:{maxBytes:ALIPAY_QR_MAX_BYTES,maxSide:ALIPAY_QR_MAX_SIDE}} : {}),
+        weixin:!!weixinChannel,
+      } : {}),
+      upgrade: !!(upgradeIdentity&&merchantApiHandler),
+    }),
+    ...(chatPilot?{chatPilotPage}:{merchantHomePage}),
+    automaticOpening:!!installed,
+    ...(!chatPilot && weixinChannel !== undefined && merchantApiHandler !== undefined ? { merchantWeixinPage } : {}),
     readiness,
     a2aPaths: [CLOUD_A2A_PATH],
     // I-01 回显探针：默认关闭；只有显式 KIWI_CLOUD_PROBE_ECHO=1 才挂载。
@@ -1902,6 +2239,21 @@ export async function bootstrapCloudRuntime(
   ]);
   // 6) 严格监听：端口被占用即失败，绝不换端口（T013）。
   try {
+    if(!installed&&pilotStatus!=="enabled"){
+      // Once the old entry has been restored a subsequent migration needs
+      // a new desktop observation. A broken receipt must not disable recovery.
+      try{desktop.leave(requestedPilot!==profile.owner_id||pilotStatus==="desktop_read_required"||
+        pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
+    }
+    if(installed){
+      try{
+        if(!signedStoreEnabled||!recordsEnabled||!merchantApiHandler||!adminOptions||!directConnection||!filePublication)
+          throw Error("Missing conversation support");
+        installed.seal();
+      }catch{
+        throw new CloudStartupError("CHAT_INSTALL_INCOMPLETE","未能核实会话店铺所需的原店数据和权限，已停止启动。");
+      }
+    }
     await new Promise<void>((resolve, reject) => {
       const onError = (err: { code?: string }): void => {
         reject(
@@ -1915,6 +2267,15 @@ export async function bootstrapCloudRuntime(
       server.once("error", onError);
       server.listen(config.port, config.bindHost, () => {
         server.removeListener("error", onError);
+        if(pilotStatus==="enabled"){
+          try{
+            if(!desktopBinding)throw Error("Missing admission");
+            desktop.start(desktopBinding);
+          }catch{
+            reject(new CloudStartupError("DESKTOP_READ_CHANGED","迁移核验已变化，无法确认本店桌面读取能力。"));
+            return;
+          }
+        }
         resolve();
       });
     });
@@ -1924,6 +2285,8 @@ export async function bootstrapCloudRuntime(
     throw err;
   }
 
+  httpReady = true;
+  startOpeningWhenListening?.();
   weixinChannel?.restore();
   const summary = describeCloudConfig(config);
   log(

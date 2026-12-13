@@ -98,11 +98,12 @@ export class TaskRegistry {
    * 用途：区分"**新的**询价"与"**既有**会话的后续消息"——服务暂停/撤回时前者必须
    * 被拒，后者不能被无辜牵连（T012：停止受影响的新询价，不是把所有在途会话掐掉）。
    */
-  findByContextId(contextId: string): A2ATask | undefined {
+  findByContextId(contextId: string, owner?: TaskOwner): A2ATask | undefined {
     const wanted = String(contextId ?? "");
-    if (wanted === "") return undefined;
+    if (wanted === "" || (owner && isAnonymousOwner(owner))) return undefined;
     for (const entry of this.tasks.values()) {
-      if (entry.task.contextId === wanted) return entry.task;
+      if (entry.task.contextId === wanted && (!owner ||
+          (owner.identity === entry.owner.identity && owner.identityVerified === entry.owner.identityVerified))) return entry.task;
     }
     return undefined;
   }

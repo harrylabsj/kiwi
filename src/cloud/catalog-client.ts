@@ -148,6 +148,34 @@ export interface DeviceEnrollmentInput {
   serviceEpoch: number;
   publicPreview: Record<string, unknown>;
   publicProfileRevision: number;
+  /** Only the first-store orchestrator pins a WorkBuddy application to this
+   * public revision. This is a correlation key, not proof of ownership. */
+  openingAppId?: string;
+}
+
+function openingProfileRevision(
+  input: DeviceEnrollmentInput,
+  origin: string,
+  keyThumbprint: string,
+) {
+  if (
+    typeof input.openingAppId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(input.openingAppId) ||
+    input.publicProfileRevision !== 1 ||
+    !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(origin)
+  ) {
+    throw new CatalogClientError("INVALID_INPUT", "首次开店需要原应用和初始公开版本");
+  }
+  // The full request (including this opaque revision) is signed below.
+  return sha256Json({
+    purpose: "kiwi.workbuddy-opening-profile.v1",
+    app_id: input.openingAppId,
+    runtime_origin: origin,
+    key_thumbprint: keyThumbprint,
+    generation: input.generation,
+    service_epoch: input.serviceEpoch,
+    card_digest: sha256Json(input.publicPreview),
+  });
 }
 
 export interface DeviceEnrollmentSession {
@@ -236,7 +264,9 @@ export interface SignedListingPublicationInput {
   bindingId: string;
   idempotencyKey: string;
   listingDigest: string;
-  publicationIntent?: "update_active" | "repair_quarantine";
+  publicationIntent?: "create_only" | "update_active" | "repair_quarantine" | {
+    action:"restore_withdrawn"; listing_id:string; expected_digest:string;
+  };
   listing: Record<string, unknown>;
 }
 
@@ -615,7 +645,9 @@ export class CatalogClient {
         service_epoch: input.serviceEpoch,
       },
       public_preview: input.publicPreview,
-      public_profile_revision: input.publicProfileRevision,
+      public_profile_revision: input.openingAppId === undefined
+        ? input.publicProfileRevision
+        : openingProfileRevision(input, origin, keyThumbprint),
     };
     const nonce = this.nonceFactory();
     const issuedAt = this.now();
@@ -998,7 +1030,7 @@ export class CatalogClient {
   async withdrawSignedListing(
     context: SignedListingContext,
     identity: RuntimeSigningIdentity,
-    input: { listingId: string; idempotencyKey: string },
+    input: { listingId: string; idempotencyKey: string; expectedDigest?:string },
   ): Promise<void> {
     const listingId = String(input.listingId ?? "").trim();
     if (listingId === "" || listingId.includes("/") || listingId.includes("..")) {
@@ -1011,7 +1043,10 @@ export class CatalogClient {
       );
     }
     const path = `/v1/listings/${encodeURIComponent(listingId)}/withdraw`;
-    const body = {};
+    if(input.expectedDigest!==undefined&&!/^[a-f0-9]{64}$/.test(input.expectedDigest)) {
+      throw new CatalogClientError("INVALID_INPUT","Invalid expected listing digest");
+    }
+    const body = input.expectedDigest===undefined?{}:{expected_digest:input.expectedDigest};
     const issuedAt = this.now();
     const jws = signCompactJws(
       {

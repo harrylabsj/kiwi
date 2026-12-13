@@ -254,15 +254,18 @@ function escapeHtml(text: string): string {
 }
 
 /** 登录页（最小可用；与 OAuth 授权页同风格）。 */
-export function renderAdminLoginPage(options: { error?: string; next?: string }): string {
+export function renderAdminLoginPage(options: { error?: string; next?: string;chatPilot?:boolean }): string {
   const error = options.error === undefined ? undefined : escapeHtml(options.error);
   const next = escapeHtml(options.next ?? "/admin/pending");
+  const authorizing = options.next?.startsWith("/oauth/authorize?") === true;
+  const channel = options.next === "/merchant/trusted/collection" || options.next === "/merchant/trusted/weixin" || options.next === "/merchant/trusted/upgrade";
+  const brand = authorizing || channel || options.chatPilot ? "店铺授权" : "商家工作台";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>管理员登录 — Kiwi 商家工作台</title>
+<title>管理员登录 — Kiwi ${brand}</title>
 <style>${MERCHANT_THEME_CSS}
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
   .login-shell { width: 100%; max-width: 430px; }
@@ -280,17 +283,17 @@ export function renderAdminLoginPage(options: { error?: string; next?: string })
 </head>
 <body>
 <main class="login-shell">
-  <div class="brand login-brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">商家工作台</span></div>
+  <div class="brand login-brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">${brand}</span></div>
   <section class="card login-card">
-    <h1>管理员登录</h1>
-    <p class="hint">使用商家管理员口令进入工作台；口令只在本表单中输入，不会出现在地址栏或日志里。</p>
+    <h1>${channel ? "登录原店，继续设置" : authorizing ? "登录原店，继续授权" : "管理员登录"}</h1>
+    <p class="hint">${channel?"只在本页输入店主口令，登录后继续本次设置。请勿在聊天中发送口令。":options.chatPilot&&!authorizing?"请在此页核实店主身份，完成后返回 WorkBuddy 会话。":authorizing ? "登录后可查看并决定是否授权。请只在本页输入本店口令，不要发到聊天中。" : "使用商家管理员口令进入工作台。请只在本页输入口令。"}</p>
     ${error !== undefined ? `<p class="errbox" role="alert">${error}</p>` : ""}
     <form method="post" action="/admin/login">
       <input type="hidden" name="next" value="${next}">
       <label class="login-field" for="admin-password"><span>管理员口令</span><input id="admin-password" type="password" name="password" required autocomplete="current-password"></label>
       <div class="login-actions">
         <button type="submit" class="act primary">登录</button>
-        <a class="muted" href="/merchant/">返回工作台</a>
+        ${channel||authorizing||options.chatPilot ? "" : '<a class="muted" href="/merchant/">返回工作台</a>'}
       </div>
     </form>
   </section>

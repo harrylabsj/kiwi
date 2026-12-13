@@ -66,6 +66,8 @@ export interface WeixinOwnerConversationOptions {
   inventory?: (sku: string) => Promise<OwnerInventoryObservation>;
   /** 已配置且可信的工作台 origin（不是请求的 Host）。 */
   workbenchOrigin: string;
+  /** 按本店实际入口生成引导，不改变预览和私聊授权。 */
+  conversationEntry?: () => boolean;
   timeZone?: string;
   /** 可选受限 Pi 起草器，输入只有已复核的公开规格及数量。 */
   compose?: (facts: Pick<OwnerInquiry, "sku" | "quantity">, signal: AbortSignal) => Promise<string>;
@@ -302,6 +304,18 @@ export class WeixinOwnerConversation {
     return row.revision === revision || separated || this.consentedAgent(row) !== undefined ? row : undefined;
   }
 
+  /** Internal proof only. Pending or indeterminate deliveries must be resolved in the original store. */
+  migrationBinding(principal: string, epoch: string, fingerprint: string): string | undefined {
+    const row = this.active(fingerprint);
+    if (!row || row.epoch !== epoch || row.principal !== principal || this.agentCall ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(epoch) ||
+        !row.conversation || this.db.prepare("SELECT 1 FROM owner_turn WHERE state NOT IN ('previewed','accepted','void') LIMIT 1").get())
+      return;
+    const base = this.revisionFor(principal);
+    if (row.revision !== base && !this.consentedAgent(row)) return;
+    return digest(["merchant-weixin-v1", principal, row.epoch, row.conversation, row.revision, row.fingerprint]);
+  }
+
   /** 在轮询开始时固定授权，晚到的旧批次不能进入新会话。 */
   consent(fingerprint: string): string | undefined {
     return this.active(fingerprint)?.conversation;
@@ -382,6 +396,15 @@ export class WeixinOwnerConversation {
     });
   }
 
+  // 只转换展示和待发回信，保留旧版本回退所需的原始记录。
+  private visibleReply(reply: string): string {
+    if (!this.options.conversationEntry?.() || !/工作台|\/merchant(?:[/?#]|$)/i.test(reply)) return reply;
+    if (reply.includes("weixin_draft=") || reply.includes("/merchant/weixin")) {
+      return "请回到 WorkBuddy 说「查看店主微信草稿」，由本人核对草稿和当前状态。";
+    }
+    return "请回到 WorkBuddy 核对这项店铺信息。";
+  }
+
   status(principal: string, fingerprint: string | undefined) {
     const binding = fingerprint === undefined ? undefined : this.active(fingerprint);
     const last = this.db.prepare(`SELECT state, received FROM owner_turn WHERE epoch = ? ORDER BY seq DESC LIMIT 1`)
@@ -394,7 +417,7 @@ export class WeixinOwnerConversation {
       ...(this.options.replyToOwner ? { model_authorized: binding?.principal === principal && this.consentedAgent(binding) !== undefined } : {}),
       delivery: this.options.replyToOwner ? "paired_owner" as const : "workbench_only" as const,
       last_result: last?.state ?? null, last_received_at: last?.received ?? null, unknown_count: unknown.count,
-      preview: preview?.reply ?? null,
+      preview: typeof preview?.reply === "string" ? this.visibleReply(preview.reply) : null,
       rule_proposal: typeof preview?.rule_proposal === "string" ? JSON.parse(preview.rule_proposal) as ReturnType<typeof ownerWeekdayDigest> : null };
   }
 
@@ -469,7 +492,7 @@ export class WeixinOwnerConversation {
       // 无 await：同进程解绑/清理不能在检查与调用之间插入。落 unknown 后崩溃也不重发。
       if (this.active(fingerprint)?.conversation !== turn.conversation || signal.aborted || turn.reply === null || turn.context === null) return;
       this.db.prepare("UPDATE owner_turn SET state='unknown', context=NULL WHERE seq=? AND state='ready'").run(turn.seq);
-      await send({ text: turn.reply, context: turn.context });
+      await send({ text: this.visibleReply(turn.reply), context: turn.context });
       this.db.prepare("UPDATE owner_turn SET state='accepted' WHERE seq=? AND state='unknown'").run(turn.seq);
     }
   }
@@ -504,6 +527,8 @@ export class WeixinOwnerConversation {
 
   private async prepareTurn(fingerprint: string, binding: Binding, turn: Turn, signal: AbortSignal, previewOnly = false): Promise<void> {
     const text = turn.text ?? "";
+    const chat = this.options.conversationEntry?.() === true;
+    const entry = chat ? " WorkBuddy " : "工作台";
     const agent = previewOnly ? undefined : this.consentedAgent(binding);
     const inventorySku = previewOnly ? ownerInventorySku(text) : undefined;
     let reply = "这超出了我目前能核实的范围，没有执行任何查询。我可以帮你查当前待跟进的询价、按区间统计咨询（比如「过去 7 天」）、接着聊刚才的清单，或拟一份跟进草稿。";
@@ -526,12 +551,12 @@ export class WeixinOwnerConversation {
       if (inventorySku !== undefined) {
         reply = await this.inventoryPreview(inventorySku);
       } else if (ruleProposal !== undefined) {
-        reply = "已准备工作日报表建议。请在工作台核对日程、范围和投递方式；确认前不启用。";
+        reply = "已准备工作日报表建议。请在" + entry + "核对日程、范围和投递方式；确认前不启用。";
       } else if (previewOnly && /大额报价|报价.*(?:找我|先确认|先审批)/.test(turn.text ?? "")) {
-        reply = "当前报价策略未装配按金额、币种和范围配置审批人的规则。未更改任何政策，请通过工作台核实。";
+        reply = "当前报价策略未装配按金额、币种和范围配置审批人的规则。未更改任何政策，请通过" + entry + "核实。";
       } else if (previewOnly && intent.kind === "unsupported" && /(?:偏好|语气|简洁|热情).*(?:回复|跟进)|(?:回复|跟进).*(?:偏好|语气|简洁|热情)/.test(turn.text ?? "")) {
         const style = this.preference(binding.principal).style;
-        reply = "当前普通跟进语气：" + (style === "concise" ? "简洁" : style === "warm" ? "友好" : "默认") + "。请在工作台明确设置或撤回，聊天不直接更改偏好。";
+        reply = "当前普通跟进语气：" + (style === "concise" ? "简洁" : style === "warm" ? "友好" : "默认") + "。请在" + entry + "明确设置或撤回，聊天不直接更改偏好。";
       } else if (intent.kind === "reply") {
         reply = intent.text;
       } else if (intent.kind === "today") {
@@ -545,11 +570,13 @@ export class WeixinOwnerConversation {
       } else if (intent.kind === "greeting") {
         reply = "你好，我是你的 Kiwi 商家智能体。可以直接跟我说「今天有什么要跟进的？」或者问我刚才聊到哪里。不用记命令。";
       } else if (intent.kind === "blocked") {
-        reply = "我不会通过聊天发送买家消息、确认报价或修改经营规则。你可以先让我起草；正式操作请到商家工作台核对。";
+        reply = chat ? "我可以先起草。请回到 WorkBuddy 核对正式操作，本次没有发送给买家或更改店铺。"
+          : "我不会通过聊天发送买家消息、确认报价或修改经营规则。你可以先让我起草；正式操作请到商家工作台核对。";
       } else if (intent.kind === "private_lookup") {
-        reply = "这个问题需要核对商家私有详情。请在工作台查看，我不会凭聊天猜数字或状态。";
+        reply = "这个问题需要核对商家私有详情。请在" + entry + "查看，我不会凭聊天猜数字或状态。";
       } else if (intent.kind === "repeat") {
-        if (previewOnly) reply = "这里只记录工作台预览。请在工作台看上次结果，或在微信重新查询。";
+        if (previewOnly) reply = chat ? "请回到 WorkBuddy 查看店主微信预览，或在微信重新查询。"
+          : "这里只记录工作台预览。请在工作台看上次结果，或在微信重新查询。";
         else {
           const previous = this.db.prepare(`SELECT state, reply FROM owner_turn WHERE conversation=? AND seq<?
             AND state IN ('accepted', 'unknown') AND received>? AND (? = 0 OR list IS NOT NULL) ORDER BY seq DESC LIMIT 1`)
@@ -611,7 +638,7 @@ export class WeixinOwnerConversation {
       }
     } catch {
       reply = agent?.state === "configured" && !modelResponded ? AGENT_UNAVAILABLE :
-        "暂时无法核实询价事实或生成回复，请到工作台查看后再试。没有发送给买家。";
+        "暂时无法核实询价事实或生成回复，请到" + entry + "查看后再试。没有发送给买家。";
     }
     if (signal.aborted) return;
     this.atomic(() => {
@@ -628,10 +655,14 @@ export class WeixinOwnerConversation {
             ON CONFLICT(command_key) DO NOTHING`).run(id, key, binding.epoch, binding.principal,
             draft.item.id, draft.item.version, draft.body, this.now(), this.now());
           const saved = this.db.prepare("SELECT id, body FROM owner_reply_draft WHERE command_key=?").get(key) as { id: string; body: string };
-          const href = new URL(`/merchant/?weixin_draft=${saved.id}`, this.options.workbenchOrigin);
-          reply = previewOnly
-            ? `普通跟进草稿已保存，尚未发送给买家。\n${saved.body}\n工作台预览：${href.href}`
-            : `第 ${draft.index + 1} 笔的普通跟进草稿，尚未发送给买家：\n${saved.body}\n可以在本实例 /merchant/weixin 的「草稿」区核对或编辑。`;
+          if (chat) {
+            reply = "普通跟进草稿已保存，尚未发送给买家。请回到 WorkBuddy 说「查看店主微信草稿」。";
+          } else {
+            const href = new URL(`/merchant/?weixin_draft=${saved.id}`, this.options.workbenchOrigin);
+            reply = previewOnly
+              ? `普通跟进草稿已保存，尚未发送给买家。\n${saved.body}\n工作台预览：${href.href}`
+              : `第 ${draft.index + 1} 笔的普通跟进草稿，尚未发送给买家：\n${saved.body}\n可以在本实例 /merchant/weixin 的「草稿」区核对或编辑。`;
+          }
         }
       }
       const state = previewOnly ? "previewed" : "ready";
@@ -645,7 +676,8 @@ export class WeixinOwnerConversation {
   private countReply(label: string, since: number): string {
     const stats = this.options.source.rangeStats?.(since);
     if (stats === undefined) return `此实例未接入按时间的咨询统计来源，不能给出${label}的数字。`;
-    const scope = "仅覆盖已接入的 A2A 询价链路，不含其他渠道；明细请在工作台核对。";
+    const scope = "仅覆盖已接入的 A2A 询价链路，不含其他渠道；明细请在" +
+      (this.options.conversationEntry?.() ? " WorkBuddy " : "工作台") + "核对。";
     return stats.inquiries === 0
       ? `${label}没有买家咨询进入询价链路。${scope}`
       : `${label}有 ${stats.inquiries} 笔买家咨询进入询价链路，其中 ${stats.pending} 笔仍待回复。${scope}`;

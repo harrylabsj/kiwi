@@ -33,6 +33,7 @@ import { resolveA2aThrottle } from "../a2a/throttle-config.js";
 import type { ThrottleOptions } from "../a2a/server/throttle.js";
 import * as ownedRuntimeModule from "./owned-runtime.js";
 import { tmpdir } from "node:os";
+import { parseNewStoreRequest } from "./store-opening.js";
 import path from "node:path";
 
 /** 配置错误：code 是稳定的机器可读原因，message 面向操作者（不含凭据值）。 */
@@ -52,6 +53,8 @@ export type CloudA2aAuth =
   | { mode: "bearer"; tokenEnv: string };
 
 export interface CloudRuntimeConfig {
+  workbuddyOpening?: import("./store-opening.js").NewStoreRequest;
+  conversationEntry?:true;
   /** Enable the stable launcher on the original host, with OAuth credentials provisioned separately. */
   managedUpgrades?: true;
   /** 平台指定端口（云平台注入 PORT）。 */
@@ -296,6 +299,8 @@ export interface LoadCloudConfigOptions {
 
 /** 配置文件内容（全部非敏感；凭据一律拒绝）。 */
 export interface CloudConfigFile {
+  workbuddy_opening?: unknown;
+  workbuddy_entry?:unknown;
   managed_upgrades?: boolean;
   public_origin?: string;
   data_dir?: string;
@@ -464,6 +469,21 @@ export function loadCloudConfig(
     allowInsecureCatalog,
   });
 
+  let opening;
+  if (file.workbuddy_opening !== undefined) {
+    try {
+      opening = parseNewStoreRequest(file.workbuddy_opening);
+      if (opening.origin !== publicOrigin || sample || !productsFile || !catalogUrl ||
+          !catalogUrl.startsWith("https://") || file.merchant_name_needs_update === true || a2aAuth.mode !== "signature") {
+        throw new Error("invalid store configuration");
+      }
+    } catch {
+      throw new CloudConfigError("WORKBUDDY_OPENING_INVALID", "开店请求需匹配本店地址、正式店名、签名及目录配置");
+    }
+  }
+  if(file.workbuddy_entry!==undefined&&(file.workbuddy_entry!=="conversation"||!opening)){
+    throw new CloudConfigError("WORKBUDDY_ENTRY_INVALID","会话入口只允许与本次新店安装请求一同配置");
+  }
   const ownedRaw = file.owned_runtime ?? "off";
   const managedEnv = readEnv(env, "KIWI_CLOUD_MANAGED_UPGRADES");
   if ((file.managed_upgrades !== undefined && typeof file.managed_upgrades !== "boolean") ||
@@ -495,6 +515,8 @@ export function loadCloudConfig(
     port,
     bindHost,
     ...(managedUpgrades ? { managedUpgrades: true as const } : {}),
+    ...(opening ? {workbuddyOpening:opening} : {}),
+    ...(file.workbuddy_entry==="conversation"?{conversationEntry:true as const}:{}),
     ownedRuntime: ownedRaw,
     ...(ownedPolicy !== undefined ? { ownedPolicy } : {}),
     publicOrigin,

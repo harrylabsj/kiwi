@@ -1,0 +1,75 @@
+// Only for the disposable child. No HTTP gateway, tunnel or external network.
+// Relay the test store's public card and signed Catalog calls to the parent.
+import assert from "node:assert/strict";
+import { mock } from "node:test";
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+assert.equal(typeof process.send, "function");
+const permitted = new Set(["https://kiwi-fixture.app.workbuddy.host", "https://catalog.example"]);
+const waiting = new Map();
+let next = 0;
+process.on("disconnect", () => process.exit(1));
+process.on("message", (event) => {
+  const finish = waiting.get(event.id);
+  if (!finish) return;
+  waiting.delete(event.id);
+  finish(event);
+});
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  assert.ok(permitted.has(url.origin) && !url.username && !url.password && !url.hash);
+  if (url.hostname === "kiwi-fixture.app.workbuddy.host")
+    assert.equal(url.pathname + url.search, "/.well-known/agent-card.json");
+  const id = ++next;
+  const response = await new Promise((resolve, reject) => {
+    const abort = () => {
+      waiting.delete(id);
+      reject(Error("local runtime request cancelled"));
+    };
+    init.signal?.throwIfAborted();
+    init.signal?.addEventListener("abort", abort, { once: true });
+    waiting.set(id, (result) => {
+      init.signal?.removeEventListener("abort", abort);
+      resolve(result);
+    });
+    process.send(
+      {
+        id,
+        url: url.href,
+        method: init.method ?? "GET",
+        headers: Object.fromEntries(new Headers(init.headers)),
+        body: init.body === undefined ? undefined : Buffer.from(init.body).toString("utf8"),
+      },
+      (error) => {
+        if (error) abort();
+      },
+    );
+  });
+  if (response.failed) throw Error("isolated catalog unavailable");
+  return new Response(response.body || null, {
+    status: response.status,
+    headers: response.headers,
+  });
+};
+
+// The deployed buyer search uses a separate transport (not global fetch).
+// Only the reserved mock Catalog's public listing search goes to the same
+// loopback ASGI service. Keep the real search, matching and receipt logic.
+assert.equal(JSON.parse(readFileSync("build-manifest.json", "utf8")).local_test_only, true);
+const network = pathToFileURL(join(process.cwd(), "app/merchant-gateway/pinned-fetch.js"));
+const actual = await import(network.href);
+mock.module(network, {
+  namedExports: {
+    ...actual,
+    createPinnedFetch:
+      () =>
+      async (input, init = {}) => {
+        const target = new URL(String(input));
+        assert.equal(target.origin, "https://catalog.example");
+        assert.equal(target.pathname, "/v1/listings/search");
+        assert.equal(init.method ?? "GET", "GET");
+        return globalThis.fetch(target, init);
+      },
+  },
+});

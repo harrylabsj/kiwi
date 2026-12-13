@@ -134,6 +134,8 @@ export const DEFAULT_MERCHANT_MCP_PATH = "/mcp";
 const MAX_BODY_BYTES = 1_048_576;
 
 export interface MerchantMcpServerOptions {
+  storeActivity?: import("./store-activity.js").StoreActivitySource;
+  fileProducts?: import("./file-product-tools.js").FileProductTools;
   service: MerchantWorkbenchSurface;
   host?: string;
   port?: number;
@@ -181,6 +183,7 @@ export interface MerchantMcpServerOptions {
     secureCookies?: boolean;
     /** 裸登录（无合法 next）成功后的落点：云工作台 /merchant/，独立 MCP 缺省 /admin/pending。 */
     defaultNext?: string;
+    chatPilot?: boolean;
     /** 待批准页的返回入口（云工作台传「返回商家工作台」；独立 MCP 不传）。 */
     pendingBackLink?: { href: string; label: string };
     /**
@@ -399,6 +402,8 @@ export function createMerchantHttpHandler(
   const mcpPath = options.path ?? DEFAULT_MERCHANT_MCP_PATH;
   const serverInfo = options.serverInfo ?? { name: "kiwi-merchant-workbench", version: "0.0.0" };
   const merchantTools = buildMerchantMcpTools(options.service, {
+    fileProducts: options.fileProducts,
+    storeActivity: options.storeActivity,
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     ...(options.requestTimeoutMs !== undefined
       ? { requestTimeoutMs: options.requestTimeoutMs }
@@ -412,10 +417,10 @@ export function createMerchantHttpHandler(
     ? merchantTools
     : {
         listTools: (scopes) => [...merchantTools.listTools(scopes), ...rfqOptions.tools.listTools(scopes)],
-        call: async (name, args, scopes) =>
+        call: async (name, args, scopes, authorization) =>
           name.startsWith("kiwi_merchant_rfq_")
             ? rfqOptions.tools.call(name, args, scopes)
-            : merchantTools.call(name, args, scopes),
+            : merchantTools.call(name, args, scopes, authorization),
       };
 
   // 活跃连接跟踪：close() 时连同 transport 一起关闭，优雅退出。
@@ -687,6 +692,18 @@ export function createMerchantHttpHandler(
         // 登录端点（公开；口令校验后签发会话）。失败退避（审查 P2：scrypt
         // 单次成本不足以挡在线爆破，按来源连续失败 10 次锁 5 分钟）。
         if (url.pathname === "/admin/login") {
+          const destination=(value:string|undefined)=>{
+            const target=safeAdminNext(value,admin.defaultNext);
+            if(!admin.chatPilot)return target;
+            const url=new URL(target,"https://merchant.invalid");
+            if(url.pathname==="/oauth/authorize"&&url.search)return url.pathname+url.search;
+            if(target==="/merchant/trusted/collection"||target==="/merchant/trusted/weixin"||target==="/merchant/trusted/upgrade")return target;
+            if(url.pathname==="/merchant/trusted/register")return url.pathname;
+            if(/^\/merchant\/trusted\/review\?reject=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(target))return target;
+            const ref=url.searchParams.get("ref");
+            if(url.pathname==="/merchant/trusted/confirm"&&ref&&/^wcr_[A-Za-z0-9_-]{43}$/.test(ref))return url.pathname+"?ref="+ref;
+            return "/";
+          };
           if (req.method === "GET") {
             res.writeHead(200, {
               "content-type": "text/html; charset=utf-8",
@@ -694,7 +711,7 @@ export function createMerchantHttpHandler(
             });
             res.end(
               renderAdminLoginPage({
-                next: safeAdminNext(url.searchParams.get("next") ?? undefined, admin.defaultNext),
+                chatPilot:admin.chatPilot, next:destination(url.searchParams.get("next") ?? undefined),
               }),
             );
             return;
@@ -713,7 +730,7 @@ export function createMerchantHttpHandler(
               res.end("请求体无法解析");
               return;
             }
-            const nextAfterFailure = safeAdminNext(form.next, admin.defaultNext);
+            const nextAfterFailure = destination(form.next);
             let failure = loginFailures.get(ip);
             // A completed block is a finished failure window. A fresh bad
             // password starts at one; unblocked count-only windows stay intact.
@@ -729,7 +746,7 @@ export function createMerchantHttpHandler(
               res.end(
                 renderAdminLoginPage({
                   error: "失败次数过多，请 5 分钟后再试",
-                  next: nextAfterFailure,
+                  chatPilot:admin.chatPilot, next: nextAfterFailure,
                 }),
               );
               return;
@@ -748,7 +765,7 @@ export function createMerchantHttpHandler(
                 ...NO_STORE_HEADERS,
               });
               res.end(
-                renderAdminLoginPage({ error: "口令错误或管理员未初始化", next: nextAfterFailure }),
+                renderAdminLoginPage({ chatPilot:admin.chatPilot,error: "口令错误或管理员未初始化", next: nextAfterFailure }),
               );
               return;
             }
@@ -766,7 +783,7 @@ export function createMerchantHttpHandler(
             }
             const secure = admin.secureCookies === true ? "; Secure" : "";
             res.writeHead(303, {
-              location: safeAdminNext(form.next, admin.defaultNext),
+              location: destination(form.next),
               "set-cookie": `${ADMIN_SESSION_COOKIE}=${session.sessionId}; HttpOnly; SameSite=Lax; Path=/${secure}`,
             });
             res.end();

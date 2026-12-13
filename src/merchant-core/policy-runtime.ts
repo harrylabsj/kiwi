@@ -123,6 +123,17 @@ export class MerchantPolicyRuntime {
     return this.state;
   }
 
+  /** Never replace a corrupted or disappeared override using a cached policy. */
+  reviewedSnapshot(): RunningPolicy {
+    const state=this.current();
+    if(this.warnedSig!==undefined || this.statSig()!==this.lastSig)throw new Error("policy storage unavailable");
+    return state;
+  }
+
+  applyReviewed(patch:Record<string,unknown>,expected:Pick<RunningPolicy,"version"|"digest">):ApplyPolicyResult{
+    return this.apply(patch,expected);
+  }
+
   /** 仅取生效策略（A2A handler provider 用）。 */
   effective(): MerchantPolicy | undefined {
     return this.current().policy;
@@ -132,11 +143,13 @@ export class MerchantPolicyRuntime {
    * 应用策略 patch（写端）：合并 → 校验 → 原子写完整生效策略 → 更新内存。
    * 校验失败抛错（ProfileError）：不落盘、不改内存、版本不前进。
    */
-  apply(patch: Record<string, unknown>): ApplyPolicyResult {
+  apply(patch: Record<string, unknown>, expected?:Pick<RunningPolicy,"version"|"digest">): ApplyPolicyResult {
     if (Object.keys(patch).length === 0) {
       throw new Error("策略 patch 为空：至少提供一个待变更字段");
     }
-    const currentPolicy = this.current().policy ?? {};
+    const state=expected?this.reviewedSnapshot():this.current();
+    if(expected&&(state.version!==expected.version||state.digest!==expected.digest))throw new Error("policy version changed");
+    const currentPolicy = state.policy ?? {};
     const merged: Record<string, unknown> = { ...currentPolicy };
     for (const [key, value] of Object.entries(patch)) {
       if (value === null) delete merged[key];
@@ -175,7 +188,7 @@ export class MerchantPolicyRuntime {
   private statSig(): string | undefined {
     try {
       const st = statSync(this.file);
-      return `${st.mtimeMs}:${st.size}`;
+      return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
     } catch {
       return undefined;
     }

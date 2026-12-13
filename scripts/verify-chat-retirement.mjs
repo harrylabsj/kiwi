@@ -1,0 +1,1448 @@
+// Local rehearsal. Extract pinned historical sources, never run git checkout,
+// deploy or read a real shop. The original and candidate use one disposable store.
+import assert from "node:assert/strict";
+import { verifyResumeDecision } from "./fixtures/resume-decision.mjs";
+import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
+import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
+import { execFileSync, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { AdapterTokenStore } from "../dist/workbuddy-adapter/token-store.js";
+import { generateKeyPairSync, randomBytes, createHash, sign } from "node:crypto";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { isoCBOR } from "@simplewebauthn/server/helpers";
+import { buildBindingClaims } from "../dist/trust/binding/claims.js";
+import { publicKeyThumbprint } from "../dist/trust/binding/thumbprint.js";
+import { signCompactJws } from "../dist/trust/identity/jws.js";
+import { createFixedInstanceBinding } from "../dist/workbuddy-adapter/binding.js";
+import { FixedInstanceMcpClient } from "../dist/workbuddy-adapter/mcp-client.js";
+
+const baseline = "ae38aa2871980b955c83e5db2776773dc143c0dd";
+const root = fileURLToPath(new URL("../", import.meta.url));
+const args = process.argv.slice(2);
+if (args.length && !(args.length === 2 && args[0] === "--history"))
+  throw Error("Optional: --history original-git-repo");
+const history = resolve(args[1] ?? root);
+const scratch = mkdtempSync(join(root, ".kiwi-upgrade-rehearsal-"));
+const data = join(scratch, "state"),
+  old = join(scratch, "baseline"),
+  app = join(scratch, "app");
+const origin = "https://migration-fixture.app.workbuddy.host",
+  catalog = "https://catalog.example";
+const owner = "merchant-trial",
+  actor = "merchant-agent:" + owner,
+  merchant = "mkt_fixture";
+const password = randomBytes(32).toString("hex");
+const deviceFile = join(scratch, "test-first-device.json");
+const productFile = join(data, "products.json");
+const profile = join(app, "merchant.yaml");
+const now = () => new Date().toISOString();
+const digest = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const load = (from, path) => import(pathToFileURL(join(from, "dist", path + ".js")).href);
+const read = (file) => JSON.parse(readFileSync(file, "utf8"));
+const save = (file, value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+const issuer = generateKeyPairSync("ed25519");
+const signing = { keyid: "local-rehearsal", algorithm: "ed25519", privateKey: issuer.privateKey };
+const thumbprint = publicKeyThumbprint(issuer.publicKey);
+const agent = "cagt_upgrade_fixture",
+  bindingId = "binding_rehearsal";
+let priorDispatch = 0,
+  priorDigest = "",
+  acceptOriginal = false,
+  simulateLostReply = false;
+let trusted = true,
+  unexpectedWrites = 0;
+function catalogRead(raw, init = {}) {
+  const url = new URL(raw);
+  if (url.origin !== catalog) throw Error("Offline fixture only");
+  if (url.pathname.includes("/heartbeat")) return Response.json({ ok: true });
+  if (url.pathname === "/v1/listings/publish" && init.method === "POST" && simulateLostReply) {
+    priorDispatch++;
+    return new Response(null, { status: 503 });
+  }
+  if (url.pathname === "/v1/agents/" + agent + "/listings" && (init.method ?? "GET") === "GET") {
+    assert.ok(new Headers(init.headers).get("x-kiwi-binding-jws"));
+    return Response.json({
+      ok: true,
+      slots: { used: 1, total: 10, enabled: true },
+      results: priorDigest
+        ? [
+            {
+              merchant_id: merchant,
+              owner_agent_id: agent,
+              source_product_ref: "SKU-1",
+              listing_type: "product",
+              publication_state: "ACTIVE",
+              listing_id: "lst_original",
+              listing_digest: acceptOriginal ? priorDigest : "0".repeat(64),
+              governance_hold: 0,
+              republish_required: false,
+            },
+          ]
+        : [],
+      next_cursor: null,
+    });
+  }
+  if ((init.method ?? "GET") !== "GET") {
+    unexpectedWrites++;
+    return new Response(null, { status: 403 });
+  }
+  if (url.pathname === "/v1/issuer-keys")
+    return Response.json({
+      issuer: "catalog.kiwi",
+      keys: [
+        {
+          kid: signing.keyid,
+          jwk: issuer.publicKey.export({ format: "jwk" }),
+          state: "ACTIVE",
+          thumbprint,
+        },
+      ],
+    });
+  if (url.pathname === "/v1/agents/" + agent + "/runtime-binding" && trusted) {
+    const key = read(join(data, "a2a-signing-key.json"));
+    const claims = buildBindingClaims({
+      bindingId,
+      bindingVersion: 1,
+      merchantId: merchant,
+      agentId: agent,
+      workloadRef: "workload_fixture",
+      runtimeOrigin: origin,
+      a2aEndpoint: origin + "/a2a",
+      cardUrl: catalog + "/v1/agents/" + agent + "/agent-card.json",
+      keyId: key.keyid,
+      keyThumbprint: publicKeyThumbprint(key.publicKeyPem),
+      serviceEpoch: 1,
+      issuedAt: now(),
+      ttlSeconds: 300,
+      issuer: "catalog.kiwi",
+    });
+    return Response.json({
+      claims,
+      claims_jws: signCompactJws(claims, signing),
+      issuer_kid: signing.keyid,
+      issuer_thumbprint: thumbprint,
+      governance: { publication_state: "ACTIVE" },
+      card_revision: 1,
+      card_etag: "test-etag",
+    });
+  }
+  return new Response(null, { status: 503 });
+}
+const localFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.origin === catalog) return catalogRead(url, init);
+  if (url.hostname !== "127.0.0.1") throw Error("Outbound traffic disabled");
+  return localFetch(input, init);
+};
+let current, base, legacyHeader;
+async function stop() {
+  if (current) {
+    await current.close();
+    current = undefined;
+  }
+}
+async function boot(from, options = {}) {
+  await stop();
+  legacyHeader = from === old;
+  const socket = createServer();
+  await new Promise((ok) => socket.listen(0, "127.0.0.1", ok));
+  const port = socket.address().port;
+  await new Promise((ok) => socket.close(ok));
+  const { bootstrapCloudRuntime } = await load(from, "cloud/bootstrap");
+  current = await bootstrapCloudRuntime({
+    env: {
+      PORT: String(port),
+      KIWI_CLOUD_BIND_HOST: "127.0.0.1",
+      KIWI_CLOUD_PUBLIC_ORIGIN: origin,
+      KIWI_CLOUD_DATA_DIR: data,
+      KIWI_CLOUD_PROFILE: profile,
+      KIWI_CLOUD_PRODUCTS_FILE: productFile,
+      KIWI_CLOUD_A2A_AUTH: "signature",
+      KIWI_CATALOG_URL: catalog,
+      KIWI_TEST_COMMERCE_TOKEN: "fixture",
+      ...(from === root
+        ? {
+            KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE: deviceFile,
+            KIWI_WORKBUDDY_EXCEL_PUBLISH: "1",
+            KIWI_WORKBUDDY_ACTIVITY_RECORD: "1",
+            KIWI_BUYER_FOLLOWUPS: "1",
+          }
+        : {}),
+      ...options,
+    },
+    artifactRoot: app,
+    catalogFetchImpl: async (url, init) => catalogRead(url, init),
+    log: () => {},
+  });
+  base = "http://127.0.0.1:" + port;
+}
+const request = (path, options = {}) => fetch(base + path, { redirect: "manual", ...options });
+const login = async (next) =>
+  request("/admin/login", { method: "POST", body: new URLSearchParams({ password, next }) });
+async function adapter(accessToken) {
+  const client = new FixedInstanceMcpClient({
+    binding: createFixedInstanceBinding({ instanceUrl: base + "/mcp" }),
+    accessToken,
+    shareCode: "",
+    ...(legacyHeader
+      ? {
+          fetchImpl: (url, init) => {
+            const headers = new Headers(init.headers);
+            headers.set("authorization", headers.get("x-kiwi-authorization"));
+            headers.delete("x-kiwi-authorization");
+            return fetch(url, { ...init, headers });
+          },
+        }
+      : {}),
+  });
+  await client.initialize();
+  return client;
+}
+function token(from, scopes) {
+  const db = new DatabaseSync(join(data, "oauth.sqlite"));
+  try {
+    const store = new from.MerchantOAuthStore({ db });
+    const app = store.registerClient({
+      client_name: "kiwi-workbuddy-adapter",
+      redirect_uris: ["http://127.0.0.1:41322/oauth/callback"],
+    });
+    return store.issueTokenPair({
+      merchant_id: owner,
+      principal_id: actor,
+      scope: scopes,
+      client_id: app.client_id,
+    }).access_token;
+  } finally {
+    db.close();
+  }
+}
+async function authorizeAdapter(cookie, requested) {
+  const { discoverOAuth, registerAdapterClient, createAuthorizationRequest, exchangeAdapterCode } =
+    await load(root, "workbuddy-adapter/oauth");
+  const binding = createFixedInstanceBinding({ instanceUrl: origin + "/mcp" });
+  const fetchImpl = (target, init) => {
+    const url = new URL(target);
+    assert.equal(url.origin, origin);
+    return request(url.pathname + url.search, init);
+  };
+  const metadata = await discoverOAuth(binding, "", fetchImpl);
+  const redirectUri = "http://127.0.0.1:41324/oauth/callback";
+  const clientId = await registerAdapterClient(binding, metadata, redirectUri, "", fetchImpl);
+  const scopes = requested ?? [
+    "merchant:read",
+    "merchant:excel-publish",
+    "merchant:activity-read",
+    "merchant:activity-manage",
+    "merchant:channels-read",
+  ];
+  const args = { binding, metadata, redirectUri, clientId, scopes, shareCode: "" };
+  const auth = createAuthorizationRequest(args);
+  const consent = await fetchImpl(auth.url, { headers: { cookie } });
+  assert.equal(consent.status, 200);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(await consent.text())?.[1];
+  assert.ok(csrf);
+  const granted = await request("/oauth/authorize", {
+    method: "POST",
+    headers: { cookie },
+    body: new URLSearchParams({ csrf, decision: "approve" }),
+  });
+  const callback = new URL(granted.headers.get("location"));
+  assert.equal(callback.origin + callback.pathname, redirectUri);
+  assert.equal(callback.searchParams.get("state"), auth.state);
+  const result = await exchangeAdapterCode({
+    ...args,
+    fetchImpl,
+    code: callback.searchParams.get("code"),
+    verifier: auth.verifier,
+  });
+  assert.deepEqual(new Set(result.scope), new Set(scopes));
+  return { result, binding, clientId, metadata, redirectUri };
+}
+async function verifyDesktop(auth, bindingRef, legacyInput, deviceArgs) {
+  const dir = join(scratch, legacyInput ? "legacy-desktop" : "desktop");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = join(dir, "adapter-key");
+  if (!existsSync(key)) writeFileSync(key, randomBytes(32).toString("base64url"), { mode: 0o600 });
+  const { binding, clientId, metadata, redirectUri, result } = auth;
+  save(join(dir, "binding.json"), {
+    version: 1,
+    openingId: bindingRef,
+    instanceUrl: binding.mcpUrl,
+    mcpUrl: binding.mcpUrl,
+    issuer: binding.issuer,
+    clientId,
+    metadata,
+    redirectUri,
+    createdAt: now(),
+  });
+  new AdapterTokenStore({
+    file: join(dir, "token.enc"),
+    binding,
+    secret: readFileSync(key, "utf8"),
+  }).save(result);
+  // Only the test desktop transport is replaced. The actual installed script
+  // must decrypt its token, read the original store, page products and report.
+  const fixture = join(dir, "loopback.mjs");
+  writeFileSync(
+    fixture,
+    `import assert from "node:assert/strict";
+    const send=globalThis.fetch;
+    globalThis.fetch=(url,opts)=>{
+      assert.equal(String(url),${JSON.stringify(origin + "/mcp")});
+      return send(${JSON.stringify(base + "/mcp")},opts);
+    };
+  `,
+    { mode: 0o600 },
+  );
+  const cli = process.env.KIWI_TEST_ADAPTER_CLI ?? join(root, "dist/workbuddy-adapter/cli.js");
+  const processResult = promisify(execFile)(
+    process.execPath,
+    [
+      "--import",
+      fixture,
+      cli,
+      ...(deviceArgs ?? [legacyInput ? "legacy-quotes" : "verify-migration"]),
+    ],
+    { env: { PATH: process.env.PATH, KIWI_WORKBUDDY_ADAPTER_DIR: dir }, timeout: 20000 },
+  );
+  if (legacyInput) processResult.child.stdin.end(JSON.stringify(legacyInput));
+  const { stdout } = await processResult;
+  if (legacyInput) {
+    assert.doesNotMatch(
+      stdout,
+      /buyer_message_id|floor_minor|signed_counter|record_digest|bound_|access_token|client_id|binding_rehearsal/,
+    );
+    assert.ok(!stdout.includes(result.access_token));
+    return JSON.parse(stdout);
+  }
+  assert.doesNotMatch(
+    stdout,
+    /SKU-|演练商品|bound_|access_token|digest|client_id|binding_rehearsal/,
+  );
+  assert.ok(!stdout.includes(result.access_token));
+  return JSON.parse(stdout);
+}
+
+// A synthetic, initially empty authenticator. Use the store's actual options,
+// attestation verifier, credential database and subsequent device challenge.
+async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
+  const readDevice = (register = false) =>
+    verifyDesktop(auth, bindingRef, undefined, register ? ["device", "register"] : ["device"]);
+  assert.equal((await readDevice()).device_state, "authorization_required");
+  const code = randomBytes(32).toString("base64url");
+  save(deviceFile, {
+    purpose: "kiwi.first-owner-device.v1",
+    origin,
+    merchant_id: owner,
+    actor_id: actor,
+    binding_ref: bindingRef,
+    code_sha256: createHash("sha256").update(code).digest("hex"),
+    issued_at: now(),
+    expires_at: new Date(Date.now() + 240000).toISOString(),
+  });
+  const link = await readDevice(true);
+  assert.deepEqual(link, {
+    status: "awaiting_owner",
+    device_state: "available",
+    owner_url: origin + "/merchant/trusted/register",
+  });
+  const page = await request(new URL(link.owner_url).pathname, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /navigator.credentials.create/);
+  const post = async (path, body, proof, other = cookie) => {
+    const authSession =
+      other === cookie
+        ? await session()
+        : await request("/merchant/api/session", { headers: { cookie: other } });
+    return request("/merchant/api/v1/webauthn/registrations/" + path, {
+      method: "POST",
+      headers: {
+        cookie: other,
+        origin,
+        "content-type": "application/json",
+        "x-csrf-token": (await authSession.json()).csrf_token,
+        ...(proof ? { "x-registration-authorization": proof } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  };
+  for (const invalid of [undefined, randomBytes(32).toString("base64url")]) {
+    const refused = await post("options", {}, invalid);
+    assert.equal(refused.status, 503);
+    assert.match(await refused.text(), /CONFIRMATION_CHANNEL_UNAVAILABLE/);
+  }
+  const start = await post("options", {}, code);
+  assert.equal(start.status, 201);
+  const { registration_id, options } = await start.json();
+  assert.equal(options.rp.id, new URL(origin).hostname);
+  assert.equal(options.authenticatorSelection.userVerification, "required");
+  assert.equal(options.excludeCredentials.length, 0);
+  assert.equal((await readDevice()).device_state, "started");
+  assert.ok((await post("options", {}, code)).status >= 400);
+  const device = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const raw = randomBytes(24);
+  const credentialId = raw.toString("base64url");
+  const jwk = device.publicKey.export({ format: "jwk" });
+  const cose = isoCBOR.encode(
+    new Map([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, Buffer.from(jwk.x, "base64url")],
+      [-3, Buffer.from(jwk.y, "base64url")],
+    ]),
+  );
+  const build = (verified = true) => {
+    const authData = Buffer.alloc(55);
+    createHash("sha256").update(options.rp.id).digest().copy(authData);
+    authData[32] = verified ? 0x45 : 0x41;
+    authData.writeUInt16BE(raw.length, 53);
+    const attestation = isoCBOR.encode(
+      new Map([
+        ["fmt", "none"],
+        ["attStmt", new Map()],
+        ["authData", Buffer.concat([authData, raw, cose])],
+      ]),
+    );
+    const clientData = Buffer.from(
+      JSON.stringify({
+        type: "webauthn.create",
+        origin,
+        challenge: options.challenge,
+        crossOrigin: false,
+      }),
+    );
+    return {
+      id: credentialId,
+      rawId: credentialId,
+      type: "public-key",
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: clientData.toString("base64url"),
+        attestationObject: Buffer.from(attestation).toString("base64url"),
+        transports: ["internal"],
+      },
+    };
+  };
+  const finish = registration_id + "/verify";
+  const secondLogin = await login("/merchant/trusted/register");
+  const another = secondLogin.headers.get("set-cookie").split(";")[0];
+  assert.notEqual(another, cookie);
+  assert.ok((await post(finish, build(), code, another)).status >= 400);
+  assert.ok((await post(finish, build(false), code)).status >= 400);
+  assert.equal((await readDevice()).device_state, "started");
+  const result = await post(finish, build(), code);
+  assert.equal(result.status, 201);
+  assert.equal((await result.json()).credential_id, credentialId);
+  assert.ok((await post(finish, build(), code)).status >= 400);
+  assert.ok((await post("options", {}, code)).status >= 400);
+  assert.deepEqual(await readDevice(true), { status: "verified", device_state: "registered" });
+  console.log("PASS empty device registry -> private registration -> verified WebAuthn credential");
+  return { device, credentialId };
+}
+
+async function signOneDecision({ descriptor, cookie, session, device, credentialId, sequence }) {
+  const post = async (path, value) => {
+    const sessionData = await (await session()).json();
+    return request("/merchant/api/v1/" + path, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-csrf-token": sessionData.csrf_token,
+      },
+      body: JSON.stringify(value),
+    });
+  };
+  const opts = await post("confirmations/" + descriptor.confirmation_id + "/assertion-options", {});
+  assert.equal(opts.status, 200);
+  const options = await opts.json();
+  assert.equal(options.rp_id, new URL(origin).hostname);
+  assert.ok(options.allow_credentials.some((c) => c.id === credentialId));
+  const clientData = Buffer.from(
+    JSON.stringify({
+      type: "webauthn.get",
+      challenge: options.challenge,
+      origin,
+      crossOrigin: false,
+    }),
+  );
+  const authenticator = Buffer.alloc(37);
+  createHash("sha256").update(options.rp_id).digest().copy(authenticator);
+  authenticator[32] = 5;
+  authenticator.writeUInt32BE(sequence, 33);
+  const assertion = {
+    credential_id: credentialId,
+    client_data_json: clientData.toString("base64url"),
+    authenticator_data: authenticator.toString("base64url"),
+    signature: sign(
+      "sha256",
+      Buffer.concat([authenticator, createHash("sha256").update(clientData).digest()]),
+      device.privateKey,
+    ).toString("base64url"),
+  };
+  const decided = await post("approvals/" + descriptor.candidate_id + "/decisions", {
+    confirmation_id: descriptor.confirmation_id,
+    decision: descriptor.decision,
+    expected_version: descriptor.expected_version,
+    assertion,
+  });
+  assert.equal(decided.status, 202);
+}
+async function rejectOldDraft({
+  cookie,
+  session,
+  device,
+  credentialId,
+  bindingRef,
+  oldDraft,
+  existing,
+}) {
+  const candidate_id = oldDraft.candidate_id;
+  const query = { section: "approvals", candidate_id };
+  const unauthorized = await adapter(existing);
+  assert.equal((await unauthorized.callTool("kiwi_merchant_store_activity", query)).isError, true);
+  const auth = await authorizeAdapter(cookie, ["merchant:read", "merchant:activity-read"]);
+  const call = async (action) => {
+    const result = await verifyDesktop(auth, bindingRef, { action, candidate_id }, ["approval"]);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /SKU-1|旧标题|changes|preconditions|request_ref|confirmation_id/,
+    );
+    return result;
+  };
+  const first = await call("status");
+  assert.equal(first.candidate_status, "pending_approval");
+  assert.equal(first.owner_url, undefined);
+  const proposal = await call("review_rejection");
+  assert.equal(proposal.status, "awaiting_owner");
+  const url = new URL(proposal.owner_url);
+  assert.equal(url.origin, origin);
+  assert.equal(url.pathname, "/merchant/trusted/review");
+  assert.equal(url.searchParams.get("reject"), candidate_id);
+  const page = await request(url.pathname + url.search, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /查看待拒绝的变更/);
+  const revision = url.searchParams.get("revision");
+  const prepare = async (decision, rejection_review) => {
+    const { csrf_token } = await (await session()).json();
+    return request("/merchant/api/v1/confirmations", {
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/json", "x-csrf-token": csrf_token },
+      body: JSON.stringify({ decision, candidate_id, rejection_review }),
+    });
+  };
+  assert.equal((await prepare("approve", revision)).status, 403);
+  assert.equal((await prepare("reject", "0".repeat(64))).status, 403);
+  const confirmation = await prepare("reject", revision);
+  assert.equal(confirmation.status, 201);
+  const ref = (await confirmation.json()).request_ref;
+  const frozen = await request("/merchant/api/v1/confirmations/by-ref/" + ref, {
+    headers: { cookie },
+  });
+  assert.equal(frozen.status, 200);
+  const descriptor = await frozen.json();
+  assert.equal(descriptor.decision, "reject");
+  assert.equal(descriptor.candidate_id, candidate_id);
+  assert.equal(descriptor.snapshot.arguments.changes.title, "未采用的旧标题");
+  assert.deepEqual(await call("status"), first);
+  await signOneDecision({ descriptor, cookie, session, device, credentialId, sequence: 2 });
+  const deadline = Date.now() + 16000;
+  let receipt;
+  do {
+    receipt = await call("status");
+    if (receipt.operation_status === "succeeded") break;
+    await new Promise((ok) => setTimeout(ok, 200));
+  } while (Date.now() < deadline);
+  assert.equal(receipt.candidate_status, "rejected");
+  assert.equal(receipt.decision, "reject");
+  assert.equal(receipt.operation_status, "succeeded");
+  assert.match(receipt.operation_id, /^wop_[a-f0-9]{32}$/);
+  assert.deepEqual(await call("review_rejection"), receipt);
+  assert.ok((await prepare("reject", revision)).status >= 400);
+  console.log(
+    "PASS original product draft: read-only locator, signed rejection, worker execution and desktop receipt",
+  );
+  return { call, receipt, reviewPath: url.pathname + url.search };
+}
+async function declineOldCounter({ pending, queue, cookie, session, bindingRef, existing }) {
+  const client = await adapter(existing);
+  assert.equal(
+    (await client.callTool("kiwi_merchant_legacy_quote_review", { action: "list" })).isError,
+    true,
+  );
+  const auth = await authorizeAdapter(cookie, ["merchant:read", "merchant:legacy-counter-review"]);
+  const run = (input) => verifyDesktop(auth, bindingRef, input);
+  const listed = await run({ action: "list" });
+  assert.equal(listed.total, 1);
+  const item = listed.items[0];
+  assert.equal(item.approval_id, pending.approval_id);
+  assert.equal(item.unverified_buyer, true);
+  assert.equal(item.buyer_offer_minor, 1100);
+  const { approval_id, negotiation_id, sku, currency, unit, quantity, buyer_offer_minor } = item;
+  const choice = {
+    action: "reject_legacy",
+    approval_id,
+    negotiation_id,
+    sku,
+    currency,
+    unit,
+    quantity,
+    buyer_offer_minor,
+  };
+  const scoped = await adapter(auth.result.access_token);
+  const wrong = await scoped.callTool("kiwi_merchant_legacy_quote_review", {
+    ...choice,
+    action: "approve_counter",
+    price: "11.00",
+  });
+  assert.ok(wrong.isError || wrong.structuredContent?.status === "invalid");
+  assert.equal(
+    (await scoped.callTool("kiwi_merchant_quote_review", { action: "list" })).isError,
+    true,
+  );
+  const noDevice = await scoped.callTool("kiwi_merchant_legacy_quote_review", choice);
+  assert.equal(noDevice.structuredContent?.code, "DEVICE_REQUIRED");
+  const { device, credentialId } = await registerFirstDevice({ auth, bindingRef, cookie, session });
+  assert.equal(queue.list("pending").length, 1);
+  const proposal = await run(choice);
+  assert.equal(proposal.status, "awaiting_device");
+  const url = new URL(proposal.confirmation_url);
+  assert.equal(url.origin, origin);
+  assert.equal(url.pathname, "/merchant/trusted/confirm");
+  const page = await request(url.pathname + url.search, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /拒绝旧版还价/);
+  const ref = url.searchParams.get("ref");
+  const projection = await request("/merchant/api/v1/confirmations/by-ref/" + ref, {
+    headers: { cookie },
+  });
+  assert.equal(projection.status, 200);
+  const descriptor = await projection.json();
+  const frozen = descriptor.snapshot.arguments;
+  assert.equal(frozen.action, "reject_legacy");
+  assert.equal(frozen.approval_id, approval_id);
+  assert.equal(frozen.unverified_buyer, true);
+  assert.equal(frozen.approved_minor, undefined);
+  assert.doesNotMatch(JSON.stringify(descriptor), /floor_minor|buyer_message_id|signed_counter/);
+  assert.equal(queue.list("pending").length, 1);
+  await signOneDecision({ descriptor, cookie, session, device, credentialId, sequence: 1 });
+  const deadline = Date.now() + 16000;
+  while (queue.list("pending").length && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  const receipt = await run({ action: "status", approval_id });
+  assert.equal(receipt.item.status, "rejected");
+  assert.equal(receipt.item.operation_id, proposal.operation_id);
+  assert.equal(queue.list("rejected").length, 1);
+  assert.equal(queue.list("approved").length, 0);
+  assert.equal(queue.list("rejected")[0].approved_minor, undefined);
+  console.log("PASS legacy quote rejected through desktop, owner device and worker");
+  return { decisionRef: receipt.item.operation_id, device, credentialId };
+}
+
+async function rehearse() {
+  for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
+  const archive = join(scratch, "source.tar");
+  execFileSync("git", [
+    "-C",
+    history,
+    "archive",
+    "--format=tar",
+    "-o",
+    archive,
+    baseline,
+    "src",
+    "package.json",
+    "tsconfig.json",
+  ]);
+  execFileSync("tar", ["-xf", archive, "-C", old]);
+  assert.equal(read(join(old, "package.json")).version, "0.12.43");
+  symlinkSync(join(root, "node_modules"), join(old, "node_modules"), "dir");
+  await build({
+    absWorkingDir: old,
+    entryPoints: ["src/**/*.ts"],
+    outbase: "src",
+    outdir: join(old, "dist"),
+    platform: "node",
+    target: "node22",
+    format: "esm",
+  });
+  const weixin = await verifyWeixinContinuity({ old, root, scratch, load });
+  const { writeAdminCredentials } = await load(old, "auth/merchant-sessions");
+  writeAdminCredentials(data, { principalId: actor, merchantId: owner, password });
+  writeFileSync(
+    profile,
+    [
+      "runtime_version: 0.6.0",
+      "protocol_version: shopping.negotiation/0.1",
+      "agent_id: " + actor,
+      "role: merchant",
+      "owner_id: " + owner,
+      "name: 本地演练",
+      "commerce:",
+      "  base_url: " + catalog,
+      "  token_env: KIWI_TEST_COMMERCE_TOKEN",
+      "  backend: local_marketplace",
+      "  allow_demo_price_fallback: false",
+      "model:",
+      "  provider: fake",
+      "  model: fake-merchant-model",
+      "runtime:",
+      "  mode: once",
+      "  poll_interval_seconds: 5",
+      "  turn_timeout_seconds: 90",
+      "  max_model_steps: 4",
+      "  max_retries: 2",
+      "merchant_policy:",
+      "  min_unit_price_private: 1",
+      "  max_auto_discount_percent: 5",
+      "  inventory_source: marketplace",
+      "  quote_ttl_seconds: 300",
+      "  auto_negotiate: true",
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const initial = {
+    schema_version: "0.1.2",
+    runtime_owner_id: owner,
+    merchant_id: merchant,
+    source: "merchant_upload",
+    generated_at: now(),
+    products: [1, 2].map((i) => ({
+      sku: "SKU-" + i,
+      title: "演练商品" + i,
+      unit: "件",
+      price: 12.75 * i,
+      currency: "CNY",
+      stock: i * 8,
+      status: "active",
+      updated_at: now(),
+      valid_until: new Date(Date.now() + 86400000).toISOString(),
+    })),
+  };
+  save(productFile, initial);
+  await boot(old);
+  assert.match(await (await request("/merchant/")).text(), /商家工作台/);
+  const signedIn = await login("/merchant/");
+  assert.equal(signedIn.status, 303);
+  const cookie = signedIn.headers.get("set-cookie").split(";")[0];
+  const session = async () => request("/merchant/api/session", { headers: { cookie } });
+  assert.equal((await session()).status, 200);
+  const existing = token(await load(old, "auth/merchant-oauth"), "merchant:read");
+  await adapter(existing);
+  await stop();
+  const enrollment = join(data, "merchant-enrollments.json");
+  const keyFile = join(data, "a2a-signing-key.json");
+  save(enrollment, {
+    version: 1,
+    sessions: [
+      {
+        enrollment_id: "enr_rehearsal",
+        runtime_origin: origin,
+        key_thumbprint: publicKeyThumbprint(read(keyFile).publicKeyPem),
+        expires_at: now(),
+        status: "published",
+        merchant_id: merchant,
+        catalog_origin: catalog,
+        catalog_agent_id: agent,
+        binding_id: bindingId,
+        binding_version: 1,
+        card_revision: 1,
+        generation: 1,
+      },
+    ],
+    consumed: [],
+  });
+  const { createFileListingPublicationService: openLegacy } = await load(
+    old,
+    "cloud/file-listing-publication",
+  );
+  const legacyOptions = {
+    discoveryOnly: true,
+    dataDir: data,
+    productsFile: productFile,
+    profile: { owner_id: owner },
+    catalogUrl: catalog,
+    publicOrigin: origin,
+    fetchImpl: catalogRead,
+  };
+  const originalPublisher = openLegacy(legacyOptions);
+  const legacyDraft = await originalPublisher.preview([{ sku: "SKU-1", category: "五金" }]);
+  simulateLostReply = true;
+  const lost = await originalPublisher.commit(legacyDraft.draft_id, legacyDraft.digest);
+  simulateLostReply = false;
+  assert.equal(lost.pending, 1);
+  assert.equal(priorDispatch, 1);
+  priorDigest = legacyDraft.items[0].listing_digest.slice(7);
+  const { NegotiationApprovalStore } = await load(old, "a2a/server/negotiation-approvals");
+  const queue = NegotiationApprovalStore.forDataDir(data);
+  const pending = queue.recordPending({
+    negotiation_id: "neg_trial",
+    sku: "SKU-1",
+    currency: "CNY",
+    quantity: 1,
+    unit: "件",
+    buyer_offer_minor: 1100,
+    ttl_seconds: 1800,
+  });
+  const { openMerchantOperationsFacade } = await load(old, "merchant-core/ops/facade");
+  const opsDb = new DatabaseSync(join(data, "state.sqlite"));
+  const { WriteApprovalCandidateStore } = await load(old, "agent/merchant/action-candidate");
+  const oldDraft = new WriteApprovalCandidateStore({ db: opsDb, principalId: actor, now }).create({
+    tool: "draft_product_change",
+    risk: "write_catalog",
+    arguments: { sku: "SKU-1", changes: { title: "未采用的旧标题" } },
+    preconditions: { sku: "SKU-1", title: "演练商品1" },
+    expires_at: new Date(Date.now() + 1800000).toISOString(),
+  });
+  const ops = openMerchantOperationsFacade({ db: opsDb, merchantId: owner, now });
+  // The old page can hold duplicate external numbers under different
+  // sources. The conversation must never silently pick either result.
+  const oldNumber = "ORDER-SAME-0008";
+  const oldManual = ops.recordManualOrder({
+    source_namespace: "offline",
+    source_account_id: "private-account",
+    external_order_id: oldNumber,
+    reported_by: actor,
+    observed_at: now(),
+    lines: [{ line_id: "first", sku: "SKU-1", quantity: 1, amount_minor: 3270 }],
+    currency: "CNY",
+    total_minor: 3270,
+    fulfillment_status: "已发货",
+  });
+  const [oldCsv] = ops.recordCsvOrderReport({
+    reportedBy: actor,
+    observedAtFallback: now(),
+    csv: [
+      "source_namespace,source_account_id,external_order_id,line_id,sku,quantity,amount_minor,observed_at,currency,total_minor,payment_status",
+      [
+        "legacy-csv",
+        "private-account",
+        oldNumber,
+        "line",
+        "SKU-2",
+        "1",
+        "3791",
+        now(),
+        "CNY",
+        "3791",
+        "paid",
+      ].join(","),
+    ].join("\n"),
+  });
+  const plan = ops.createPlan({
+    sku: "SKU-1",
+    source: "file-product-table",
+    source_account_id: owner,
+    effective_from: now(),
+    conditions: { allowed_units: ["件"] },
+    actions: {},
+    authorization: { owner: actor, scopes: [] },
+  });
+  const todo = ops.scheduleFollowUp({
+    opportunity_id: "op_fixture",
+    action_type: "merchant_todo",
+    trigger_event: "owner_requested",
+    max_attempts: 1,
+    due_at: new Date(Date.now() + 3600000).toISOString(),
+    payload: {},
+  });
+  opsDb.close();
+  const pins = [
+    productFile,
+    keyFile,
+    enrollment,
+    join(data, "merchant-identity.json"),
+    join(data, "admin-credentials.json"),
+  ];
+  const original = pins.map(digest);
+  let planRevision = 1;
+  const check = async () => {
+    assert.deepEqual(pins.map(digest), original);
+    assert.equal((await session()).status, 200);
+    const after = new DatabaseSync(join(data, "state.sqlite"), { readOnly: true });
+    try {
+      assert.equal(
+        after
+          .prepare(
+            "SELECT revision FROM merchant_operating_plans WHERE merchant_id=? AND plan_id=?",
+          )
+          .get(owner, plan.plan_id).revision,
+        planRevision,
+      );
+      assert.equal(
+        after
+          .prepare("SELECT status FROM followup_tasks WHERE merchant_id=? AND task_id=?")
+          .get(owner, todo.task_id).status,
+        "PENDING",
+      );
+    } finally {
+      after.close();
+    }
+    await adapter(existing);
+  };
+  const pilot = { KIWI_WORKBUDDY_CHAT_PILOT_OWNER: owner };
+  const mode = async (accessToken) => {
+    const client = await adapter(accessToken);
+    const reply = await client.callTool("kiwi_merchant_store_status", {});
+    assert.equal(reply.structuredContent?.local_products, 2);
+    return reply.structuredContent;
+  };
+  await boot(root);
+  await check();
+  assert.equal((await mode(existing)).entry_mode, "legacy");
+  assert.equal((await mode(existing)).entry_source, "legacy");
+  assert.equal(queue.list("pending")[0].approval_id, pending.approval_id);
+  await boot(root, pilot);
+  assert.equal((await mode(existing)).pilot_status, "pending_approval");
+  assert.match(await (await request("/merchant/")).text(), /商家工作台/);
+  const bindingRef = (await mode(existing)).binding_ref;
+  assert.match(bindingRef, /^bound_[a-f0-9]{64}$/);
+  const { decisionRef, device, credentialId } = await declineOldCounter({
+    pending,
+    queue,
+    cookie,
+    session,
+    bindingRef,
+    existing,
+  });
+  await boot(root, pilot);
+  assert.equal((await mode(existing)).pilot_status, "pending_approval");
+  const productDecision = await rejectOldDraft({
+    cookie,
+    session,
+    device,
+    credentialId,
+    bindingRef,
+    oldDraft,
+    existing,
+  });
+  await check();
+  await boot(root, pilot);
+  assert.deepEqual(await productDecision.call("status"), productDecision.receipt);
+  assert.equal((await mode(existing)).pilot_status, "desktop_authorization_required");
+  const {checkRollback,...resumeDecision}=await verifyResumeDecision({
+    cookie,session,device,credentialId,bindingRef,authorizeAdapter,verifyDesktop,signOneDecision,request,origin,
+    restart:()=>boot(root,pilot),
+  });
+  await check();
+  assert.equal((await mode(existing)).pilot_status, "desktop_authorization_required");
+  console.log("PASS interrupted service approvals resumed without duplicate candidates or decisions");
+  const desktopAuth = await authorizeAdapter(cookie);
+  const granted = desktopAuth.result.access_token;
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  trusted = false;
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "binding_not_verified");
+  trusted = true;
+  await boot(root, pilot);
+  const held = await mode(granted);
+  assert.equal(held.pilot_status, "pending_publication");
+  assert.equal(held.entry_mode, "legacy");
+  const review = async () =>
+    (await (await adapter(granted)).callTool("kiwi_merchant_publication_review", {}))
+      .structuredContent;
+  const mismatch = await review();
+  assert.equal(mismatch.status, "pending");
+  assert.equal(mismatch.uncertain_items, 1);
+  assert.equal(mismatch.recovered_items, 0);
+  assert.doesNotMatch(
+    JSON.stringify(mismatch),
+    /SKU-1|lst_original|演练商品|binding_rehearsal|flp_/,
+  );
+  acceptOriginal = true;
+  // A restart must not silently modify the store even when a match now exists.
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "pending_publication");
+  const settled = await review();
+  assert.equal(settled.status, "clear");
+  assert.equal(settled.recovered_items, 1);
+  assert.equal((await review()).recovered_items, 0);
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  await boot(root, pilot);
+  const untested = await mode(granted);
+  assert.equal(untested.entry_mode, "legacy");
+  assert.equal(untested.pilot_status, "desktop_read_required");
+  const checkRead = async () => {
+    const checked = await verifyDesktop(desktopAuth, untested.binding_ref);
+    assert.deepEqual(checked, {
+      status: "verified",
+      entry_mode: "legacy",
+      products_checked: 2,
+      excel_authorized: true,
+    });
+    assert.equal((await mode(granted)).entry_mode, "legacy");
+  };
+  await checkRead();
+  await stop();
+  const previousTable = readFileSync(productFile);
+  const edited = read(productFile);
+  edited.products[0].stock += 1;
+  save(productFile, edited);
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  await stop();
+  writeFileSync(productFile, previousTable);
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  await checkRead();
+  await boot(root, pilot);
+  const live = await mode(granted);
+  assert.equal(live.pilot_status, "enabled");
+  assert.equal(live.entry_source, "pilot");
+  assert.equal(live.entry_mode, "conversation");
+  await check();
+  for (const route of [
+    "/",
+    "/merchant",
+    "/merchant/",
+    "/merchant/weixin",
+    "/merchant/product-help.html",
+    "/admin/pending",
+    "/merchant/pending",
+    "/admin/onboarding",
+    "/admin/rfq",
+  ]) {
+    const res = await request(route + "?sharecode=do-not-reflect", { headers: { cookie } });
+    const body = await res.text();
+    assert.equal(res.status, 200);
+    assert.match(body, /WorkBuddy/);
+    assert.doesNotMatch(body, /工作台|SKU-1|do-not-reflect|<script|href=|<form/);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+  }
+  assert.equal((await request("/admin/decision", { method: "POST" })).status, 405);
+  assert.equal((await request("/merchant/api/session")).status, 401);
+  assert.equal((await request("/merchant/trusted/confirm?ref=wcr_demo")).status, 200);
+  assert.equal((await request("/merchant/trusted/register")).status, 200);
+  assert.equal((await request("/.well-known/agent-card.json")).status, 200);
+  assert.equal((await request("/readyz")).status, 200);
+  assert.equal((await login("/merchant/")).headers.get("location"), "/");
+  const reviewPath = productDecision.reviewPath;
+  assert.equal((await login(reviewPath)).headers.get("location"), reviewPath);
+  assert.equal((await login(reviewPath + "&next=external")).headers.get("location"), "/");
+  assert.deepEqual(await productDecision.call("status"), productDecision.receipt);
+  for (const page of ["/merchant/trusted/collection", "/merchant/trusted/weixin"]) {
+    assert.equal((await request(page)).status, 200);
+    assert.equal((await login(page)).headers.get("location"), page);
+    assert.equal((await login(page + "?next=external")).headers.get("location"), "/");
+  }
+  const upgrade = "/merchant/trusted/upgrade";
+  assert.equal((await request(upgrade)).status, 404);
+  assert.equal((await login(upgrade)).headers.get("location"), upgrade);
+  assert.equal((await login(upgrade + "?target=other")).headers.get("location"), "/");
+  assert.equal(live.managed_upgrade_available, false);
+  assert.equal(live.runtime_version, read(join(root, "package.json")).version);
+  const next = "/oauth/authorize?state=isolated";
+  assert.equal((await login(next)).headers.get("location"), next);
+  const confirm = "/merchant/trusted/confirm?ref=wcr_" + "a".repeat(43);
+  assert.equal((await login(confirm)).headers.get("location"), confirm);
+  const items = (await (await adapter(granted)).callTool("kiwi_merchant_list_products", {}))
+    .structuredContent;
+  assert.deepEqual(
+    items.items.map((i) => [i.sku, i.price, i.stock]),
+    initial.products.map((i) => [i.sku, i.price, i.stock]),
+  );
+  // Authorized local access to the same ops database survives a page-only cutover.
+  const reader = await adapter(granted);
+  const plans = await reader.callTool("kiwi_merchant_store_activity", { section: "plans" });
+  const followups = await reader.callTool("kiwi_merchant_store_activity", { section: "followups" });
+  assert.equal(plans.structuredContent.items[0].plan_id, plan.plan_id);
+  assert.equal(followups.structuredContent.items[0].task_id, todo.task_id);
+  const orderAuth = await authorizeAdapter(cookie, [
+    "merchant:read",
+    "merchant:activity-read",
+    "merchant:activity-record",
+  ]);
+  const runOrder = async (input, command = "order") => {
+    const reply = await verifyDesktop(orderAuth, bindingRef, input, [command]);
+    assert.doesNotMatch(
+      JSON.stringify(reply),
+      /private-account|ORDER-SAME|CHAT-ORDER|SKU-|amount_minor|total_minor|line_total|order_ref|order_query/,
+    );
+    return reply;
+  };
+  const ambiguous = await runOrder({ order_no: oldNumber });
+  assert.equal(ambiguous.status, "ambiguous");
+  assert.equal(ambiguous.item, undefined);
+  assert.equal(ambiguous.matches, 2);
+  const reported = await runOrder({ order_no: oldNumber, evidence_source: "manual_report" });
+  assert.equal(reported.item.record_id, oldManual.record_id);
+  assert.equal(reported.item.fulfillment_status, "已发货");
+  assert.equal(reported.item.payment_status, null);
+  const imported = await runOrder({ order_no: oldNumber, evidence_source: "csv_import" });
+  assert.equal(imported.item.record_id, oldCsv.record_id);
+  assert.equal(imported.item.payment_status, "paid");
+  assert.equal(imported.item.verified_at, null);
+  const newOrder = {
+    action: "manual_order",
+    order_no: "CHAT-ORDER-009",
+    observed_at: now(),
+    currency: "CNY",
+    lines: [{ sku: "SKU-1", quantity: 2, line_total: "39.92" }],
+  };
+  const entered = await runOrder(newOrder, "record");
+  assert.equal(entered.status, "recorded");
+  assert.equal(entered.replay, false);
+  assert.equal(entered.readback, "verified");
+  const confirmed = await runOrder({ order_no: newOrder.order_no });
+  assert.equal(confirmed.submission_verified, true);
+  assert.equal(confirmed.item.record_id, entered.record_id);
+  assert.equal(confirmed.item.payment_status, null);
+  console.log(
+    "PASS ambiguous historical order separated by evidence; new report read back without amounts",
+  );
+  const pausePlan = {
+    action: "plan_pause",
+    sku: plan.sku,
+    plan_id: plan.plan_id,
+    expected_revision: 1,
+  };
+  const operation = (await reader.callTool("kiwi_merchant_manage_activity", pausePlan))
+    .structuredContent;
+  assert.equal(operation.status, "applied");
+  assert.equal(operation.state, "PAUSED");
+  planRevision = 2;
+  // Simulate an owner opting into collection after cutover. No transaction or
+  // external account is involved. A restart must preserve and protect the setting.
+  const collectionPath = "/merchant/api/v1/collection/alipay";
+  const readCollection = async () => {
+    const res = await request(collectionPath, { headers: { cookie } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const updateCollection = async (path, payload) => {
+    const sessionState = await (await session()).json();
+    return request(collectionPath + path, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/json",
+        "x-csrf-token": sessionState.csrf_token,
+      },
+      body: JSON.stringify(payload),
+    });
+  };
+  const channel = async () => {
+    const result = await (
+      await adapter(granted)
+    ).callTool("kiwi_merchant_channel_status", { channel: "alipay" });
+    assert.deepEqual(Object.keys(result.structuredContent).sort(), ["channel", "state"]);
+    return result.structuredContent.state;
+  };
+  const draft = {
+    expected_version: null,
+    recipient: "本机演练",
+    account: "trial@example.invalid",
+    enabled: true,
+  };
+  const preview = await updateCollection("/preview", draft);
+  assert.equal(preview.status, 200);
+  const commit = {
+    ...draft,
+    confirmation_ref: (await preview.json()).confirmation_ref,
+    confirm_owner_rights: true,
+  };
+  assert.equal(await channel(), "disabled");
+  const saved = await updateCollection("", commit);
+  assert.equal(saved.status, 200);
+  const summary = await saved.json();
+  assert.ok(summary.version && summary.enabled);
+  assert.equal(await channel(), "enabled");
+  assert.ok([409, 412].includes((await updateCollection("", commit)).status));
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "protected_channel_in_use");
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  assert.deepEqual(await readCollection(), summary);
+  await check();
+  // No payment request. Only the original owner can read the protected
+  // settings. An ordinary pilot, wrong revision or a stale desktop proof
+  // must continue to leave the legacy entry available.
+  const pinned = { ...pilot, KIWI_WORKBUDDY_CHAT_PILOT_COLLECTION_VERSION: summary.version };
+  const unchangedCollection = async () => {
+    assert.deepEqual(await readCollection(), summary);
+    assert.equal(await channel(), "enabled");
+    const db = new DatabaseSync(join(data, "state.sqlite"), { readOnly: true });
+    try {
+      const row = db
+        .prepare(
+          "SELECT recipient,account,enabled,version FROM alipay_collection_config WHERE merchant_id=?",
+        )
+        .get(owner);
+      assert.ok(
+        row.version === summary.version &&
+          row.enabled === 1 &&
+          row.recipient === draft.recipient &&
+          row.account === draft.account,
+      );
+      assert.equal(
+        db
+          .prepare("SELECT count(*) AS n FROM alipay_collection_audit WHERE merchant_id=?")
+          .get(owner).n,
+        1,
+      );
+    } finally {
+      db.close();
+    }
+    await check();
+  };
+  await boot(root, {
+    ...pilot,
+    KIWI_WORKBUDDY_CHAT_PILOT_COLLECTION_VERSION: "00000000-0000-4000-8000-000000000000",
+  });
+  assert.equal((await mode(granted)).pilot_status, "protected_channel_in_use");
+  await boot(root, pinned);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  const paidCheck = await verifyDesktop(desktopAuth, untested.binding_ref);
+  assert.deepEqual(paidCheck, {
+    status: "verified",
+    entry_mode: "legacy",
+    products_checked: 2,
+    excel_authorized: true,
+    collection_checked: true,
+  });
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  const storage = readFileSync(join(data, "workbuddy-migration-check.json"), "utf8");
+  for (const raw of [draft.recipient, draft.account, summary.version, granted])
+    assert.equal(storage.includes(raw), false);
+  await boot(root, pinned);
+  assert.equal((await mode(granted)).entry_mode, "conversation");
+  assert.equal((await mode(granted)).entry_source, "pilot");
+  assert.equal((await request("/merchant/api/v1/collection/alipay")).status, 401);
+  assert.equal((await request("/merchant/trusted/collection")).status, 200);
+  assert.match(await (await request("/merchant/")).text(), /请回到 WorkBuddy 会话/);
+  await unchangedCollection();
+  await boot(root, pinned);
+  assert.equal((await mode(granted)).entry_mode, "conversation");
+  await unchangedCollection();
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  assert.equal((await mode(granted)).pilot_status, "protected_channel_in_use");
+  await unchangedCollection();
+  await boot(root, pinned);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  await unchangedCollection();
+  console.log(
+    "PASS pinned collection retained, protected login and original data survived cutover and rollback",
+  );
+  const weixinCutover = await verifyWeixinCutover({
+    old, root, data, scratch, load, owner, actor, origin, boot, stop, pinned, mode, granted,
+    request, cookie, unchangedCollection, checkDesktop: () => verifyDesktop(desktopAuth, untested.binding_ref),
+  });
+  console.log("PASS simulated linked Weixin and active collection retained through restart and rollback");
+  await boot(root, { KIWI_WORKBUDDY_CHAT_PILOT_OWNER: "another-store" });
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  await check();
+  await stop();
+  renameSync(productFile, productFile + ".held");
+  await assert.rejects(boot(root, pilot), { code: "CHAT_PILOT_STATE_INVALID" });
+  assert.equal(existsSync(productFile), false);
+  renameSync(productFile + ".held", productFile);
+  await boot(old);
+  await check();
+  assert.deepEqual(await readCollection(), summary);
+  const reverted = new DatabaseSync(join(data, "state.sqlite"), { readOnly: true });
+  try {
+    assert.equal(checkRollback(reverted),true);
+    const retainedLines = reverted
+      .prepare("SELECT line_id,sku,quantity,amount_minor FROM order_lines_v2 WHERE record_id=?")
+      .all(entered.record_id);
+    assert.deepEqual(
+      retainedLines.map((r) => ({ ...r })),
+      [{ line_id: "SKU-1", sku: "SKU-1", quantity: 2, amount_minor: 3992 }],
+    );
+    assert.equal(
+      reverted
+        .prepare("SELECT status FROM action_candidates WHERE principal_id=? AND candidate_id=?")
+        .get(actor, oldDraft.candidate_id).status,
+      "rejected",
+    );
+    assert.equal(
+      reverted
+        .prepare(
+          "SELECT count(*) AS n FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=? AND operation_id=? AND decision='reject'",
+        )
+        .get(owner, oldDraft.candidate_id, productDecision.receipt.operation_id).n,
+      1,
+    );
+  } finally {
+    reverted.close();
+  }
+  const historicalReceipt = await openLegacy(legacyOptions).getDraft(legacyDraft.draft_id);
+  assert.equal(historicalReceipt.receipts[0].status, "succeeded");
+  assert.equal(historicalReceipt.receipts[0].listing_id, "lst_original");
+  assert.equal(priorDispatch, 1);
+  const oldOrders = await request("/merchant/api/v1/orders", { headers: { cookie } });
+  assert.equal(oldOrders.status, 200);
+  const restoredOrders = (await oldOrders.json()).orders;
+  assert.equal(restoredOrders.length, 3);
+  assert.equal(restoredOrders.filter((o) => o.external_order_id === oldNumber).length, 2);
+  assert.equal(restoredOrders.find((o) => o.record_id === entered.record_id)?.total_minor, 3992);
+  const oldPlans = await request("/merchant/api/operating-plans", { headers: { cookie } });
+  assert.equal(oldPlans.status, 200);
+  const preserved = (await oldPlans.json()).plans.find((p) => p.plan_id === plan.plan_id);
+  assert.equal(preserved.revision, 2);
+  assert.equal(preserved.status, "PAUSED");
+  assert.match(await (await request("/merchant/")).text(), /商家工作台/);
+  assert.equal(
+    queue
+      .list("rejected")
+      .some((q) => q.approval_id === pending.approval_id && q.decision_operation === decisionRef),
+    true,
+  );
+  await boot(root);
+  await check();
+  assert.equal((await mode(granted)).entry_mode, "legacy");
+  assert.deepEqual(await readCollection(), summary);
+  assert.equal(await channel(), "enabled");
+  const disabled = await updateCollection("/disable", {
+    expected_version: summary.version,
+    confirm_disable: true,
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(await channel(), "disabled");
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  await checkRead();
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).entry_mode, "conversation");
+  assert.deepEqual(await readCollection(), await disabled.json());
+  await check();
+  const replay = (
+    await (await adapter(granted)).callTool("kiwi_merchant_manage_activity", pausePlan)
+  ).structuredContent;
+  assert.equal(replay.replay, true);
+  assert.equal(replay.receipt_id, operation.receipt_id);
+  const reloaded = await runOrder({ record_id: entered.record_id });
+  assert.equal(reloaded.submission_verified, true);
+  assert.deepEqual(reloaded.item, confirmed.item);
+  const duplicate = await runOrder(newOrder, "record");
+  assert.equal(duplicate.replay, true);
+  assert.equal(duplicate.record_id, entered.record_id);
+  assert.equal(duplicate.readback, "verified");
+  const afterReplay = await (
+    await adapter(granted)
+  ).callTool("kiwi_merchant_store_activity", { section: "orders" });
+  assert.equal(afterReplay.structuredContent.total, 3);
+  assert.equal(replay.revision, 2);
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).entry_mode, "conversation");
+  const renew = await request("/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: desktopAuth.clientId,
+      refresh_token: desktopAuth.result.refresh_token,
+    }),
+  });
+  assert.equal(renew.status, 200);
+  const replacement = (await renew.json()).access_token;
+  assert.ok(replacement && replacement !== granted);
+  await boot(root, pilot);
+  assert.equal((await mode(replacement)).entry_mode, "conversation");
+  const otherGrant = token(
+    await load(root, "auth/merchant-oauth"),
+    "merchant:read merchant:excel-publish",
+  );
+  const revokedOriginal = await request("/oauth/revoke", {
+    method: "POST",
+    body: new URLSearchParams({ token: replacement }),
+  });
+  assert.equal(revokedOriginal.status, 200);
+  await boot(root, pilot);
+  const revoked = await mode(otherGrant);
+  assert.equal(revoked.entry_mode, "legacy");
+  assert.equal(revoked.pilot_status, "desktop_read_required");
+  assert.match(await (await request("/merchant/")).text(), /商家工作台/);
+  await check();
+  assert.equal(unexpectedWrites, 0);
+  console.log(
+    JSON.stringify({
+      baseline: "0.12.43",
+      weixin,
+      weixin_cutover: weixinCutover,
+      resume_decision: {...resumeDecision,rollback_verified:true},
+      commit: baseline,
+      candidate: read(join(root, "package.json")).version,
+      sku_count: 2,
+      storage_preserved: true,
+      legacy_header_restored: true,
+      required_desktop_grant: true,
+      desktop_product_readback: true,
+      self_reported_client_insufficient: true,
+      stale_stock_blocked: true,
+      rechecked_after_rollback: true,
+      revoked_desktop_restored_legacy: true,
+      refreshed_grant_preserved_entry: true,
+      blocked_unverified_binding: true,
+      held_pending_approval: true,
+      first_device_from_empty: true,
+      registration_independent_grant: true,
+      rejected_missing_user_verification: true,
+      rejected_cross_session_registration: true,
+      rejected_grant_reuse: true,
+      product_draft_held_migration: true,
+      product_rejection_owner_signature: true,
+      product_rejection_readback: true,
+      product_rejection_trusted_login: true,
+      rejected_approval_and_stale_revision: true,
+      rollback_kept_product_decision: true,
+      order_number_conflict_held: true,
+      manual_and_csv_evidence_separated: true,
+      order_readback_verified: true,
+      rollback_kept_order_lines: true,
+      order_replay_count: 1,
+      orders_after_replay: 3,
+      legacy_counter_owner_signature: true,
+      legacy_counter_desktop_receipt: true,
+      legacy_counter_rejection_only: true,
+      rollback_kept_counter_receipt: true,
+      refused_empty_replacement: true,
+      chat_pilot: true,
+      rollback: true,
+      pkce_authorization: true,
+      post_switch_write_replayed_once: true,
+      restored_desktop_grant: true,
+      held_legacy_publication: true,
+      rejected_mismatched_listing: true,
+      reconciled_without_repeat: true,
+      rollback_read_original_receipt: true,
+      trusted_channel_login: true,
+      collection_duplicate_rejected: true,
+      active_collection_held: true,
+      collection_wrong_version_held: true,
+      collection_same_scope_readback: true,
+      collection_enabled_during_cutover: true,
+      collection_restart_preserved: true,
+      collection_original_config_unchanged: true,
+      collection_rollback_without_disabling: true,
+      collection_recheck_after_rollback: true,
+      collection_preserved_across_rollback: true,
+      pilot_after_owner_disable: true,
+    }),
+  );
+}
+try {
+  await rehearse();
+} finally {
+  await stop();
+  globalThis.fetch = localFetch;
+  rmSync(scratch, { recursive: true, force: true });
+}

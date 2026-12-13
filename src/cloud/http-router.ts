@@ -52,6 +52,10 @@ export interface CloudRouterOptions {
    * 认证）。精确匹配 `/merchant` 与 `/merchant/`；必须先于别名接管。
    */
   merchantHomePage?: CloudRequestListener;
+  /** New installations use the automatic enrollment flow exclusively. */
+  automaticOpening?:boolean;
+  /** Conversation-only entry for new installations or a verified per-store pilot. */
+  chatPilotPage?: CloudRequestListener;
   /** 店主微信配对和授权静态壳，复用商家会话和管理 API。 */
   merchantWeixinPage?: CloudRequestListener;
   /** Buyer 关注/隐私面；只有配置了可验证 Buyer 身份解析器时才挂载。 */
@@ -221,6 +225,12 @@ export function createCloudRouter(options: CloudRouterOptions): CloudRequestList
       return;
     }
 
+    // No legacy enrollment or manual pairing on a new conversation-only store.
+    if(options.automaticOpening && (pathname==="/pairing/redeem"||
+      /^\/merchant\/api\/(?:v1\/)?(?:onboarding(?:\/.*)?|catalog\/connect\/(?:begin|pairing|owner-proof))$/.test(pathname))){
+      writeJson(res,404,{error:"not_found"},NO_STORE);
+      return;
+    }
     // 4) 商家面。/merchant/api/* 是管理契约路径（BD 设计 §9.1），必须先于
     //    /merchant/* 别名接管，否则会被改写成 /admin/api/*（§3.2 陷阱）。
     if (
@@ -228,6 +238,14 @@ export function createCloudRouter(options: CloudRouterOptions): CloudRequestList
       (pathname === "/merchant/api" || pathname.startsWith("/merchant/api/"))
     ) {
       options.merchantApiHandler(req, res);
+      return;
+    }
+
+    // Old bookmarks, aliases and return URLs must not expose a second operating surface.
+    if(options.chatPilotPage && (pathname==="/" || pathname==="/merchant" || pathname==="/admin" ||
+      (pathname.startsWith("/merchant/") && !pathname.startsWith("/merchant/trusted/") && pathname!=="/merchant/login") ||
+      (pathname.startsWith("/admin/") && pathname!=="/admin/login" && !pathname.startsWith("/admin/rfq/artifacts/")))){
+      options.chatPilotPage(req,res);
       return;
     }
 

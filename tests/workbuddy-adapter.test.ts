@@ -32,7 +32,7 @@ import { TokenBoundClientCache } from "../src/workbuddy-adapter/client-cache.js"
 
 const INSTANCE = "https://shop.example/mcp";
 const SHARE = "share-test-value";
-const REDIRECT = "http://127.0.0.1:43210/callback";
+const REDIRECT = "http://127.0.0.1:43210/oauth/callback";
 
 const dirs: string[] = [];
 afterEach(() => {

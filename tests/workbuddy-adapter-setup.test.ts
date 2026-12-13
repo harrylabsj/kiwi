@@ -66,7 +66,7 @@ function postForm(
   });
 }
 
-async function mockInstance(options: { owner?: boolean } = {}): Promise<{
+async function mockInstance(options: { owner?: boolean; excel?: boolean } = {}): Promise<{
   origin: string;
   seenShare: string[];
 }> {
@@ -86,7 +86,7 @@ async function mockInstance(options: { owner?: boolean } = {}): Promise<{
         token_endpoint: `${origin}/oauth/token`,
         registration_endpoint: `${origin}/oauth/register`,
         revocation_endpoint: `${origin}/oauth/revoke`,
-        scopes_supported: options.owner
+        scopes_supported: options.excel ? ["merchant:read","merchant:excel-publish","merchant:activity-read","merchant:activity-record","merchant:product-edit","merchant:listing-manage","merchant:discount-limit-8","merchant:counter-review","merchant:channels-read","merchant:reception-control","merchant:public-inquiry-control","merchant:activity-manage","merchant:quote-terms","merchant:questions-read","merchant:questions-manage"] : options.owner
           ? ["merchant:read", "merchant:owner"]
           : ["merchant:read"],
         code_challenge_methods_supported: ["S256"],
@@ -125,6 +125,29 @@ async function mockInstance(options: { owner?: boolean } = {}): Promise<{
 }
 
 describe("workbuddy adapter setup", () => {
+  it("Excel 发布只按本次勾选向声明该能力的实例申请",async()=>{
+    const mock=await mockInstance({excel:true});
+    const setup=await startSetupServer(tempDir());
+    try {
+      for (const request of ["none","excel","activity","both","record","edit","listing","discount","quote","channels","inquiry","reception","manage","terms","questions","replies"]) {
+        const text=await (await fetch(setup.origin+"/")).text();
+        const csrf=/name="csrf" value="([^"]+)"/.exec(text)![1]!;
+        const bind=await postForm(setup.origin+"/bind",{origin:setup.origin},
+          new URLSearchParams({csrf,instance:mock.origin+"/mcp",share:"setup-share-secret"}));
+        expect(bind.body).toContain('name="excel_scope"');
+        expect(bind.body).toContain('name="activity_scope"');
+        const record=request==="record";
+        const excel=request==="excel"||request==="both";
+        const activity=request==="activity"||request==="both";
+        const draft=/name="draft" value="([^"]+)"/.exec(bind.body)![1]!;
+        const submit=await postForm(setup.origin+"/authorize",{origin:setup.origin},
+          new URLSearchParams({csrf,draft,channels_scope:request==="channels"?"1":"0",questions_scope:request==="questions"?"1":"0",replies_scope:request==="replies"?"1":"0",terms_scope:request==="terms"?"1":"0",manage_scope:request==="manage"?"1":"0",inquiry_scope:request==="inquiry"?"1":"0",reception_scope:request==="reception"?"1":"0",quote_scope:request==="quote"?"1":"0",discount_limit:request==="discount"?"8":"",listing_scope:request==="listing"?"1":"0",edit_scope:request==="edit"?"1":"0",excel_scope:excel?"1":"0",activity_scope:activity?"1":"0",record_scope:record?"1":"0"}));
+        expect(new URL(submit.location!).searchParams.get("scope")).toBe(
+            ["merchant:read",...(request==="questions"?["merchant:questions-read"]:[]),...(request==="replies"?["merchant:questions-read","merchant:questions-manage"]:[]),...(request==="terms"?["merchant:quote-terms"]:[]),...(request==="manage"?["merchant:activity-manage","merchant:activity-read"]:[]),...(request==="channels"?["merchant:channels-read"]:[]),...(request==="inquiry"?["merchant:public-inquiry-control"]:[]),...(request==="reception"?["merchant:reception-control"]:[]),...(request==="quote"?["merchant:counter-review"]:[]),...(request==="discount"?["merchant:discount-limit-8"]:[]),...(request==="listing"?["merchant:listing-manage"]:[]),...(request==="edit"?["merchant:product-edit"]:[]),...(record?["merchant:activity-record"]:[]),...(activity?["merchant:activity-read"]:[]),...(excel?["merchant:excel-publish"]:[])].join(" "));
+      }
+    } finally { await setup.close(); }
+  });
+
   it("本机受控绑定 → OAuth PKCE → callback → 加密保存 → status", async () => {
     const dir = tempDir();
     const mock = await mockInstance();
@@ -168,7 +191,7 @@ describe("workbuddy adapter setup", () => {
       expect(state).not.toBe("");
 
       const callback = await fetch(
-        `${setup.origin}/callback?state=${encodeURIComponent(state)}&code=setup-code`,
+        `${setup.origin}/oauth/callback?state=${encodeURIComponent(state)}&code=setup-code`,
         { redirect: "manual" },
       );
       expect(callback.status).toBe(303);
@@ -224,7 +247,7 @@ describe("workbuddy adapter setup", () => {
       expect(authorizeUrl.searchParams.get("scope")).toBe("merchant:read merchant:owner");
       const state = authorizeUrl.searchParams.get("state") ?? "";
       const callback = await fetch(
-        `${setup.origin}/callback?state=${encodeURIComponent(state)}&code=setup-code`,
+        `${setup.origin}/oauth/callback?state=${encodeURIComponent(state)}&code=setup-code`,
         { redirect: "manual" },
       );
       expect(callback.status).toBe(303);

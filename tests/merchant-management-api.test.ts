@@ -72,6 +72,7 @@ const importDir = mkdtempSync(path.join(tmpdir(), "kiwi-mgmt-import-"));
 const productsFile = path.join(importDir, "products.json");
 const negotiationApprovals = NegotiationApprovalStore.forDataDir(importDir, () => FIXED_NOW.toISOString());
 
+let testPolicy = {version:3,digest:"sha256:policy"};
 const options: MerchantManagementApiOptions = {
   merchantId: MERCHANT,
   generation: () => 1,
@@ -90,7 +91,7 @@ const options: MerchantManagementApiOptions = {
     await executeDecision(input);
     candidates = candidates.filter((item) => item.candidate_id !== input.candidateId);
   },
-  policy: () => ({ version: 3, digest: "sha256:policy" }),
+  policy: () => testPolicy,
   policyCurrent: () => ({
     price_floors: { "SKU-OLD": 10 },
     sku_max_discount_percent: { "SKU-OLD": 2 },
@@ -153,6 +154,7 @@ beforeEach(() => {
   mintCandidateConfirmation.mockClear();
   readiness.mockReset();
   readiness.mockImplementation(async () => ({ ready: true, checks: {} }));
+  testPolicy = {version:3,digest:"sha256:policy"};
   policyApplyMock.mockReset();
   policyApplyMock.mockImplementation(async () => ({ version: 4, digest: "sha256:policy-new" }));
 });
@@ -1173,6 +1175,26 @@ describe("merchant management api — 商品导入（BD-03）", () => {
 });
 
 describe("merchant management api — 策略草稿（BD-03，红线 6）", () => {
+  it("会话改价后拒绝旧规则草稿，同一补丁重新预览可提交，已成功请求可查原回执",async()=>{
+    const auth=await login("owner");
+    const draft=()=>call("POST","/merchant/api/policy/drafts",{...auth,body:{patch:{max_auto_discount_percent:6}}});
+    const commit=(d:Record<string,unknown>,key:string)=>call("POST",
+      "/merchant/api/policy/drafts/"+String(d.draft_id)+"/commit",
+      {...auth,body:{expected_draft_digest:d.digest,idempotency_key:key}});
+    const initial=await draft();
+    testPolicy={version:4,digest:"sha256:changed-in-chat"};
+    const stale=await commit(initial.json,"stale-policy");
+    expect(stale.status).toBe(409);
+    expect(policyApplyMock).not.toHaveBeenCalled();
+    const fresh=await draft();
+    expect(fresh.json.draft_id).not.toBe(initial.json.draft_id);
+    const applied=await commit(fresh.json,"fresh-policy");
+    expect(applied.status).toBe(200);
+    testPolicy={version:5,digest:"sha256:newer"};
+    expect((await commit(fresh.json,"fresh-policy")).json).toEqual(applied.json);
+    expect(policyApplyMock).toHaveBeenCalledTimes(1);
+  });
+
   it("草稿响应不含敏感原文；提交回执只有版本与摘要；原文可复用提交", async () => {
     const owner = await login("owner");
     const patch = { floor_overrides: { "SKU-1": 80 } };

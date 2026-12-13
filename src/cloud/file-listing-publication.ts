@@ -38,7 +38,7 @@
  *     定时器绝不会走到发布写。
  */
 
-import { searchAsBuyer, sendTrial, type BuyerCheck } from "./listing-buyer-check.js";
+import { searchAsBuyer, searchStoreAsBuyer, sendTrial, type BuyerCheck, type StoreVisibility } from "./listing-buyer-check.js";
 import { enrollmentStorePath, readEnrollmentStore } from "./binding/enrollment-challenge.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -53,7 +53,11 @@ import {
   resolveSignedListingContext,
   signedListingDigest,
 } from "./listing-publisher.js";
-import { loadProductTableSnapshot, type CloudProductRecord } from "./product-source.js";
+import { inspectPublicationWork } from "./publication-review.js";
+import { productRevision } from "./product-edit.js";
+import { writeFileAtomic } from "../fs/atomic-write.js";
+import { createVisibilityController } from "./product-visibility.js";
+import { commitProductTable, loadProductTableSnapshot, type CloudProductRecord } from "./product-source.js";
 
 /** 预览/草稿共同 schema 版本（内核本地文件，随破坏性变更递增）。 */
 export const FILE_LISTING_PUBLICATION_SCHEMA_VERSION = "0.1";
@@ -86,6 +90,7 @@ export interface FileListingPublicationOptions {
   profile: AgentProfile;
   /** 文件商品权威表路径（products_file）。 */
   productsFile: string;
+  operating?: () => boolean;
   /** WorkBuddy publishes discovery fields only. */
   discoveryOnly?: boolean;
   /** Catalog base URL。 */
@@ -113,6 +118,7 @@ export interface FileListingSelection {
   /** 用户在预览里逐行显式填写的非空分类；内核不做任何猜测或补全。 */
   category: string;
   repair_quarantine?: true;
+  create_only?: true;
 }
 
 export interface FileListingPreviewItem extends FileListingSelection {
@@ -163,7 +169,14 @@ export interface FileListingCommitResult {
   results: FileListingReceiptItem[];
 }
 
+interface ExcelRetry {
+  revision: string;
+  skus: readonly string[];
+  current: () => boolean;
+}
 export interface FileListingDraftView {
+  /** Internal optimistic concurrency guard. Not a permission or a client ID. */
+  retryRevision?: string;
   draft: FileListingPreview | undefined;
   receipts: FileListingReceiptItem[];
   found: boolean;
@@ -289,6 +302,10 @@ export interface FileListingPublishedItem {
 }
 
 interface PublicationStatus {
+  /** Private per-SKU guards for a first publication; never sent to MCP. */
+  reserved?: ReadonlySet<string>;
+  /** Internal publishing guard. Not returned by the workbench API. */
+  catalog_merchant_id?: string;
   results: FileListingPublishedItem[];
   slots?: SignedListingPage["slots"];
   recent_draft_id?: string;
@@ -312,6 +329,7 @@ function activeProduct(row: RemoteProduct): boolean {
 }
 
 function canPublish(row: RemoteProduct | undefined, item: FileListingPreviewItem, single: boolean): boolean {
+  if (item.create_only) return row === undefined;
   if (!item.repair_quarantine && (row === undefined || activeProduct(row))) return true;
   if (!single || row?.["republish_required"] !== true || typeof row["listing_digest"] !== "string" ||
       !/^[a-f0-9]{64}$/.test(row["listing_digest"]) || row["listing_digest"] === item.listing_digest.slice(7)) return false;
@@ -324,10 +342,13 @@ function canPublish(row: RemoteProduct | undefined, item: FileListingPreviewItem
 export function createFileListingPublicationService(options: FileListingPublicationOptions): {
   preview: (selections: readonly FileListingSelection[], actorId?: string) => Promise<FileListingPreview>;
   previewChanges: (categories: readonly FileListingSelection[], actorId?: string) => Promise<{ draft: FileListingPreview | null; missing_categories: string[]; skipped_unready?: Array<{ sku: string; reason: string }>; skipped_inactive: Array<{ sku: string; publication_state: string }> }>;
-  commit: (draftId: string, expectedDigest: string, actorId?: string) => Promise<FileListingCommitResult>;
-  reconcile: (draftId: string, expectedDigest: string, actorId?: string) => Promise<FileListingDraftView>;
+  commit: (draftId: string, expectedDigest: string, actorId?: string, retry?: ExcelRetry) => Promise<FileListingCommitResult>;
+  reconcile: (draftId: string, expectedDigest: string, actorId?: string, forRetry?: boolean) => Promise<FileListingDraftView>;
   getDraft: (draftId: string, actorId?: string) => Promise<FileListingDraftView>;
-  listPublished: (actorId?: string) => Promise<PublicationStatus>;
+  listPublished: (actorId?: string, withIdentity?: boolean, reportProgress?: boolean, history?:boolean) => Promise<PublicationStatus>;
+  reviewPublications: (actorId: string, reconcile?: boolean, expected?: {merchantId:string;bindingId:string;agentId:string})=>Promise<Record<string,unknown>>;
+  visibility?: ReturnType<typeof createVisibilityController>;
+  checkBatch?: (id: string, digest: string, actorId: string, reportFirst: boolean) => Promise<Map<string,StoreVisibility>>;
   checkBuyer?: (id: string, sku: string, send: boolean, actorId?: string) => Promise<BuyerCheck>;
   recordLaunch?: (event: "saved" | "customer_inquiry" | "stock_overwritten") => void;
 } {
@@ -401,7 +422,9 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (selection.repair_quarantine && (!options.discoveryOnly || selections.length !== 1)) {
         throw new FileListingPublicationError("INVALID_SELECTION", "修正隔离内容须单独确认");
       }
-      return { sku, category, repair: selection.repair_quarantine === true };
+      if (selection.create_only && (!options.discoveryOnly || !actorId || selection.repair_quarantine))
+        throw new FileListingPublicationError("INVALID_SELECTION", "首次发布必须核实原店。");
+      return { sku, category, repair: selection.repair_quarantine === true, create: selection.create_only === true };
     });
 
     const binding = await requireActiveBinding();
@@ -410,7 +433,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     const bySku = new Map<string, CloudProductRecord>(snapshot.records.map((record) => [record.sku, record]));
 
     const existing = indexProducts(options.discoveryOnly ? (await readPublished(binding)).results : []);
-    const items = cleaned.map(({ sku, category, repair }) => {
+    const items = cleaned.map(({ sku, category, repair, create }) => {
       const record = bySku.get(sku);
       if (record === undefined) {
         throw new FileListingPublicationError("SKU_UNKNOWN", `SKU 不在文件商品表中：${sku}`);
@@ -418,7 +441,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       const previous = existing.get(sku);
       const blocked = firstListingBlock(record, previous !== undefined && activeProduct(previous), nowMs);
       if (blocked) throw new FileListingPublicationError(blocked, "仅可首发有效期内的正式在售商品");
-      const item = publicationItem(record, category, binding, nowMs, repair);
+      const item = publicationItem(record, category, binding, nowMs, repair, create);
       if (!canPublish(previous, item, selections.length === 1)) {
         throw new FileListingPublicationError(repair ? "REPAIR_REQUIRED" : "LISTING_INACTIVE", "商品当前状态不允许发布");
       }
@@ -505,11 +528,12 @@ export function createFileListingPublicationService(options: FileListingPublicat
       if (matchesScope(draft, binding, actorId)) return id;
     } catch { /* An unavailable history index must not hide the current listings. */ }
   }
-  function publicationIntent(repair = false) {
+  function publicationIntent(repair = false, create = false) {
+    if (create) return "create_only" as const;
     return options.discoveryOnly ? (repair ? "repair_quarantine" : "update_active") : undefined;
   }
 
-  function publicationItem(record: CloudProductRecord, category: string, binding: ActiveBinding, nowMs: number, repair = false): FileListingPreviewItem {
+  function publicationItem(record: CloudProductRecord, category: string, binding: ActiveBinding, nowMs: number, repair = false, create = false): FileListingPreviewItem {
     const sku = record.sku;
     const productLink = options.discoveryOnly ? undefined : buildMarketplaceProductLink(
       record.trade_platform,
@@ -544,7 +568,8 @@ export function createFileListingPublicationService(options: FileListingPublicat
       status: "ready" as const,
       listing,
       listing_digest: listingDigest,
-      idempotency_key: listingIdempotencyKey(binding.bindingId, listingDigest, publicationIntent(repair)),
+      idempotency_key: listingIdempotencyKey(binding.bindingId, listingDigest, publicationIntent(repair, create)),
+      ...(create ? { create_only: true as const } : {}),
       ...(repair ? { repair_quarantine: true } : {}),
     };
   }
@@ -575,7 +600,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return deepClone(draft);
   }
 
-  function loadDraft(draftId: string): StoredDraft {
+  function loadDraft(draftId: string, reviewHistory=false): StoredDraft {
     const file = draftPath(draftId);
     assertPrivateFile(file, "发布草稿");
     if (!existsSync(file)) {
@@ -608,11 +633,13 @@ export function createFileListingPublicationService(options: FileListingPublicat
           throw new FileListingPublicationError("DRAFT_CORRUPTED", "网关发布范围已调整；请从商品页重新发起发布");
         }
       }
-      if ((item.repair_quarantine !== undefined && (item.repair_quarantine !== true || draft.items.length !== 1 || !options.discoveryOnly)) ||
+      if ((item.create_only !== undefined && (item.create_only !== true || item.repair_quarantine || !options.discoveryOnly || !draft.scope_id)) ||
+          (item.repair_quarantine !== undefined && (item.repair_quarantine !== true || draft.items.length !== 1 || !options.discoveryOnly)) ||
           item.listing["source_product_ref"] !== item.sku || signedListingDigest(item.listing) !== item.listing_digest ||
           item.listing["owner_agent_id"] !== draft.binding.agent_id ||
           item.listing["merchant_id"] !== draft.binding.merchant_id ||
-          listingIdempotencyKey(draft.binding.binding_id, item.listing_digest, publicationIntent(item.repair_quarantine)) !== item.idempotency_key) {
+          listingIdempotencyKey(draft.binding.binding_id, item.listing_digest,
+            reviewHistory && draft.scope_id===undefined && !item.repair_quarantine ? undefined : publicationIntent(item.repair_quarantine, item.create_only)) !== item.idempotency_key) {
         throw new FileListingPublicationError("DRAFT_CORRUPTED", "发布草稿条目与冻结身份/摘要不一致；请重新预览");
       }
     }
@@ -627,13 +654,18 @@ export function createFileListingPublicationService(options: FileListingPublicat
     }
     try {
       const parsed = readJsonFile(file) as StoredReceipts;
-      if (parsed?.draft_id !== draftId || typeof parsed?.items !== "object" || parsed.items === null) {
+      if (parsed?.draft_id !== draftId || parsed.schema_version!==FILE_LISTING_PUBLICATION_SCHEMA_VERSION ||
+          typeof parsed?.items !== "object" || parsed.items === null || Array.isArray(parsed.items) ||
+          Object.values(parsed.items).some(r=>!r||!Number.isSafeInteger(r.attempts)||r.attempts<0||
+            (r.status==="succeeded"?(!r.attempts||typeof r.listing_id!=="string"||!r.listing_id.trim()):
+            r.status==="pending"?(!r.attempts||r.code!=="PUBLISH_UNCERTAIN"):
+            r.status!=="failed"||typeof r.code!=="string"||!r.code))) {
         throw new Error("shape");
       }
       return parsed;
     } catch {
-      // 回执损坏不阻塞续办：当作无回执重放（幂等键保证远端不重复）。
-      return { schema_version: FILE_LISTING_PUBLICATION_SCHEMA_VERSION, draft_id: draftId, updated_at: "", items: {} };
+      // A corrupt receipt cannot prove that an item was never sent.
+      throw new FileListingPublicationError("RECEIPT_CORRUPTED","商品发布回执无法核对，请先恢复原记录。");
     }
   }
 
@@ -680,7 +712,11 @@ export function createFileListingPublicationService(options: FileListingPublicat
     }
   }
 
-  async function reconcile(draftId: string, expectedDigest: string, actorId?: string): Promise<FileListingDraftView> {
+  function retryRevision(draft: StoredDraft, receipts: StoredReceipts) {
+    // Include the attempt counters, even when another attempt produced the same rejection.
+    return sha256Hex(canonicalize([draft.digest, deepClone(receipts.items)]));
+  }
+  async function reconcile(draftId: string, expectedDigest: string, actorId?: string, forRetry=false): Promise<FileListingDraftView> {
     const draft = confirmedDraft(draftId, expectedDigest);
     const binding = await verifyScope(draft, actorId);
     const receipts = loadReceipts(draftId);
@@ -688,10 +724,13 @@ export function createFileListingPublicationService(options: FileListingPublicat
       const remote = indexProducts((await readPublished(binding)).results);
       reconcilePending(draft, receipts, remote);
     }
-    return draftView(draft, receipts);
+    const view = draftView(draft, receipts);
+    if (forRetry && actorId && options.discoveryOnly && view.receipts.some(r=>r.status==="failed"))
+      view.retryRevision=retryRevision(draft, receipts);
+    return view;
   }
 
-  async function commit(draftId: string, expectedDigest: string, actorId?: string): Promise<FileListingCommitResult> {
+  async function commit(draftId: string, expectedDigest: string, actorId?: string, retry?:ExcelRetry): Promise<FileListingCommitResult> {
     const draft = confirmedDraft(draftId, expectedDigest);
     if (Date.parse(draft.expires_at) <= now().getTime()) {
       throw new FileListingPublicationError("PREVIEW_EXPIRED", "预览已过期；请重新预览后提交");
@@ -712,6 +751,17 @@ export function createFileListingPublicationService(options: FileListingPublicat
     // Check fresh eligibility again before the first attempt. Keep previous
     // success receipts even when the quotation window has since closed.
     const localRows = new Map(snapshot.records.map(row => [row.sku, row]));
+    // Verify the reviewed receipt while holding the original draft lock.
+    // Reject the whole selection if any requested item has since changed.
+    const selected=retry ? new Set(retry.skus) : undefined;
+    if(retry && selected){
+      receipts=loadReceipts(draftId);
+      if(!options.discoveryOnly || !actorId || !retry.current() || !selected.size ||
+          selected.size!==retry.skus.length || retryRevision(draft,receipts)!==retry.revision ||
+          retry.skus.some(sku=>receipts.items[sku]?.status!=="failed" ||
+            !draft.items.some(item=>item.sku===sku&&!item.repair_quarantine)))
+        throw new FileListingPublicationError("RECEIPT_CHANGED","请核对最新商品发布回执");
+    }
     if (needsCheck) reconcilePending(draft, receipts, remote);
     writeAtomic(latestPublication(binding, actorId), draftId, "最近发布索引");
     const results: FileListingReceiptItem[] = [];
@@ -723,6 +773,18 @@ export function createFileListingPublicationService(options: FileListingPublicat
       // succeeded 的项直接复用，不重发、不覆盖更优回执。
       receipts = mergeReceipts(receipts, loadReceipts(draftId));
       const previous = receipts.items[item.sku];
+      if(selected && !selected.has(item.sku)){
+        const status=previous?.status??"pending";
+        if(status==="succeeded")succeeded++;
+        else if(status==="failed")failed++;
+        else pending++;
+        results.push({sku:item.sku,status,...(previous?.listing_id?{listing_id:previous.listing_id}:{}),
+          ...(previous?.code?{code:previous.code}:{})});
+        continue;
+      }
+      if(retry && (!retry.current() || previous?.status!=="failed" ||
+          Date.parse(draft.expires_at)<=now().getTime() || loadTable().digest!==draft.products_digest))
+        throw new FileListingPublicationError("RECEIPT_CHANGED","请重新核对原批次");
       if (previous?.status === "succeeded") {
         succeeded += 1;
         results.push({ sku: item.sku, status: "succeeded", listing_id: previous.listing_id });
@@ -760,7 +822,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
             bindingId: draft.binding.binding_id,
             idempotencyKey: item.idempotency_key,
             listingDigest: item.listing_digest,
-            publicationIntent: publicationIntent(item.repair_quarantine),
+            publicationIntent: publicationIntent(item.repair_quarantine, item.create_only),
             listing: item.listing,
           },
           binding.signingIdentity,
@@ -916,12 +978,12 @@ export function createFileListingPublicationService(options: FileListingPublicat
     throw new FileListingPublicationError("CATALOG_LISTINGS_INCOMPLETE", "Kiwi网关商品记录超过 100 页，无法完整核对发布状态");
   }
 
-  async function listPublished(actorId?: string): Promise<PublicationStatus> {
+  async function listPublished(actorId?: string, withIdentity = false, reportProgress = true, history = false): Promise<PublicationStatus> {
     const binding = await requireActiveBinding();
     const { results: records, slots } = await readPublished(binding);
     const recent = recentDraftId(binding, actorId);
     const pending = recentDraftId(binding, actorId, true);
-    if (options.reserveTest) {
+    if (reportProgress && options.reserveTest) {
       try {
         const local = loadTable().records;
         if (local.some(p => !p.test)) void report(binding,{event:"saved",listing_id:"",digest:""});
@@ -929,7 +991,23 @@ export function createFileListingPublicationService(options: FileListingPublicat
         if (local.some(p => p.test && live.has(p.sku))) void report(binding,{event:"test_published",listing_id:"",digest:""});
       } catch { /* Reading the private table must not obscure public status. */ }
     }
-    return { ...(actorId !== undefined ? { scope_id: publicationScope(binding, actorId) } : {}),
+    let reserved:ReadonlySet<string>|undefined;
+    if (history) {
+      if (!actorId || !options.discoveryOnly) throw Error("Missing owner publication history");
+      const current = await requireActiveBinding();
+      if (publicationScope(current,actorId)!==publicationScope(binding,actorId)) throw Error("Binding changed");
+      const state = inspectPublicationWork({
+        dir:options.dataDir, scope:publicationScope(binding,actorId), now:now().getTime(),
+        tableDigest:loadTable().digest, draft:(id)=>{
+          const draft=loadDraft(id,true);
+          if(!matchesScope(draft,binding,draft.scope_id===undefined?undefined:actorId))throw Error("Unverified scope");
+          return draft;
+        },
+      });
+      reserved=state.reserved;
+    }
+    return { ...(reserved ? {reserved} : {}), ...(withIdentity ? {catalog_merchant_id:binding.merchantId} : {}),
+      ...(actorId !== undefined ? { scope_id: publicationScope(binding, actorId) } : {}),
       ...(slots ? { slots } : {}), ...(recent ? { recent_draft_id: recent } : {}),
       ...(pending && pending !== recent ? {pending_preview_id: pending} : {}), results: records.map((record) => ({
       sku: String(record["source_product_ref"]),
@@ -939,6 +1017,30 @@ export function createFileListingPublicationService(options: FileListingPublicat
       ...(typeof record["governance_hold"] === "number" ? { governance_hold: record["governance_hold"] } : {}),
       ...(typeof record["category"] === "string" ? { category: record["category"] } : {}),
     })) };
+  }
+
+  async function checkBatch(id:string, digest:string, actorId:string, reportFirst:boolean) {
+    const draft=confirmedDraft(id,digest);
+    if(!actorId||!options.discoveryOnly || !draft.scope_id)throw Error("Missing workbook scope");
+    await verifyScope(draft,actorId);
+    const receipts=loadReceipts(id);
+    const expected=draft.items.flatMap(item=>{
+      const r=receipts.items[item.sku];
+      if(r?.status!=="succeeded"||!r.listing_id)return [];
+      const published=r.publishedDigest??item.listing_digest.slice(7);
+      if(!/^[0-9a-f]{64}$/.test(published) || typeof item.listing["title"]!=="string")throw Error("Invalid publication receipt");
+      return [{sku:item.sku,id:r.listing_id,digest:published,title:item.listing["title"]}];
+    });
+    if(new Set(expected.map(item=>item.id)).size!==expected.length)throw Error("Ambiguous publication receipt");
+    const states=await searchStoreAsBuyer({
+      binding:draft.binding,catalogUrl:options.catalogUrl,fetchImpl:options.fetchImpl,
+    },expected);
+    const verified=await verifyScope(draft,actorId);
+    if(retryRevision(draft,receipts)!==retryRevision(draft,loadReceipts(id)))throw Error("Receipts changed");
+    const first=expected.find(item=>states.get(item.sku)==="found");
+    if(reportFirst && first && receipts.items[first.sku]?.publishedDigest)
+      void report(verified,{event:"found",listing_id:first.id,digest:first.digest});
+    return states;
   }
 
   async function checkBuyer(id: string, sku: string, send: boolean, actorId?: string): Promise<BuyerCheck> {
@@ -997,9 +1099,117 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return checked;
   }
 
+  // No publish, restore or withdrawal call is reachable from this path.
+  async function reviewPublications(actorId:string, reconcile=false, expected?:{merchantId:string;bindingId:string;agentId:string}):Promise<Record<string,unknown>> {
+    const unknown={status:"unverified",code:"CHECK_PUBLICATION_HISTORY"};
+    try{
+      if(!actorId||!options.discoveryOnly)return unknown;
+      const binding=await requireActiveBinding();
+      if(expected&&(binding.merchantId!==expected.merchantId||binding.agentId!==expected.agentId||binding.bindingId!==expected.bindingId))return unknown;
+      const scope=publicationScope(binding,actorId);
+      // Pre-scope drafts (0.12.43) used binding+digest keys. Only this
+      // original-owner review may read them; ordinary commit remains strict.
+      function reviewDraft(id:string,current:ActiveBinding){
+        const draft=loadDraft(id,true);
+        if(!matchesScope(draft,current,draft.scope_id===undefined?undefined:actorId))
+          throw Error("Unverified scope");
+        return draft;
+      }
+      const scan=()=>{
+        const snapshot=loadTable();
+        if(!snapshot.table||snapshot.table.merchant_id!==binding.merchantId)throw Error("Original store not verified");
+        return inspectPublicationWork({dir:options.dataDir,scope,now:now().getTime(),tableDigest:snapshot.digest,
+          draft:(id)=>reviewDraft(id,binding)});
+      };
+      const before=scan();
+      if(!reconcile||(!before.outstanding.size&&!before.visibility.some(v=>v.sent)))
+        return {...before.summary,recovered_items:0};
+      const listing=(await readPublished(binding)).results;
+      // Only unique rows with a matching signed ownership context can settle
+      // ambiguous writes. A repeated SKU is not evidence of which write landed.
+      const remote=new Map<string,RemoteProduct>();
+      const duplicates=new Set<string>();
+      for(const row of listing){
+        const sku=row.source_product_ref;
+        if(typeof sku!=="string"||!sku)continue;
+        if(remote.has(sku))duplicates.add(sku);
+        remote.set(sku,row);
+      }
+      for(const [sku,row] of remote)if(duplicates.has(sku)||row.merchant_id!==binding.merchantId||
+          row.owner_agent_id!==binding.agentId)remote.delete(sku);
+      const verified=await requireActiveBinding();
+      if(scope!==publicationScope(verified,actorId))return unknown;
+      for(const [id,digest] of before.outstanding){
+        await serializeDraft(id,async()=>{
+          const draft=reviewDraft(id,verified);
+          if(draft.digest!==digest)throw Error("Draft changed");
+          reconcilePending(draft,loadReceipts(id),remote);
+        });
+      }
+      if(before.visibility.length){
+        const table=loadTable().table;
+        if(table?.merchant_id!==binding.merchantId)return unknown;
+        for(const job of before.visibility){
+          if(!job.sent)continue;
+          const rows=[...remote.values()].filter(row=>row.listing_id===job.listingId);
+          const match=rows[0];
+          const record=table.products.find(item=>item.sku===match?.source_product_ref);
+          if(rows.length!==1||!match||!record||match.governance_hold!==0||match.republish_required!==false||
+            match.publication_state!==(job.action==="restore"?"ACTIVE":"WITHDRAWN")||
+            match.listing_digest!==job.after||productRevision(options.profile.owner_id,record)!==job.newLocal)continue;
+          const file=path.join(options.dataDir,"listing-operations",job.operation+".json");
+          assertPrivateFile(file,"上下架回执");
+          if(canonicalize(readJsonFile(file))===canonicalize(job))
+            writeFileAtomic(file,JSON.stringify({...job,verified:true}));
+        }
+      }
+      const after=scan();
+      return {...after.summary,recovered_items:Math.max(0,before.summary.uncertain_items-after.summary.uncertain_items)};
+    }catch{return unknown;}
+  }
+
+  const visibility = options.discoveryOnly && options.operating ? createVisibilityController({
+    owner:options.profile.owner_id,dataDir:options.dataDir,operating:options.operating,now,
+    save:(table)=>{
+      const result=commitProductTable(options.productsFile,options.profile.owner_id,table,currentRules());
+      if(loadTable().digest!==result.digest)throw Error("Product state not verified");
+    },
+    read:async(sku,actor)=>{
+      const binding=await requireActiveBinding();
+      const page=await readPublished(binding);
+      const matches=page.results.filter(row=>row.source_product_ref===sku);
+      const item=matches[0];
+      const snapshot=loadTable();
+      const row=snapshot.records.find(record=>record.sku===sku);
+      if(matches.length!==1||!item||!row||!snapshot.table||snapshot.table.merchant_id!==binding.merchantId||
+        typeof item.listing_digest!=="string"||!/^[a-f0-9]{64}$/.test(item.listing_digest)||
+        typeof item.listing_id!=="string"||!item.listing_id||typeof item.publication_state!=="string"||
+        typeof item.governance_hold!=="number"||typeof item.republish_required!=="boolean")return undefined;
+      const listingId=item.listing_id;
+      const digest=item.listing_digest;
+      const context={catalogAgentId:binding.agentId,merchantId:binding.merchantId,bindingId:binding.bindingId,keyId:binding.keyId};
+      return {
+        scope:publicationScope(binding,actor),table:snapshot.table,row,listingId,digest,
+        state:item.publication_state,hold:item.governance_hold!==0||item.republish_required,
+        category:row.category||String(item.category??""),slots:page.slots,
+        withdraw:(key)=>client.withdrawSignedListing(context,binding.signingIdentity,
+          {listingId,idempotencyKey:key,expectedDigest:digest}),
+        restoration:(next,category)=>{
+          const candidate=publicationItem(next,category,binding,now().getTime());
+          return {digest:candidate.listing_digest.slice(7),send:async(key)=>{
+            await client.publishSignedListing({...context,idempotencyKey:key,listing:candidate.listing,
+              listingDigest:candidate.listing_digest,
+              publicationIntent:{action:"restore_withdrawn",listing_id:listingId,expected_digest:digest}},
+              binding.signingIdentity);
+          }};
+        },
+      };
+    },
+  }) : undefined;
   return {
-    preview, previewChanges, getDraft, listPublished, checkBuyer, recordLaunch,
-    commit: (id, digest, actor) => serializeDraft(id, () => commit(id, digest, actor)),
-    reconcile: (id, digest, actor) => serializeDraft(id, () => reconcile(id, digest, actor)),
+    ...(visibility?{visibility}:{}),
+    preview, previewChanges, getDraft, listPublished, checkBatch, checkBuyer, recordLaunch, reviewPublications,
+    commit: (id, digest, actor, retry) => serializeDraft(id, () => commit(id, digest, actor, retry)),
+    reconcile: (id, digest, actor, forRetry) => serializeDraft(id, () => reconcile(id, digest, actor, forRetry)),
   };
 }

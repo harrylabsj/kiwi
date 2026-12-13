@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createStorePricing } from "../src/cloud/store-pricing.js";
 import { MerchantPolicyRuntime } from "../src/merchant-core/policy-runtime.js";
 import { createMerchantHandler } from "../src/a2a/server/merchant-handler.js";
 import type { NegotiationHandler, NegotiationHandlerResult } from "../src/a2a/server/types.js";
@@ -239,5 +240,14 @@ describe("A2A 报价使用运行中策略（BUG-07 端到端）", () => {
     // 变更后：**下一次报价**即采用新边界 68000（还价 7000 仍低于边界 → 压回 68000）。
     await run(handler, rfq(NEG_B));
     expect(conditionalBaseMinor(await run(handler, counter(NEG_B)))).toBe(68000);
+    const pricing=createStorePricing({merchantId:"store",ownerPrincipalId:"owner",runtime:policyRuntime,products:()=>[],
+      now:()=>Date.parse(NOW)});
+    const reviewed=pricing({action:"preview",discount_percent:8},"owner","store",8);
+    expect(reviewed).toMatchObject({status:"preview",can_apply:true});
+    expect(pricing({action:"apply",review_id:reviewed.review_id},"owner","store",8)).toMatchObject({status:"applied",version:2});
+    await run(handler,rfq("neg_policy_c"));
+    expect(conditionalBaseMinor(await run(handler,counter("neg_policy_c")))).toBe(78200);
+    expect(new MerchantPolicyRuntime({basePolicy:undefined,file,now:()=>NOW}).current().policy)
+      .toMatchObject({price_floors:{"SKU-001":60},max_auto_discount_percent:8});
   });
 });

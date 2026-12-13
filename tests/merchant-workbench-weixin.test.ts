@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { MerchantWeixinChannel } from "../src/merchant/weixin-channel.js";
 import type { WeixinOwnerConversationOptions } from "../src/merchant/weixin-owner-conversation.js";
 import { createOwnerInventoryReader } from "../src/merchant/weixin-owner-inventory.js";
 import { MerchantClientError, type ExactMerchantProduct } from "../src/agent/merchant/types.js";
+import { loadSyncState, saveCredentials, saveSyncState } from "../src/weixin/credentials.js";
 import { IlinkClient } from "../src/weixin/ilink-client.js";
 import { WeixinError, type BotCredentials, type QrcodeStatus } from "../src/weixin/types.js";
 
@@ -129,6 +130,30 @@ describe("merchant Workbench Weixin channel", () => {
     return path.join(dir, "weixin-workbench", createHash("sha256").update(MERCHANT).digest("hex"), "credentials.json");
   }
 
+  it.each(["unchanged", "rotated", "removed", "redirected"])("checks the live binding after polling (%s)", async (change) => {
+    await channel.close();
+    channel = newChannel({ enabled: false, conversationEntry: () => true, workbenchOrigin: ORIGIN,
+      ownerRevision: () => undefined, source: { list: () => [], get: () => undefined } });
+    const cursor = path.join(path.dirname(credentialsPath()), "sync.json");
+    mkdirSync(path.dirname(credentialsPath()), { recursive: true });
+    saveCredentials(credentialsPath(), credentials);
+    saveSyncState(cursor, { get_updates_buf: "original", seen: [] });
+    getUpdates.mockImplementationOnce(async () => {
+      if (change === "rotated") saveCredentials(credentialsPath(), { ...credentials, bot_token: "changed" });
+      if (change === "removed") rmSync(credentialsPath());
+      if (change === "redirected") saveCredentials(credentialsPath(), { ...credentials, base_url: "https://other.example" });
+      const ping = { account: "fixture-paired-user", from_user_id: "fixture-paired-user", text: "/ping",
+        message_id: "1", context_token: "fixture-context" };
+      return { messages: [ping], next_sync_buf: "advanced", longpoll_timeout_ms: 35_000 };
+    });
+    channel.restore();
+    const same = change === "unchanged";
+    await vi.waitFor(() => expect(channel.connectionState()).toBe(same ? "connected" : "reconnect_required"));
+    expect(loadSyncState(cursor).get_updates_buf).toBe(same ? "advanced" : "original");
+    expect(sendMessage).toHaveBeenCalledTimes(same ? 1 : 0);
+    if (same) expect(sendMessage.mock.calls[0]![0].text).toBe("Kiwi 店主微信已连接。请回到 WorkBuddy 管理店铺。");
+  });
+
   it("keeps QR operations owner-only, merchant-scoped, session-bound, and CSRF/Origin guarded", async () => {
     expect((await request("")).status).toBe(401);
     const owner = await login();
@@ -178,7 +203,8 @@ describe("merchant Workbench Weixin channel", () => {
     expect(status.headers.get("cache-control")).toContain("no-store");
     expect(await status.json()).toEqual({ status: "connected", configured: true });
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ to_user_id: credentials.ilink_user_id, context_token: ping.context_token }), credentials, expect.any(AbortSignal),
+      expect.objectContaining({ to_user_id: credentials.ilink_user_id, context_token: ping.context_token, text: expect.stringContaining("工作台") }),
+      { ...credentials, saved_at: new Date(now).toISOString() }, expect.any(AbortSignal),
     );
     expect((await request("/begin", owner)).status).toBe(409);
     expect(await (await request("/disconnect", owner)).json()).toEqual({ status: "disconnected" });

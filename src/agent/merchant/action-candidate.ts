@@ -207,6 +207,12 @@ export class WriteApprovalCandidateStore {
 
   listPending(): WriteApprovalCandidate[] {
     this.expireDue();
+    return this.readPending();
+  }
+
+  /** Conversation reads must not expire or otherwise advance candidate state. */
+  readPending(): WriteApprovalCandidate[] {
+    const now = Date.parse(this.now());
     const rows = this.db
       .prepare(
         "SELECT * FROM action_candidates WHERE principal_id = ? AND status = 'pending_approval' ORDER BY created_at, candidate_id",
@@ -214,7 +220,7 @@ export class WriteApprovalCandidateStore {
       .all(this.principalId) as unknown as CandidateRow[];
     return rows
       .map((r) => this.get(r.candidate_id))
-      .filter((r): r is WriteApprovalCandidate => r !== undefined);
+      .filter((r): r is WriteApprovalCandidate => r !== undefined && Date.parse(r.expires_at) > now);
   }
 
   /** Expire pending/approved candidates past their deadline. Returns count. */

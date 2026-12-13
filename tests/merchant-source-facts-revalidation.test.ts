@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync, statSync, utimesSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {createStoreQuoteTerms} from "../src/cloud/store-quote-terms.js";
+import {MerchantPolicyRuntime} from "../src/merchant-core/policy-runtime.js";
 import { createMerchantHandler, type MerchantProductSource } from "../src/a2a/server/merchant-handler.js";
 import { createFileProductSource, type CloudProductTable } from "../src/cloud/product-source.js";
 import { finalizeEnvelope, validateWireEnvelope } from "../src/negotiation/domain/envelope.js";
@@ -343,4 +345,63 @@ describe("actual handler source facts and accept preconditions", () => {
     expect((await f.accept(q)).kind).toBe("accepted");
     const changed = setup(base(), source); const cq = await changed.quote(); table.products[0]!.unit = "piece"; writeFileSync(file, JSON.stringify(table)); utimesSync(file, before.atime, before.mtime); noAgreement(changed, await changed.accept(cq));
   });
+});
+
+describe("会话交期与买家实际报价",()=>{
+ it("商家变更从下一份报价生效，之前的记录保持原样，重启后不能沿用旧批准",async()=>{
+   const dir=mkdtempSync(join(tmpdir(),"kiwi-terms-revalidation-"));dirs.push(dir);
+   const runtime=new MerchantPolicyRuntime({file:join(dir,"terms.json"),now:()=>NOW,basePolicy:{delivery_lead_days:7,quote_ttl_seconds:300}});
+   const opts={merchantPolicy:()=>runtime.effective(),usePolicyQuoteTtl:true};
+   const old=setup(base(),undefined,undefined,opts);
+   const quote=await old.quote();
+   const frozen=JSON.stringify(outgoing(quote));
+   expect(outgoing(quote).payload).toMatchObject({terms:{fulfillment_terms:{delivery_before:"2026-10-20T00:00:00.000Z"},valid_until:"2026-10-13T00:05:00.000Z"}});
+   const terms=createStoreQuoteTerms({runtime,merchantId:"shop",ownerPrincipalId:"owner",now:()=>Date.parse(NOW)});
+   const preview=terms({action:"preview",lead_days:3,ttl_seconds:1800},"owner","shop",true);
+   expect(terms({action:"apply",review_id:preview.review_id},"owner","shop",true)).toMatchObject({status:"applied"});
+   const next=setup(base(),undefined,undefined,opts);
+   const updated=outgoing(await next.quote());
+   expect(updated.payload).toMatchObject({terms:{fulfillment_terms:{delivery_before:"2026-10-16T00:00:00.000Z"},valid_until:"2026-10-13T00:30:00.000Z",
+     items:[{unit_price:{amount_minor:10000}}]}});
+   expect(JSON.stringify(outgoing(quote))).toBe(frozen);
+   old.restart();
+   const result=await old.accept(quote);
+   noAgreement(old,result);
+   expect(result).toMatchObject({reasonCode:"approval_required"});
+   const active=setup(base(),undefined,undefined,opts);
+   const current=await active.quote();
+   active.time("2026-10-13T00:30:01.000Z");
+   noAgreement(active,await active.accept(current));
+ });
+ it("澄清沿用原报价时刻，规则有变时要求重新询价",async()=>{
+   let lead=2;
+   const f=setup(base(),undefined,undefined,{merchantPolicy:()=>({delivery_lead_days:lead,quote_ttl_seconds:3600}),usePolicyQuoteTtl:true});
+   await f.quote();
+   f.time("2026-10-13T00:20:00.000Z");
+   const ask=()=>f.send("clarification",{type:"clarification",questions:[{field:"delivery_before",reason:"When will it arrive?"}]});
+   expect(outgoing(await ask()).public_message).toContain("2026-10-15T00:00:00.000Z");
+   lead=3;
+   f.time("2026-10-13T00:21:00.000Z");
+   const changed=String(outgoing(await ask()).public_message);
+   expect(changed).toMatch(/new quote|重新询价/);
+   expect(changed).not.toContain("2026-10-16");
+ });
+ it("商品、促销和策略三者取最早截止，旧版实例仍用原先的在线窗口",async()=>{
+   const current={merchantPolicy:{quote_ttl_seconds:1800},usePolicyQuoteTtl:true};
+   const legacy=setup(base(),undefined,undefined,{merchantPolicy:current.merchantPolicy});
+   expect(outgoing(await legacy.quote()).payload).toMatchObject({terms:{valid_until:"2026-10-14T00:00:00.000Z"}});
+   const product=setup({...base(),valid_until:"2026-10-13T00:00:12Z"},undefined,undefined,current);
+   expect(outgoing(await product.quote()).payload).toMatchObject({terms:{valid_until:"2026-10-13T00:00:12.000Z"}});
+   const promotion=setup(base(),undefined,()=>({promotionId:"short",revision:1,currency:"CNY",amountMinor:"7900",endsAt:"2026-10-13T00:02:10Z"}),current);
+   expect(outgoing(await promotion.quote()).payload).toMatchObject({terms:{valid_until:"2026-10-13T00:02:10.000Z"}});
+ });
+ it("还价与阶梯价使用同一条款时钟",async()=>{
+   const f=setup(base(),undefined,undefined,{usePolicyQuoteTtl:true,merchantPolicy:{quote_ttl_seconds:127,delivery_lead_days:1.5,
+     max_auto_discount_percent:10,promos:{SKU:{bulk_discount_percent:5,bulk_threshold:3}}}});
+   const rfq=outgoing(await f.quote());
+   const item={sku:"SKU",quantity:{value:5,unit:"box"},unit_price:{currency:"CNY",amount_minor:10000}};
+   const counter=outgoing(await f.send("counter_offer",{type:"counter_offer",offer_id:"off_changed",responding_to_offer_id:(rfq.payload as {offer_id:string}).offer_id,proposed_terms:{items:[item]}},rfq.message_id));
+   const expected={valid_until:"2026-10-13T00:02:07.000Z",fulfillment_terms:{delivery_before:"2026-10-14T12:00:00.000Z"}};
+   expect(counter.payload).toMatchObject({base_terms:expected,conditions:[{then_terms:expected}]});
+ });
 });

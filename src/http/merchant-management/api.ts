@@ -114,6 +114,7 @@ import { createWorkbenchProblem, type WorkbenchProblemCode } from "./problem.js"
 import {
   WorkbenchConfirmationError,
   type WebAuthnAssertionInput,
+  type FirstDeviceGrant,
   type WorkbenchConfirmationStore,
 } from "./webauthn-confirmation.js";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -160,6 +161,8 @@ import {
 import { CONNECTION_PAIRING_SAFE_CODES, type PublicInquiryConsentSummary } from "../../cloud/connect-service.js";
 import { normalizeMerchantDisplayName } from "../../cloud/merchant-display-name.js";
 import { EXACT_PRODUCT_TOOLS } from "../../merchant/exact-product-executors.js";
+import { serviceAuthorization } from "../../merchant/chat-reception.js";
+import { COUNTER_TOOL,counterAuthorization } from "../../merchant/counter-review.js";
 import { SERVICE_CONTROL_TOOLS } from "../../merchant/service-control-executors.js";
 import type { WorkbenchQuoteResult } from "../../merchant/quote-calculator.js";
 import type { WorkbenchRetentionStore } from "../../privacy/workbench-retention.js";
@@ -243,6 +246,8 @@ export interface CatalogAccessSummary {
 }
 
 export interface MerchantManagementApiOptions {
+  /** Runtime advertises a private product reader. Client connection/consent remain separate. */
+  dialogTools?: boolean;
   weixinChannel?: MerchantWeixinChannel;
   receiveCustomerIdentity?: ReturnType<typeof import("../../a2a/server/customer-identity-gateway.js").createCustomerIdentityReceiver>;
   /** 本实例商家（服务端绑定；不来自请求）。 */
@@ -268,6 +273,8 @@ export interface MerchantManagementApiOptions {
   alipayNegotiationApprovals?: Pick<NegotiationOps, "listApprovals" | "approve">;
   /** 待审批候选（core 命令日志 pending 列表）。 */
   listPending: () => WriteApprovalCandidate[];
+  /** Optional read-only check for the owner’s single-product rejection flow. */
+  reviewProductRejection?: (id: string, actor: string) => unknown;
   /** 一次性候选确认凭证签发（core 凭证存储；执行层逐项核销）。 */
   mintCandidateConfirmation: (input: {
     candidateId: string;
@@ -301,7 +308,7 @@ export interface MerchantManagementApiOptions {
     commit: (table: CloudProductTable) => { digest: string };
   };
   /** Explicit owner preview/confirmation for public Catalog product metadata. */
-  fileListingPublication?: ReturnType<typeof createFileListingPublicationService>;
+  fileListingPublication?: Omit<ReturnType<typeof createFileListingPublicationService>,"reviewPublications">;
   /** 策略草稿提交（MerchantPolicyRuntime.apply；缺省 → 503）。回执只含版本与摘要。 */
   policyApply?: (patch: Record<string, unknown>) => Promise<{ version: number; digest: string }>;
   /** 当前生效策略（仅用于 per-SKU 表单的服务端合并；缺省 → per-SKU 表单 503）。 */
@@ -499,7 +506,7 @@ export interface MerchantManagementApiOptions {
     authorize: (
       request: IncomingMessage,
       actor: VerifiedActorContext,
-    ) => boolean | Promise<boolean>;
+    ) => boolean | FirstDeviceGrant | Promise<boolean | FirstDeviceGrant>;
   };
   log?: (line: string) => void;
   now?: () => Date;
@@ -565,6 +572,16 @@ function alipayCollectionInput(fields: Record<string, unknown>): Omit<AlipayColl
   return { enabled, recipient, ...(account === undefined ? {} : { account }), ...(qrPngBase64 === undefined ? {} : { qrPngBase64 }) };
 }
 
+/** Apply the same input checks at an isolated cutover, without returning
+ * any raw or masked payment data to the migration client. */
+export function validStoredCollection(config:AlipayCollectionConfig):boolean {
+  try {
+    const parsed=alipayCollectionInput({enabled:config.enabled,recipient:config.recipient,
+      account:config.account,qr_png_base64:config.qrPngBase64});
+    return parsed.enabled && parsed.recipient===config.recipient && parsed.account===config.account;
+  }catch{return false;}
+}
+
 function deliveryField(body: Record<string, unknown>, key: string): string {
   const value = body[key];
   if (typeof value !== "string" || value.trim() === "") {
@@ -614,8 +631,7 @@ export function createMerchantManagementApiHandler(
     runtimeVersion: options.runtimeVersion,
     readiness: options.readiness,
     serviceState: () => options.serviceState.state,
-    // 对话私有工具取决于 B07（平台动态绑定能力），未验证前一律 false（§4.2）。
-    capabilities: () => ({ management_page: true, dialog_tools: false }),
+    capabilities: () => ({ management_page: true, dialog_tools: options.dialogTools === true }),
     listCandidates: options.listPending,
     getCandidate: (candidateId) =>
       options.listPending().find((item) => item.candidate_id === candidateId),
@@ -2733,8 +2749,9 @@ export function createMerchantManagementApiHandler(
     if (rest === "/webauthn/registrations/options") {
       const auth = requireActor(req);
       assertWriteGuards(req, auth.sessionId);
-      const registration = await requireRegistrationAuthorization(req, auth.ctx);
+      const registration = await requireRegistrationAuthorization(req, auth.ctx,auth.sessionId);
       const begun = await requireWorkbenchConfirmations().beginCredentialRegistration({
+        firstDevice:registration.grant,
         merchantId: auth.ctx.merchantId,
         actorId: auth.ctx.actorId,
         rpName: registration.rpName,
@@ -2743,7 +2760,7 @@ export function createMerchantManagementApiHandler(
         userName: auth.ctx.actorId,
         userDisplayName: auth.ctx.actorId,
       });
-      writeJson(res, 201, begun, { "x-request-id": requestId });
+      writeJson(res, 201, registration.reference?{...begun,registration_id:registration.reference}:begun, { "x-request-id": requestId });
       return;
     }
 
@@ -2751,13 +2768,17 @@ export function createMerchantManagementApiHandler(
     if (registrationVerify !== null) {
       const auth = requireActor(req);
       assertWriteGuards(req, auth.sessionId);
-      await requireRegistrationAuthorization(req, auth.ctx);
+      const registration=await requireRegistrationAuthorization(req,auth.ctx,auth.sessionId);
+      const ref=pathSegment(registrationVerify[1]??"");
+      if(registration.grant&&ref!==registration.reference)
+        throw new WorkbenchConfirmationError("invalid_registration","registration is missing, used or misbound");
       const body = await readJsonBody(req);
       if (body === null || typeof body !== "object" || Array.isArray(body)) {
         throw new ManagementError("invalid_input", "registration response must be an object");
       }
       const result = await requireWorkbenchConfirmations().finishCredentialRegistration({
-        registrationId: pathSegment(registrationVerify[1] ?? ""),
+        registrationId: registration.grant?"wrg_first_"+registration.grant.grantId:ref,
+        firstDevice:registration.grant,
         merchantId: auth.ctx.merchantId,
         actorId: auth.ctx.actorId,
         response: body as unknown as RegistrationResponseJSON,
@@ -2777,12 +2798,24 @@ export function createMerchantManagementApiHandler(
           "actor has no verified WebAuthn credential",
         );
       }
-      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision"]);
+      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision", "rejection_review"]);
       const candidateId = requireString(fields["candidate_id"], "candidate_id");
       const decision = requireDecision(fields["decision"]);
       const candidate = options.listPending().find((item) => item.candidate_id === candidateId);
       if (candidate === undefined || candidate.status !== "pending_approval") {
         throw new ManagementError("not_found", `unknown pending candidate: ${candidateId}`);
+      }
+      if (Object.hasOwn(fields, "rejection_review")) {
+        const review = fields["rejection_review"];
+        if (
+          decision !== "reject" ||
+          auth.ctx.role !== "owner" ||
+          auth.ctx.authMethod !== "admin-session" ||
+          typeof review !== "string" ||
+          !/^[a-f0-9]{64}$/.test(review) ||
+          candidate.principal_id !== auth.ctx.actorId ||
+          options.reviewProductRejection?.(candidateId, auth.ctx.actorId) !== review
+        ) throw new ManagementError("forbidden", "请回原会话重新核对本笔商品变更");
       }
       const expiresAt = new Date(
         Math.min(Date.parse(candidate.expires_at), now().getTime() + CONFIRMATION_TTL_MS),
@@ -3659,33 +3692,44 @@ export function createMerchantManagementApiHandler(
     actor: VerifiedActorContext,
     candidate: WriteApprovalCandidate,
   ): Record<string, unknown> | undefined {
+    if(candidate.tool===COUNTER_TOOL){
+      if(actor.role!=="owner" || actor.authMethod!=="admin-session" ||
+         candidate.arguments["owner"]!==actor.actorId || candidate.arguments["merchant_id"]!==actor.merchantId ||
+         actor.actorId==="merchant:"+actor.merchantId){
+        throw new ManagementError("forbidden","only the original store owner can confirm a counter");
+      }
+      return counterAuthorization(actor.actorId);
+    }
     if (candidate.tool !== SERVICE_CONTROL_TOOLS.resume) return undefined;
     authorizeOrThrow(actor, "service:resume");
     if (actor.role !== "owner") {
       throw new ManagementError("forbidden", "only owner can decide service recovery");
     }
-    return {
-      actor_id: actor.actorId,
-      actor_role: actor.role,
-      action: "service.resume",
-      authorization_generation: 0,
-      matched_grant_ids: [],
-    };
+    return serviceAuthorization(actor.actorId);
   }
 
   async function requireRegistrationAuthorization(
     req: IncomingMessage,
-    actor: VerifiedActorContext,
-  ): Promise<NonNullable<MerchantManagementApiOptions["webauthnRegistration"]>> {
+    actor: VerifiedActorContext,sessionId:string,
+  ) {
     assertTrustedConfirmationOrigin();
     const registration = options.webauthnRegistration;
-    if (registration === undefined || !(await registration.authorize(req, actor))) {
+    const allowed=await registration?.authorize(req,actor);
+    if (!registration || !allowed) {
       throw new WorkbenchConfirmationError(
         "credential_unavailable",
         "independent WebAuthn registration authorization is unavailable",
       );
     }
-    return registration;
+    // The store uses one durable key per independent grant. The browser sees
+    // only a reference bound to the exact signed-in session and current shop.
+    const grant=allowed===true?undefined:{...allowed,isCurrent:()=>{
+      const live=options.sessions.getSession(sessionId);
+      return live?.merchant_id===actor.merchantId&&live.principal_id===actor.actorId&&live.role==="owner"&&allowed.isCurrent();
+    }};
+    const reference=grant?"wrg_"+createHmac("sha256",sessionId)
+      .update(JSON.stringify(["first-device",grant.grantId,grant.context,registration.origin])).digest("base64url"):undefined;
+    return {...registration,grant,reference};
   }
 
   async function routeGet(
@@ -3706,6 +3750,8 @@ export function createMerchantManagementApiHandler(
         ...(options.productsImport && auth.ctx.role === "owner" ? {
           first_product: options.drafts.latestProduct(auth.ctx.merchantId, auth.ctx.actorId),
         } : {}),
+        ...(managedUpgradeAvailable(options.managedUpgrade,options.merchantId,options.allowedOrigins,auth.ctx)
+          ? {can_manage_runtime_upgrade:true} : {}),
         can_manage_alipay_collection: options.alipayCollection?.merchantId === auth.ctx.merchantId &&
           auth.ctx.merchantId === options.merchantId && isDirectMerchantOwner(auth.ctx, options.alipayCollectionOwnerActorId),
       });
@@ -5211,7 +5257,7 @@ export function createMerchantManagementApiHandler(
       }
     }
     const patchObject = patch as Record<string, unknown>;
-    const digest = managementRequestDigest(patchObject);
+    const digest = managementRequestDigest({patch:patchObject,base:current?.digest??null,revision:current?.version??null});
     const created = options.drafts.create({
       merchantId: auth.ctx.merchantId,
       kind: "policy_override",
@@ -5350,7 +5396,7 @@ export function createMerchantManagementApiHandler(
       throw new ManagementError("invalid_input", "form submitted no changes");
     }
     const current = options.policy?.();
-    const digest = managementRequestDigest(patch);
+    const digest = managementRequestDigest({patch,base:current?.digest??null,revision:current?.version??null});
     const created = options.drafts.create({
       merchantId: auth.ctx.merchantId,
       kind: "policy_override",
@@ -5420,6 +5466,11 @@ export function createMerchantManagementApiHandler(
     }
     if (draft.status === "committed") {
       throw new ManagementError("conflict", "draft has already been committed");
+    }
+    // Replays return their original receipt above. Never let an old form
+    // overwrite a newer conversational change to the same SKU map.
+    if (draft.base_digest !== (options.policy?.()?.digest ?? null)) {
+      throw new ManagementError("precondition_changed", "policy changed since draft creation");
     }
     const begun = operations.begin({
       merchantId: auth.ctx.merchantId,

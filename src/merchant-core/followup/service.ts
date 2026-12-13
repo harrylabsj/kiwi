@@ -222,6 +222,19 @@ export class FollowUpService {
     }).task;
   }
 
+  /** The owner reports completing a private reminder, including before its due time.
+   * No worker claim, external delivery or payment receipt is implied. */
+  completeOwnerTodo(merchantId: string, taskId: string): FollowUpTask {
+    return this.repository.transaction(() => {
+      const task = this.requireTask(merchantId, taskId);
+      if (task.action_type !== "merchant_todo" || task.trigger_event !== "owner_requested" ||
+          task.external_call_started || task.stop_requested || task.lease_owner !== null || task.attempts !== 0) {
+        throw new FollowUpError("invalid_transition", "只能标记尚未执行的店主内部待办");
+      }
+      return this.apply(merchantId, task, { type: "OWNER_COMPLETED_TODO" }).task;
+    });
+  }
+
   stop(input: { merchant_id: string; task_id: string; in_flight: boolean }): FollowUpTask {
     const task = this.requireTask(input.merchant_id, input.task_id);
     const result = this.apply(input.merchant_id, task, {

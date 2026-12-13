@@ -582,6 +582,7 @@ function createZipReader(bytes: Uint8Array): ZipReader {
     const commentLength = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
     const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    if (entries.has(name)) throw new TabularImportError("PARSE_ERROR", "xlsx 包含重复文件。");
     entries.set(name, { name, method, compressedSize, uncompressedSize, localOffset });
     cursor += 46 + nameLength + extraLength + commentLength;
   }
@@ -689,12 +690,84 @@ export function parseXlsx(bytes: Uint8Array): string[][] {
   return parseXlsxGrid(bytes).rows;
 }
 
-function parseXlsxGrid(bytes: Uint8Array): { rows: string[][]; nonTextCells: ReadonlySet<string> } {
+/** Resolve a visible tab by its actual workbook relationship. Publication must
+ * never fall back to sheet1, nor infer the target from headers or tab order. */
+function publicationWorksheet(reader: ZipReader, requested?: string): string {
+  const reject = (): never => {
+    throw new TabularImportError("WORKSHEET_SELECTION", "请指定一个可见的商品工作表。");
+  };
+  const xml = (file: string) => {
+    const data = reader.read(file);
+    if (!data) return reject();
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/<!--[\s\S]*?-->/g, "");
+    if (/<!|<\w+:(?:sheets?|Relationship)\b/.test(text)) return reject();
+    return text;
+  };
+  // Restrict metadata to complete tags with quoted, non-duplicated attributes.
+  const attributes = (raw: string) => {
+    const values = new Map<string, string>();
+    const re = /\s+([\w:.-]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/gy;
+    let pos = 0;
+    while (pos < raw.length) {
+      const match = re.exec(raw);
+      if (!match) {
+        if (raw.slice(pos).trim()) return reject();
+        break;
+      }
+      const name = match[1]!;
+      if (values.has(name)) return reject();
+      values.set(name, decodeXmlEntities(match[2] ?? match[3] ?? ""));
+      pos = re.lastIndex;
+    }
+    return values;
+  };
+  const book = xml("xl/workbook.xml");
+  const sheets = [...book.matchAll(/<sheet\b([^<>]*?)(?:\/>|>\s*<\/sheet\s*>)/g)];
+  if (!sheets.length || sheets.length > XLSX_MAX_ZIP_ENTRIES ||
+      sheets.length !== book.match(/<sheet\b/g)?.length) return reject();
+  const relations = xml("xl/_rels/workbook.xml.rels");
+  const links = new Map<string, Map<string, string>>();
+  for (const match of relations.matchAll(/<Relationship\b([^<>]*?)(?:\/>|>\s*<\/Relationship\s*>)/g)) {
+    const fields = attributes(match[1]!);
+    const id = fields.get("Id");
+    if (!id || links.has(id)) return reject();
+    links.set(id, fields);
+  }
+  if (links.size !== relations.match(/<Relationship\b/g)?.length) return reject();
+  const names = new Set<string>(), paths = new Set<string>();
+  const choices: string[] = [];
+  for (const sheet of sheets) {
+    const attrs = attributes(sheet[1]!);
+    const name = attrs.get("name");
+    const state = attrs.get("state") ?? "visible";
+    const link = links.get(attrs.get("r:id") ?? "");
+    if (!name?.trim() || /[\p{Cc}]/u.test(name) || !link ||
+        !["visible", "hidden", "veryHidden"].includes(state)) return reject();
+    const key = name.normalize("NFC").toLowerCase();
+    const target = link.get("Target") ?? "";
+    if ((link.get("TargetMode") ?? "Internal") !== "Internal" ||
+        !/^(?:\/xl\/|\.\/)?worksheets\/[a-zA-Z0-9_.-]+\.xml$/.test(target) ||
+        !link.get("Type")?.endsWith("/worksheet")) return reject();
+    const path = target.startsWith("/") ? target.slice(1) : "xl/" + target.replace(/^\.\//, "");
+    if (names.has(key) || paths.has(path)) return reject();
+    names.add(key);
+    paths.add(path);
+    if (state === "visible" && (requested === undefined || requested === name)) choices.push(path);
+  }
+  if (choices.length > 1 && requested === undefined)
+    throw new TabularImportError("WORKSHEET_REQUIRED", "请说出要使用的工作表名称。");
+  if (choices.length !== 1) return reject();
+  return choices[0]!;
+}
+
+function parseXlsxGrid(bytes: Uint8Array, forPublication = false, worksheet?: string): {
+  rows: string[][]; nonTextCells: ReadonlySet<string>; rowNumbers: number[];
+} {
   if (bytes.length > TABULAR_IMPORT_MAX_BYTES) {
     throw new TabularImportError("LIMIT_BYTES", `文件超过上限 ${TABULAR_IMPORT_MAX_BYTES} 字节`);
   }
   const reader = createZipReader(bytes);
-  const sheetPath = resolveFirstSheetPath(reader);
+  const sheetPath = forPublication ? publicationWorksheet(reader, worksheet) : resolveFirstSheetPath(reader);
   const sheetXml = reader.read(sheetPath);
   if (sheetXml === undefined) {
     throw new TabularImportError("PARSE_ERROR", `xlsx 里找不到工作表：${sheetPath}`);
@@ -702,10 +775,17 @@ function parseXlsxGrid(bytes: Uint8Array): { rows: string[][]; nonTextCells: Rea
   const shared = readSharedStrings(reader.read("xl/sharedStrings.xml"));
   const dateStyles = readDateStyles(reader.read("xl/styles.xml"));
   const xml = new TextDecoder().decode(sheetXml);
+  if (forPublication && /<(?:\w+:)?f[\s/>]/.test(xml)) {
+    throw new TabularImportError("FORMULA", "请把公式转为实际商品值后再发布。");
+  }
+  if (forPublication && /<(?:row|col)\b[^>]*\bhidden\s*=\s*["'](?:1|true)["']/i.test(xml)) {
+    throw new TabularImportError("HIDDEN_CELLS", "请核对表格中的隐藏行或列。");
+  }
+  const rowNumbers: number[] = [];
 
   const rows: string[][] = [];
   const nonTextCells = new Set<string>();
-  const rowRe = /<row[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>|<row[^>]*\/>/g;
+  const rowRe = /<row\b[^>]*\br="(\d+)"[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g;
   let rowMatch: RegExpExecArray | null;
   while ((rowMatch = rowRe.exec(xml)) !== null) {
     if (rows.length >= TABULAR_IMPORT_MAX_ROWS + 1) {
@@ -714,7 +794,8 @@ function parseXlsxGrid(bytes: Uint8Array): { rows: string[][]; nonTextCells: Rea
     const cells: string[] = [];
     const rowNonText: number[] = [];
     const body = rowMatch[2] ?? "";
-    const cellRe = /<c([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+    // A styled blank cell <c .../> must not consume the following cell's value.
+    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
     let cellMatch: RegExpExecArray | null;
     let fallbackColumn = 0;
     while ((cellMatch = cellRe.exec(body)) !== null) {
@@ -731,6 +812,9 @@ function parseXlsxGrid(bytes: Uint8Array): { rows: string[][]; nonTextCells: Rea
         }
         continue;
       }
+      if (forPublication && (type === "e" || type === "b" || cells[column] !== undefined)) {
+        throw new TabularImportError("CELL_TYPE", "请检查商品表的单元格类型或重复坐标。");
+      }
       const value = readCellValue(inner, type, style, shared, dateStyles);
       cells[column] = value;
       const sharedIndex = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1] ?? "";
@@ -743,10 +827,52 @@ function parseXlsxGrid(bytes: Uint8Array): { rows: string[][]; nonTextCells: Rea
     const normalized = Array.from({ length: cells.length }, (_, index) => cells[index] ?? "");
     if (!normalized.every((cell) => cell === "")) {
       for (const column of rowNonText) nonTextCells.add(`${rows.length}:${column}`);
+      rowNumbers.push(Number(rowMatch[1]));
       rows.push(normalized.slice(0, TABULAR_IMPORT_MAX_COLUMNS));
     }
   }
-  return { rows, nonTextCells };
+  return { rows, nonTextCells, rowNumbers };
+}
+
+/** Only mapped product columns cross the device boundary. Omit workbook bytes,
+ * unrelated sheets, absolute paths, comments, private columns and free-form notes. */
+export function readPublicationSheet(bytes: Uint8Array, worksheet?: string): {
+  fields: TabularField[]; rows: string[][]; numbers: number[]; ignored: number;
+} {
+  const { rows, nonTextCells, rowNumbers } = parseXlsxGrid(bytes, true, worksheet);
+  const header = rows[0] ?? [];
+  const fields: TabularField[] = [];
+  const columns: number[] = [];
+  let ignored = 0;
+  for (const [index, raw] of header.entries()) {
+    const name = normalizeHeader(raw.trim());
+    const field = ALIAS_INDEX.get(name);
+    if (!field || field === "supply_note" || field === "updated_at") {
+      if (raw.trim()) ignored++;
+      continue;
+    }
+    if (fields.includes(field)) throw new TabularImportError("DUPLICATE_COLUMN", "存在重复商品列，请先核对。");
+    fields.push(field);
+    columns.push(index);
+  }
+  if (!fields.includes("title") || !fields.includes("price")) {
+    throw new TabularImportError("MISSING_COLUMN", "至少需要商品名和单价。");
+  }
+  const body = rows.slice(1).map((row, i) => columns.map((col, index) => {
+    const cell = row[col]?.trim() ?? "";
+    const field = fields[index];
+    if (cell && (field === "platform_product_id" || field === "platform_product_url" || field === "sku") &&
+        nonTextCells.has((i + 1) + ":" + col)) {
+      throw new TabularImportError("IDENTIFIER_TYPE", "第 " + rowNumbers[i + 1] + " 行商品编号或链接须为文本，防止丢失有效数字。");
+    }
+    return cell;
+  }));
+  return { fields, rows: body, numbers: rowNumbers.slice(1), ignored };
+}
+
+export function publicationCsv(fields: TabularField[], rows: string[][]): string {
+  return [fields.map(f => TABULAR_FIELDS.find(spec => spec.field === f)!.zh), ...rows]
+    .map(row => row.map(csvEscape).join(",")).join("\n");
 }
 
 function resolveFirstSheetPath(reader: ZipReader): string {

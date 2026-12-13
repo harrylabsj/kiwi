@@ -155,6 +155,14 @@ function mapStoreError(err: unknown): NegotiationOpsError {
   return new NegotiationOpsError("internal", "审批写入失败");
 }
 
+// Keep local buyer fingerprints and device operation identifiers off legacy projections.
+function ownerApproval(record: NegotiationApprovalRecord): NegotiationApprovalRecord {
+  const copy = { ...record };
+  delete copy.signed_counter;
+  delete copy.decision_operation;
+  return copy;
+}
+
 export function createNegotiationOps(options: NegotiationOpsOptions): NegotiationOps {
   const observer = createNegotiationObserver({
     ledgerDir: options.ledgerDir,
@@ -215,7 +223,7 @@ export function createNegotiationOps(options: NegotiationOpsOptions): Negotiatio
       const resolved = optionalStatus(status);
       // §17.1：读取前先持久化到期状态，避免 ops 只看到“视图过期”而记录仍 pending。
       options.approvals.sweepExpired();
-      return options.approvals.list(resolved === "all" ? undefined : resolved);
+      return options.approvals.list(resolved === "all" ? undefined : resolved).map(ownerApproval);
     },
 
     approve(input) {
@@ -239,13 +247,13 @@ export function createNegotiationOps(options: NegotiationOpsOptions): Negotiatio
         throw new NegotiationOpsError("invalid_request", "批准价低于私有底价", "below_floor");
       }
       try {
-        return options.approvals.approve({
+        return ownerApproval(options.approvals.approve({
           approval_id: approvalId,
           approved_minor: input.approved_minor,
           ...(input.alipay_total_minor !== undefined ? { alipay_total_minor: input.alipay_total_minor } : {}),
           ttl_seconds: ttl,
           approved_by: actor,
-        });
+        }));
       } catch (err) {
         throw mapStoreError(err);
       }
@@ -266,11 +274,11 @@ export function createNegotiationOps(options: NegotiationOpsOptions): Negotiatio
         throw new NegotiationOpsError("conflict", "该审批已处理或已过期");
       }
       try {
-        return options.approvals.reject({
+        return ownerApproval(options.approvals.reject({
           approval_id: approvalId,
           ...(reason !== "" ? { reason } : {}),
           rejected_by: actor,
-        });
+        }));
       } catch (err) {
         throw mapStoreError(err);
       }
@@ -285,7 +293,7 @@ export function createNegotiationOps(options: NegotiationOpsOptions): Negotiatio
         return {
           negotiations: all.items,
           total: all.total,
-          approvals: options.approvals.list(),
+          approvals: options.approvals.list().map(ownerApproval),
         };
       } catch (err) {
         return notFoundLedger(err);

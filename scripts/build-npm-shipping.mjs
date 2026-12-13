@@ -98,6 +98,14 @@ export function assertLockedPiPackages(root, installedRoot) {
   return stagePiPaths.length;
 }
 
+// Rehearse the exact platform entrypoint without invoking a release build.
+export function writeCloudEntrypoint(out) {
+  writeFileSync(
+    path.join(out, "index.js"),
+    'import { runCloudMain } from "./app/cloud/main.js";\nconst code = await runCloudMain();\nif (code !== 0) process.exit(code);\n',
+  );
+}
+
 export function buildShipping({
   root = ROOT,
   out = path.join(root, "build/cloud-artifact"),
@@ -201,10 +209,7 @@ export function buildShipping({
   }
   cpSync(path.join(root, "dist"), path.join(out, "app"), { recursive: true });
   cpSync(path.join(root, "contracts"), path.join(out, "contracts"), { recursive: true });
-  writeFileSync(
-    path.join(out, "index.js"),
-    'import { runCloudMain } from "./app/cloud/main.js";\nconst code = await runCloudMain();\nif (code !== 0) process.exit(code);\n',
-  );
+  writeCloudEntrypoint(out);
   writeFileSync(
     path.join(out, "shipping-sbom.cdx.json"),
     npm(out, ["sbom", "--sbom-format", "cyclonedx", "--omit=dev"], remaining()),

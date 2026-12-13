@@ -1,0 +1,263 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { evaluateChatPilot,pilotCollectionRevision } from "../src/cloud/chat-pilot.js";
+import { MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
+import { WorkbenchReconciliationStore } from "../src/http/merchant-management/reconciliation-worker.js";
+import { WorkbenchConfirmationStore } from "../src/http/merchant-management/webauthn-confirmation.js";
+import { MerchantManagementOperationStore } from "../src/http/merchant-management/operation-store.js";
+import { AlipayCollectionStore } from "../src/merchant-core/collection/alipay-store.js";
+import type { CloudRuntimeConfig } from "../src/cloud/config.js";
+import { readOpeningStatus } from "../src/workbuddy-adapter/opening-link.js";
+
+type Options = Parameters<typeof evaluateChatPilot>[0];
+let dir: string, db: DatabaseSync, oauth: DatabaseSync, options: Options;
+const owner = "shop-1",
+  principal = "merchant-agent:shop-1";
+const now = () => Date.parse("2026-12-13T03:00:00Z");
+const iso = () => new Date(now()).toISOString();
+const origin = "https://original.app.workbuddy.host";
+const binding = {
+  agentId: "cagt_abc",
+  merchantId: "mkt_1",
+  bindingId: "b_active",
+  bindingVersion: 1,
+  keyThumbprint: "sha256:" + "a".repeat(64),
+  runtimeOrigin: origin,
+  a2aEndpoint: origin + "/a2a",
+  cardRevision: 2,
+  expiresAt: new Date(now() + 60000).toISOString(),
+};
+const status = (patch: Partial<Options> = {}) => evaluateChatPilot({ ...options, ...patch });
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "chat-retire-"));
+  db = new DatabaseSync(join(dir, "state.sqlite"));
+  oauth = new DatabaseSync(join(dir, "oauth.sqlite"));
+  new WorkbenchReconciliationStore({ db, now: iso });
+  new WorkbenchConfirmationStore({ db, now: iso });
+  new MerchantManagementOperationStore({ db, now: iso });
+  new AlipayCollectionStore(db, owner);
+  const store = new MerchantOAuthStore({ db: oauth, now: iso });
+  const client = store.registerClient({
+    client_name: "kiwi-workbuddy-adapter",
+    redirect_uris: ["http://127.0.0.1:9999/oauth/callback"],
+  });
+  store.issueTokenPair({
+    client_id: client.client_id,
+    merchant_id: owner,
+    principal_id: principal,
+    scope: "merchant:read merchant:excel-publish",
+  });
+  options = {
+    owner,
+    principal,
+    requested: owner,
+    enabled: true,
+    db,
+    pending: () => 0,
+    state: "OPERATING",
+    now,
+    config: {
+      dataDir: dir,
+      catalogUrl: "https://catalog.example",
+      publicOrigin: origin,
+      a2aAuth: { mode: "signature" },
+      sample: false,
+    } as CloudRuntimeConfig,
+    binding: async () => binding,
+    catalogMerchant: () => binding.merchantId,
+    reviewPublications: async()=>({status:"clear",pending_batches:0,open_previews:0,uncertain_items:0,unsent_items:0}),
+    ready: async () => true,
+    desktopReadVerified:()=>true,
+  };
+});
+afterEach(() => {
+  db.close();
+  oauth.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+it("只为明确点名的授权原店开启试点，普通实例不做额外远端查询", async () => {
+  const check = vi.fn(async () => binding);
+  expect(await status({ requested: undefined, binding: check })).toBe("off");
+  expect(await status({ requested: "other", binding: check })).toBe("owner_mismatch");
+  expect(await status({ enabled: false, binding: check })).toBe("incompatible_runtime");
+  expect(await status({ state: "PAUSED", binding: check })).toBe("service_not_operating");
+  expect(await status({ pending: () => 2, binding: check })).toBe("pending_approval");
+  expect(check).not.toHaveBeenCalled();
+  expect(await status({desktopReadVerified:()=>false})).toBe("desktop_read_required");
+  expect(await status()).toBe("enabled");
+});
+it.each(["wrong_principal", "wrong_store", "wrong_scope", "expired", "revoked", "wrong_client"])(
+  "无对应店主的有效桌面授权时保留入口 %s",
+  async (field) => {
+    const mutation = {
+      wrong_principal: "UPDATE oauth_tokens SET principal_id='another'",
+      wrong_store: "UPDATE oauth_tokens SET merchant_id='another'",
+      wrong_scope: "UPDATE oauth_tokens SET scope='merchant:read merchant:write'",
+      expired: "UPDATE oauth_tokens SET expires_at='2026-12-13T03:00:00Z'",
+      revoked: "UPDATE oauth_tokens SET revoked_at='2026-12-13T02:00:00Z'",
+      wrong_client: "UPDATE oauth_clients SET client_name='other'",
+    }[field]!;
+    oauth.exec(mutation);
+    expect(await status()).toBe("desktop_authorization_required");
+  },
+);
+it("目录和商品源要匹配，当次签名不通过或就绪检查失败时保留旧入口", async () => {
+  expect(await status({ catalogMerchant: () => "foreign" })).toBe("binding_not_verified");
+  expect(await status({ binding: async () => ({ ...binding, expiresAt: iso() }) })).toBe(
+    "binding_not_verified",
+  );
+  expect(
+    await status({
+      binding: async () => ({ ...binding, runtimeOrigin: "https://other.app.workbuddy.host" }),
+    }),
+  ).toBe("binding_not_verified");
+  expect(await status({ binding: async () => ({ ...binding, cardRevision: null }) })).toBe(
+    "binding_not_verified",
+  );
+  expect(await status({ ready: async () => false })).toBe("store_not_ready");
+  expect(
+    await status({
+      binding: async () => {
+        throw Error("private");
+      },
+    }),
+  ).toBe("check_unavailable");
+});
+it("仅在原绑定、就绪及授权通过后核对商品发布，不完整的回执不能放行", async () => {
+  const reviewPublications=vi.fn(async()=>({status:"pending"}));
+  expect(await status({reviewPublications,requested:undefined})).toBe("off");
+  expect(await status({reviewPublications,ready:async()=>false})).toBe("store_not_ready");
+  expect(reviewPublications).not.toHaveBeenCalled();
+  expect(await status({reviewPublications})).toBe("pending_publication");
+  expect(reviewPublications).toHaveBeenCalledWith(binding);
+  for(const report of [{status:"clear"},{status:"unverified"},{status:"clear",pending_batches:0,
+    open_previews:0,uncertain_items:0,unsent_items:1}]){
+    expect(await status({reviewPublications:async()=>report})).toBe("publication_check_unavailable");
+  }
+});
+it("关联收款、微信和仍需核实的在途操作不能被旧入口切换覆盖", async () => {
+  db.exec(
+    "INSERT INTO alipay_collection_config(merchant_id,version,enabled,recipient) VALUES('shop-1','fixture',1,'fixture')",
+  );
+  expect(await status()).toBe("protected_channel_in_use");
+  db.exec("UPDATE alipay_collection_config SET enabled=0");
+  const wx = join(dir, "weixin-workbench", createHash("sha256").update(owner).digest("hex"));
+  mkdirSync(wx, { recursive: true });
+  writeFileSync(join(wx, "credentials.json"), "{}");
+  expect(await status()).toBe("protected_channel_in_use");
+  rmSync(wx, { recursive: true });
+  db.exec(
+    "INSERT INTO workbench_reconciliation_jobs VALUES ('op-1','shop-1','a','b',1,'human_required',0,NULL,NULL,NULL,'c')",
+  );
+  expect(await status()).toBe("pending_reconciliation");
+  db.exec("UPDATE workbench_reconciliation_jobs SET status='completed'");
+  const receipts = new MerchantManagementOperationStore({ db, now: iso });
+  const op = receipts.begin({
+    merchantId: owner,
+    actorId: principal,
+    commandType: "runtime.safety_stop",
+    idempotencyKey: "active",
+    requestDigest: "fixture",
+  });
+  expect(op.kind).toBe("execute");
+  expect(await status()).toBe("pending_reconciliation");
+  if (op.kind === "execute") receipts.release(op.operationId);
+  expect(await status()).toBe("enabled");
+});
+it("会话只显示安全的入口状态，不回显任意错误文本", async () => {
+  const data = {
+    source: "file-product-table",
+    entry_mode: "conversation",
+    pilot_status: "enabled",
+    private: "hidden",
+    entry_source:"pilot",
+  };
+  const client = {
+    listTools: async () => [{ name: "kiwi_merchant_store_status" }],
+    callTool: async () => ({ text: "", isError: false, structuredContent: data }),
+  };
+  expect(await readOpeningStatus(client)).toMatchObject({
+    entry_mode: "conversation",
+    pilot_status: "enabled",
+  });
+  expect((await readOpeningStatus(client)).entry_source).toBe("pilot");
+  data.entry_source="new_store";
+  expect((await readOpeningStatus(client)).entry_source).toBe("new_store");
+  data.entry_mode="legacy";
+  expect(await readOpeningStatus(client)).not.toHaveProperty("entry_source");
+  data.entry_source="internal-path";
+  data.pilot_status = "internal-path";
+  data.entry_mode = "arbitrary";
+  expect(JSON.stringify(await readOpeningStatus(client))).not.toMatch(
+    /internal-path|arbitrary|hidden/,
+  );
+});
+
+it("收款试点只认本店原版本及直接店主审计，不绕开微信和待审批保护",async()=>{
+ const store=new AlipayCollectionStore(db,owner);
+ const data={enabled:true,recipient:"fixture",account:"test@example.invalid"};
+ const {version}=store.replace(null,data,principal,iso());
+ const collection=()=>pilotCollectionRevision(db,owner,principal,version);
+ expect(collection()).toBe(version);
+ expect(pilotCollectionRevision(db,owner,"other",version)).toBeUndefined();
+ expect(pilotCollectionRevision(db,"other",principal,version)).toBeUndefined();
+ expect(await status()).toBe("protected_channel_in_use");
+ expect(await status({collection:()=>"*"})).toBe("protected_channel_in_use");
+ expect(await status({collection,pending:()=>1})).toBe("pending_approval");
+ expect(await status({collection})).toBe("desktop_authorization_required");
+ oauth.exec("UPDATE oauth_tokens SET scope='merchant:read merchant:excel-publish merchant:channels-read'");
+ expect(await status({collection,desktopReadVerified:()=>false})).toBe("desktop_read_required");
+ expect(await status({collection})).toBe("enabled");
+ const wx=join(dir,"weixin-workbench",createHash("sha256").update(owner).digest("hex"));
+ mkdirSync(wx,{recursive:true});
+ writeFileSync(join(wx,"credentials.json"),"{}");
+ expect(await status({collection})).toBe("protected_channel_in_use");
+});
+it("检查过程中更换收款版本、缺少审计或停用配置都要求重新核对",async()=>{
+ const store=new AlipayCollectionStore(db,owner);
+ const data={enabled:true,recipient:"fixture",account:"test@example.invalid"};
+ const {version}=store.replace(null,data,principal,iso());
+ const collection=()=>version;
+ oauth.exec("UPDATE oauth_tokens SET scope='merchant:read merchant:excel-publish merchant:channels-read'");
+ expect(await status({collection,ready:async()=>{
+  store.replace(version,{...data,account:"another@example.invalid"},principal,iso());
+  return true;
+ }})).toBe("protected_channel_in_use");
+ const current=store.current()!;
+ db.exec("DELETE FROM alipay_collection_audit_changes");
+ expect(await status({collection:()=>current.version})).toBe("protected_channel_in_use");
+ store.replace(current.version,{...data,enabled:false},principal,iso());
+ expect(await status({collection})).toBe("protected_channel_in_use");
+});
+
+it("微信试点必须保留原凭据，核对期间原连接失效不能放行", async () => {
+  const wx = join(dir, "weixin-workbench", createHash("sha256").update(owner).digest("hex"));
+  mkdirSync(wx, {recursive:true});
+  const file = join(wx, "credentials.json");
+  let revision: string | undefined = "original";
+  const weixin = () => revision;
+  expect(await status({weixin})).toBe("protected_channel_in_use");
+  const history=join(wx,"owner-conversation.v1.sqlite");
+  const store=new DatabaseSync(history);
+  try {
+    store.exec("CREATE TABLE owner_binding (epoch TEXT); CREATE TABLE owner_turn (state TEXT); INSERT INTO owner_binding VALUES ('original')");
+    expect(await status()).toBe("protected_channel_in_use");
+    store.exec("DELETE FROM owner_binding; INSERT INTO owner_turn VALUES ('unknown')");
+    expect(await status()).toBe("protected_channel_in_use");
+    store.exec("UPDATE owner_turn SET state='void'");
+    expect(await status()).toBe("enabled");
+    writeFileSync(join(wx,"sync.json"),"{}");
+    expect(await status()).toBe("protected_channel_in_use");
+  } finally {store.close();}
+  writeFileSync(file, "{}");
+  expect(await status({weixin})).toBe("desktop_authorization_required");
+  oauth.exec("UPDATE oauth_tokens SET scope='merchant:read merchant:excel-publish merchant:channels-read'");
+  expect(await status({weixin, desktopReadVerified:()=>false})).toBe("desktop_read_required");
+  expect(await status({weixin, ready:async()=>{revision=undefined;return true;}})).toBe("protected_channel_in_use");
+  expect(await status({weixin})).toBe("protected_channel_in_use");
+});

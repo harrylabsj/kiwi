@@ -96,6 +96,7 @@ export function createWorkbenchWeixinOwnerOptions(input: {
   flag: string | undefined;
   /** 单独启用私聊回信；工作台预览开关绝不会打开微信回信。 */
   replyFlag?: string;
+  conversationEntry?: () => boolean;
   agent?: WeixinOwnerAgent;
   modelSettings?: Pick<WeixinOwnerModelSettings, "agent" | "replyToOwner">;
   dataDir: string;
@@ -114,6 +115,7 @@ export function createWorkbenchWeixinOwnerOptions(input: {
     get enabled() { return this.replyToOwner === true || input.flag === "1" && origin !== undefined; },
     get replyToOwner() { return input.modelSettings?.replyToOwner ?? (input.replyFlag === "1"); },
     get agent() { return this.replyToOwner ? input.modelSettings?.agent ?? input.agent : undefined; },
+    ...(input.conversationEntry ? { conversationEntry: input.conversationEntry } : {}),
     workbenchOrigin: origin ?? "https://invalid.invalid",
     source: createOwnerA2aInquirySource(input.dataDir, input.agentId),
     ...(input.readExactProduct !== undefined ? { inventory: createOwnerInventoryReader(input.merchantId, input.readExactProduct) } : {}),

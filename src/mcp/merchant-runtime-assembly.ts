@@ -74,6 +74,7 @@ import { RfqRepository } from "../merchant-core/rfq/repository.js";
 import { MerchantRfqService } from "../merchant-core/rfq/service.js";
 import { MerchantCoreService } from "../merchant-core/service.js";
 import type { CommandExecutor } from "../merchant-core/executor.js";
+import { SERVICE_CONTROL_TOOLS } from "../merchant/service-control-executors.js";
 import { createExactProductExecutors } from "../merchant/exact-product-executors.js";
 import { createInventoryExecutors } from "../merchant/inventory-executors.js";
 import { createListingExecutors } from "../merchant/listing-executors.js";
@@ -81,7 +82,7 @@ import { createNegotiationObserver } from "../merchant/negotiation-observer.js";
 import { createOperationsReportBuilder } from "../merchant/operations-report.js";
 import { MerchantConversationManager } from "./merchant-conversation.js";
 import { decimalMajorToMinor } from "../merchant/application/money.js";
-import { merchantOAuthScopes } from "../auth/merchant-scopes.js";
+import { BULK_SCOPES, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE, RESPONSES_SCOPE, PRICING_SCOPES, merchantOAuthScopes } from "../auth/merchant-scopes.js";
 import { createReadAuditLog } from "./read-audit.js";
 import {
   assertMerchantMcpAuthPolicy,
@@ -146,6 +147,19 @@ export interface MerchantRuntimeAssemblyOptions {
   extraExecutors?: CommandExecutor[];
   /** Require committed Workbench WebAuthn decisions for product writes. */
   requireCommittedProductDecisions?: boolean;
+  onGrantRotation?:(previous:string,current:string)=>void;
+  excelPublish?: boolean;
+  buyerQuestions?:boolean;
+  quoteTerms?:boolean;
+  autoQuote?:boolean;
+  productRenewal?:boolean;
+  channelRead?: boolean;
+  publicInquiry?: boolean;
+  receptionControl?: boolean;
+  counterReview?: boolean;
+  storeActivity?: boolean;
+  manageActivity?:boolean;
+  storeRecords?: boolean;
   /** 裸登录成功后的落点（云工作台 /merchant/；缺省独立 MCP 的 /admin/pending）。 */
   adminDefaultNext?: string;
   /** 待批准页的返回入口（云工作台传；独立 MCP 不传）。 */
@@ -158,6 +172,7 @@ export interface MerchantRuntimeAssemblyOptions {
 }
 
 export interface MerchantRuntimeAssembly {
+  readPending: WriteApprovalCandidateStore["readPending"];
   /** 交给 startMerchantMcpServer / createMerchantHttpHandler 的装配结果。 */
   serverOptions: MerchantMcpServerOptions;
   service: MerchantCoreService;
@@ -170,6 +185,7 @@ export interface MerchantRuntimeAssembly {
   policy: () => { version: number; digest: string };
   /** 当前完整生效策略（仅管理面用于 per-SKU 表单合并；不进入公开响应）。 */
   currentPolicy: () => MerchantPolicy | undefined;
+  pricingRuntime: Pick<MerchantPolicyRuntime,"reviewedSnapshot"|"applyReviewed">;
   /** Internal only: current private floor converted exactly for quote eligibility. */
   privateFloorMinor: (sku: string, currency: string) => string | undefined;
   merchantOperations: MerchantOperationsSurface | undefined;
@@ -207,7 +223,7 @@ export async function assembleMerchantRuntime(
   const port = options.port;
   const mcpPath = options.mcpPath;
   const authMode = options.authMode;
-  const workbuddyHeaderMode = profile.merchant_mcp?.workbuddy_header === true;
+  const workbuddyHeaderMode = profile.merchant_mcp?.workbuddy_header === true || options.excelPublish === true || options.storeRecords === true;
   const conversationEnabled = profile.merchant_mcp?.conversation === true;
   if (
     (workbuddyHeaderMode || conversationEnabled) &&
@@ -245,7 +261,7 @@ export async function assembleMerchantRuntime(
     }
     oauthDb = new DatabaseSync(oauthDbPath);
     chmodSync(oauthDbPath, 0o600);
-    oauthStore = new MerchantOAuthStore({ db: oauthDb });
+    oauthStore = new MerchantOAuthStore({ db: oauthDb, onGrantRotation:options.onGrantRotation });
   }
   if (authMode === "oauth") {
     // issuer：public_url（生产 https）优先；loopback 开发推导为 http://127.0.0.1:<port>。
@@ -267,7 +283,18 @@ export async function assembleMerchantRuntime(
       connectorSource: "kiwi-merchant",
       merchantName: profile.name ?? profile.owner_id,
       merchantId: profile.owner_id,
-      scopes: merchantOAuthScopes(ownerScopeEnabled),
+      scopes: [...merchantOAuthScopes(ownerScopeEnabled), ...(options.excelPublish ? [EXCEL_PUBLISH_SCOPE,PRODUCT_EDIT_SCOPE,LISTING_SCOPE,...PRICING_SCOPES,...BULK_SCOPES] : []),
+        ...(options.buyerQuestions?[QUESTIONS_SCOPE,RESPONSES_SCOPE]:[]),
+        ...(options.quoteTerms?[QUOTE_TERMS_SCOPE]:[]),
+        ...(options.autoQuote?[AUTO_QUOTE_SCOPE]:[]),
+        ...(options.productRenewal?[PRODUCT_RENEW_SCOPE]:[]),
+        ...(options.channelRead?[CHANNEL_READ_SCOPE]:[]),
+        ...(options.publicInquiry?[INQUIRY_SCOPE]:[]),
+        ...(options.receptionControl?[RECEPTION_SCOPE]:[]),
+        ...(options.counterReview?[COUNTER_REVIEW_SCOPE,LEGACY_COUNTER_SCOPE]:[]),
+        ...(options.storeActivity ? [ACTIVITY_READ_SCOPE] : []),
+        ...(options.manageActivity&&options.storeActivity?[ACTIVITY_MANAGE_SCOPE]:[]),
+        ...(options.storeRecords ? [ACTIVITY_RECORD_SCOPE] : [])],
       // 与网关一致：同一连接器/商家/scope 在有效期内不再重复确认。
       rememberConsent: true,
     });
@@ -449,13 +476,15 @@ export async function assembleMerchantRuntime(
     principalId: principal.principal_id,
     now,
   });
-  // 执行钩子是进程级的：重启后遗留的 pending 候选无法被本进程执行。按
-  // expireForRecovery 语义把非本服务可恢复的候选先失效（防虚报死候选）；
-  // draft_product_change 候选的参数在库内、钩子可确定性重建，留给
-  // service.recoverPendingDrafts() 恢复（阶段四审批闭环）。
+  // Retain only candidates whose execution path can actually be rebuilt.
+  // A service request is still pending until its owner signs a decision.
+  const canResume = options.receptionControl === true && options.extraExecutors?.some(
+    executor => executor.tool === SERVICE_CONTROL_TOOLS.resume && executor.requiresCommittedDecision === true,
+  );
   for (const candidate of approvals.listPending()) {
-    if (candidate.tool !== "draft_product_change")
-      approvals.expireCandidate(candidate.candidate_id);
+    if (candidate.tool === "draft_product_change") continue;
+    if (canResume && candidate.tool === SERVICE_CONTROL_TOOLS.resume && candidate.risk === "service_resume") continue;
+    approvals.expireCandidate(candidate.candidate_id);
   }
 
   // merchantClient：fake provider 走离线 Fake，否则真实网关（同 kernel-builder）。
@@ -821,6 +850,8 @@ export async function assembleMerchantRuntime(
   return {
     serverOptions,
     service,
+    readPending: () => approvals.readPending(),
+    pricingRuntime: policyRuntime,
     recovered,
     authMode,
     authLabel,

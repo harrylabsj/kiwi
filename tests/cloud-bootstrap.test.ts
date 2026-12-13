@@ -14,13 +14,20 @@ import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {startSetupServer} from "../src/workbuddy-adapter/cli.js";
+import {parseOpeningLink} from "../src/workbuddy-adapter/opening-link.js";
 import { DatabaseSync } from "node:sqlite";
+import {BuyerFollowups} from "../src/merchant-core/support/buyer-followups.js";
+import { MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
+import { createFixedInstanceBinding } from "../src/workbuddy-adapter/binding.js";
+import { FixedInstanceMcpClient } from "../src/workbuddy-adapter/mcp-client.js";
 import { OnboardingStore } from "../src/cloud/onboarding/store.js";
 import { bootstrapCloudRuntime, CloudStartupError } from "../src/cloud/bootstrap.js";
 import { enrollmentStorePath } from "../src/cloud/binding/enrollment-challenge.js";
 import { writeAdminCredentials, verifyAdminPassword } from "../src/auth/merchant-sessions.js";
 import { CloudConfigError } from "../src/cloud/config.js";
+import { JSONRPC_CODES } from "../src/a2a/server/errors.js";
 import { generateA2aSigningIdentity } from "../src/a2a/signing-key.js";
 import { HttpMessageSigner } from "../src/trust/identity/index.js";
 
@@ -176,6 +183,405 @@ function cloudEnv(options: {
 }
 
 describe("云端单实例启动（T013/T014/T015/T016）", () => {
+  it("云端文件店经桌面适配器读到本店商品，目录发布需独立授权和有效绑定",async()=>{
+    const commerce=await startFakeCommerce(TEST_SKU);
+    const dataDir=tempDir("kiwi-store-reads-");
+    const profilePath=writeCloudProfile(dataDir,commerce,{name:"测试用品店"});
+    const port=await freePort();
+    const file=path.join(dataDir,"products.json");
+    const table={ schema_version:"0.1.2",runtime_owner_id:MERCHANT_ID,source:"merchant_upload",
+      generated_at:"2026-12-12T00:00:00Z",
+      products:["TEST-A","TEST-B"].map(sku=>({sku,title:sku,price:19.9,unit:"把",currency:"CNY",
+        status:"active",updated_at:"2026-12-12T00:00:00Z",valid_until:"2099-01-01T00:00:00Z"})) };
+    writeFileSync(file,JSON.stringify(table));
+    const instance=await bootstrapCloudRuntime({
+      env:{...cloudEnv({port,dataDir,profilePath,auth:"signature"}),KIWI_CLOUD_PRODUCTS_FILE:file,
+        KIWI_WORKBUDDY_EXCEL_PUBLISH:"1",KIWI_WORKBUDDY_ACTIVITY_RECORD:"1",KIWI_BUYER_FOLLOWUPS:"1"},artifactRoot:"/workspace",log:()=>{},
+      catalogFetchImpl:async()=>new Response(null,{status:503}),
+    });
+    const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
+    try {
+      const store=new MerchantOAuthStore({db});
+      const clientFor=async(scope:string,principal="merchant-agent:"+MERCHANT_ID)=>{
+        const issued=store.issueTokenPair({client_id:"test-client",merchant_id:MERCHANT_ID,
+          principal_id:principal,scope});
+        const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
+        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:""});
+        await client.initialize();
+        return client;
+      };
+      const read=await clientFor("merchant:read merchant:write merchant:owner");
+      const summary=await read.callTool("kiwi_merchant_store_status",{});
+      expect(summary.structuredContent).toMatchObject({local_products:2,active_products:null,excel_authorized:false});
+      expect(JSON.stringify(summary)).not.toContain("device_code");
+      const list=await read.callTool("kiwi_merchant_list_products",{});
+      expect(list.structuredContent).toMatchObject({source:"file-product-table",total:2,items:[{sku:"TEST-A"},{sku:"TEST-B"}]});
+      const upcoming={expires_within_days:100000,limit:1};
+      const expiryPage=(await read.callTool("kiwi_merchant_list_products",upcoming)).structuredContent;
+      expect(expiryPage).toMatchObject({source:"file-product-table",expires_within_days:100000,total:2,count:1,next_cursor:"1"});
+      const second=(await read.callTool("kiwi_merchant_list_products",{...upcoming,cursor:"1"})).structuredContent;
+      expect(second).toMatchObject({count:1,next_cursor:null});
+      expect(JSON.stringify(expiryPage)).not.toMatch(/supply_note|floor|price|merchant_id/);
+      for(const bad of [{title:"other"},{expires_within_days:-1},{migration:true},{expires_within_days:1.5}]){
+        expect((await read.callTool("kiwi_merchant_list_products",{...upcoming,...bad})).isError).toBe(true);
+      }
+      expect(summary.structuredContent?.channel_pages).toEqual({alipay:true,weixin:true});
+      const channel="kiwi_merchant_channel_status";
+      const inspect="merchant:read merchant:channels-read";
+      expect((await read.listTools()).map(t=>t.name)).not.toContain(channel);
+      expect((await read.callTool(channel,{channel:"alipay"})).isError).toBe(true);
+      const observer=await clientFor(inspect);
+      expect((await observer.listTools()).map(t=>t.name)).toContain(channel);
+      expect((await observer.callTool(channel,{channel:"alipay"})).structuredContent).toEqual({channel:"alipay",state:"disabled"});
+      const forged={channel:"alipay",migration_ticket:"a".repeat(64)};
+      expect((await observer.callTool(channel,forged)).isError).toBe(true);
+      const channelEditor=await clientFor("merchant:read merchant:channels-read merchant:excel-publish");
+      expect((await channelEditor.callTool(channel,forged)).isError).toBe(true);
+      expect((await channelEditor.callTool(channel,{...forged,channel:"weixin"})).isError).toBe(true);
+      expect((await channelEditor.callTool(channel,{channel:"alipay"})).structuredContent).toEqual({channel:"alipay",state:"disabled"});
+      expect((await observer.callTool(channel,{channel:"weixin"})).structuredContent).toEqual({channel:"weixin",state:"disconnected"});
+      expect((await observer.callTool(channel,{channel:"weixin",action:"begin"})).isError).toBe(true);
+      expect((await (await clientFor(inspect,"other-owner")).callTool(channel,{channel:"alipay"})).isError).toBe(true);
+      const activity="kiwi_merchant_store_activity";
+      expect((await read.listTools()).map(t=>t.name)).not.toContain(activity);
+      expect((await read.callTool(activity,{section:"orders"})).isError).toBe(true);
+      const ops=await clientFor("merchant:read merchant:activity-read");
+      expect((await ops.listTools()).map(t=>t.name)).toContain(activity);
+      for(const section of ["plans","followups","orders","opportunities","approvals"]) {
+        const result=await ops.callTool(activity,{section});
+        expect(result.structuredContent).toMatchObject({section,source:"store-operations",total:0,items:[]});
+      }
+      expect((await ops.callTool(activity,{section:"orders",merchant_id:"other"})).isError).toBe(true);
+      const qr="kiwi_merchant_buyer_questions",qw="kiwi_merchant_handle_question";
+      const queue=new BuyerFollowups(path.join(dataDir,"a2a"),MERCHANT_ID,()=>new Date().toISOString());
+      const createdQuestion=queue.create({buyer:"buyer:private",negotiation:"neg_member",message:"msg_private",sku:"TEST-A",topic:"material",wireDigest:"d",index:0});
+      for(const user of [read,ops,await clientFor("merchant:read merchant:questions-manage")]){
+        const visible=(await user.listTools()).map(t=>t.name);
+        expect(visible).not.toContain(qr);
+        expect(visible).not.toContain(qw);
+        expect((await user.callTool(qr,{action:"list"})).isError).toBe(true);
+      }
+      const qReader=await clientFor("merchant:read merchant:questions-read");
+      const qOwner=await clientFor("merchant:read merchant:questions-read merchant:questions-manage");
+      const cases=(await qReader.callTool(qr,{action:"list"})).structuredContent;
+      expect(cases).toMatchObject({items:[{case_ref:createdQuestion?.case_ref,status:"pending"}]});
+      expect(JSON.stringify(cases)).not.toMatch(/buyer:private|neg_member|msg_private/);
+      const prepare={action:"preview",case_ref:createdQuestion?.case_ref,sku:"TEST-A",version:1,topic:"material",
+         quantity:null,decision:"answer",answer:"不锈钢"};
+      expect((await qReader.callTool(qw,prepare)).isError).toBe(true);
+      expect((await qOwner.callTool(qr,prepare)).isError).toBe(true);
+      const check=(await qOwner.callTool(qw,prepare)).structuredContent;
+      expect(check?.status).toBe("preview");
+      const commitAnswer=await qOwner.callTool(qw,{...prepare,action:"apply",review_id:check?.review_id});
+      expect(commitAnswer.structuredContent).toMatchObject({status:"applied",item:{status:"answered",version:3}});
+      expect(JSON.stringify(commitAnswer)).not.toContain("不锈钢");
+      expect(queue.readBuyer("buyer:private","neg_member",createdQuestion!.case_ref)?.answer).toBe("不锈钢");
+      expect(queue.readBuyer("buyer:wrong","neg_member",createdQuestion!.case_ref)).toBeUndefined();
+      const record="kiwi_merchant_record_activity";
+      const manual={action:"manual_order",order_no:"store-test-1",currency:"CNY",observed_at:"2026-01-01T00:00:00Z",
+        lines:[{sku:"TEST-A",quantity:2,line_total:"39.80"}]};
+      expect((await ops.callTool(record,manual)).isError).toBe(true);
+      const writer=await clientFor("merchant:read merchant:activity-record");
+      expect((await writer.listTools()).map(t=>t.name)).toContain(record);
+      expect((await writer.callTool(activity,{section:"orders"})).isError).toBe(true);
+      expect((await writer.callTool(record,manual)).structuredContent).toMatchObject({status:"recorded",replay:false});
+      expect((await writer.callTool(record,manual)).structuredContent).toMatchObject({status:"recorded",replay:true});
+      expect((await ops.callTool(activity,{section:"orders"})).structuredContent).toMatchObject({
+        total:1,items:[{evidence_source:"manual_report",payment_status:null,fulfillment_status:null}]});
+      const {orderNumberRef}=await import("../src/mcp/store-order-query.js");
+      const query={section:"orders",order_ref:orderNumberRef(manual.order_no)};
+      const match=(await ops.callTool(activity,query)).structuredContent;
+      expect(match).toMatchObject({total:1,items:[{evidence_source:"manual_report",submission_verified:true}]});
+      expect(JSON.stringify(match)).not.toMatch(/store-test-1|TEST-A|39\.80|total_minor/);
+      for(const user of [read,writer,await clientFor("merchant:read merchant:activity-read","other-owner")]){
+        expect((await user.callTool(activity,query)).isError).toBe(true);
+      }
+      expect((await ops.callTool(activity,{...query,merchant_id:"other"})).isError).toBe(true);
+      const manage="kiwi_merchant_manage_activity";
+      for(const other of [read,writer,ops,await clientFor("merchant:read merchant:activity-manage")]){
+        expect((await other.listTools()).map(t=>t.name)).not.toContain(manage);
+        expect((await other.callTool(manage,{action:"plan_create"})).isError).toBe(true);
+      }
+      const manager=await clientFor("merchant:read merchant:activity-read merchant:activity-manage");
+      expect((await manager.listTools()).map(t=>t.name)).toContain(manage);
+      expect((await manager.listTools()).map(t=>t.name)).not.toContain(record);
+      const found=await manager.callTool("kiwi_merchant_get_product",{sku:"TEST-A"});
+      const argsPlan={action:"plan_create",sku:"TEST-A",product_revision:(found.structuredContent?.product as {revision:string}).revision,
+        effective_from:"now",quantity_min:2};
+      const created=await manager.callTool(manage,argsPlan);
+      expect(created.structuredContent).toMatchObject({status:"applied",state:"ACTIVE",revision:1});
+      expect((await manager.callTool(manage,argsPlan)).structuredContent).toMatchObject({replay:true,changed_since:false});
+      expect((await ops.callTool(activity,{section:"plans"})).structuredContent)
+        .toMatchObject({total:1,items:[{sku:"TEST-A",local_plan:true,quantity_min:2}]});
+      const name="kiwi_merchant_publish_excel";
+      expect((await ops.listTools()).map(t=>t.name)).not.toContain(name);
+      const args={sheet:{fields:["title","price"],numbers:[2],rows:[["测试","12"]],ignored:0}};
+      expect((await read.listTools()).map(t=>t.name)).not.toContain(name);
+      expect((await read.callTool(name,args)).isError).toBe(true);
+      const authorized=await clientFor("merchant:read merchant:excel-publish");
+      const reviewTool="kiwi_merchant_publication_review";
+      expect((await authorized.listTools()).map(tool=>tool.name)).toContain(reviewTool);
+      expect((await read.listTools()).map(tool=>tool.name)).not.toContain(reviewTool);
+      expect((await read.callTool(reviewTool,{})).isError).toBe(true);
+      expect((await authorized.callTool(reviewTool,{publish:true})).isError).toBe(true);
+      expect((await (await clientFor("merchant:read merchant:excel-publish","other-owner")).callTool(reviewTool,{})).isError).toBe(true);
+      expect((await authorized.callTool(reviewTool,{})).structuredContent).toMatchObject({status:"unverified"});
+      const retryTool="kiwi_merchant_retry_excel";
+      expect((await authorized.listTools()).map(tool=>tool.name)).toContain(retryTool);
+      expect((await read.listTools()).map(tool=>tool.name)).not.toContain(retryTool);
+      const attempt={operation:"a".repeat(64),batch:"b".repeat(64),retry_ref:"c".repeat(64),rows:[4]};
+      expect((await read.callTool(retryTool,attempt)).isError).toBe(true);
+      expect((await (await clientFor("merchant:read merchant:excel-publish","other-owner")).callTool(retryTool,attempt)).isError).toBe(true);
+      const receiptTool="kiwi_merchant_excel_receipt";
+      expect((await authorized.listTools()).map(tool=>tool.name)).toContain(receiptTool);
+      expect((await read.listTools()).map(tool=>tool.name)).not.toContain(receiptTool);
+      expect((await read.callTool(receiptTool,{batch:"0".repeat(64)})).isError).toBe(true);
+      const visibilityQuery={batch:"a".repeat(64),verify_visibility:true};
+      expect((await read.callTool(receiptTool,visibilityQuery)).isError).toBe(true);
+      expect((await (await clientFor("merchant:read merchant:excel-publish","other-owner")).callTool(receiptTool,visibilityQuery)).isError).toBe(true);
+      expect((await authorized.callTool(receiptTool,{...visibilityQuery,send:true})).structuredContent).toMatchObject({status:"invalid"});
+      expect((await (await clientFor("merchant:read merchant:excel-publish","other-owner")).callTool(receiptTool,
+        {batch:"0".repeat(64)})).isError).toBe(true);
+      expect((await authorized.listTools()).map(t=>t.name)).toContain(name);
+      expect((await authorized.callTool("kiwi_merchant_store_status",{})).structuredContent).toMatchObject({excel_authorized:true});
+      expect((await authorized.callTool(activity,{section:"approvals"})).isError).toBe(true);
+      expect((await authorized.callTool(record,manual)).isError).toBe(true);
+      const price="kiwi_merchant_discount_rule";
+      const apply="kiwi_merchant_apply_discount";
+      expect((await authorized.listTools()).map(t=>t.name)).not.toContain(apply);
+      expect((await authorized.callTool(apply,{review_id:"fake"})).isError).toBe(true);
+      const reception="kiwi_merchant_reception_control";
+      expect((await read.listTools()).map(t=>t.name)).not.toContain(reception);
+      expect((await read.callTool(reception,{action:"status"})).isError).toBe(true);
+      const quotes="kiwi_merchant_quote_review";
+      expect((await read.listTools()).map(t=>t.name)).not.toContain(quotes);
+      expect((await read.callTool(quotes,{action:"list"})).isError).toBe(true);
+      const legacyQuotes="kiwi_merchant_legacy_quote_review";
+      const reviewer=await clientFor("merchant:read merchant:counter-review");
+      expect((await reviewer.listTools()).map(t=>t.name)).not.toContain(legacyQuotes);
+      expect((await reviewer.callTool(legacyQuotes,{action:"list"})).isError).toBe(true);
+      const legacyReviewer=await clientFor("merchant:read merchant:legacy-counter-review");
+      expect((await legacyReviewer.listTools()).map(t=>t.name)).toContain(legacyQuotes);
+      expect((await legacyReviewer.listTools()).map(t=>t.name)).not.toContain(quotes);
+      expect((await legacyReviewer.callTool(quotes,{action:"list"})).isError).toBe(true);
+      expect((await legacyReviewer.callTool(legacyQuotes,{action:"list"})).structuredContent)
+        .toMatchObject({status:"verified",items:[],total:0});
+      const wrongLegacy=await clientFor("merchant:read merchant:legacy-counter-review","other-owner");
+      expect((await wrongLegacy.callTool(legacyQuotes,{action:"list"})).isError).toBe(true);
+      expect((await reviewer.listTools()).map(t=>t.name)).toContain(quotes);
+      expect((await reviewer.callTool(quotes,{action:"list"})).structuredContent)
+        .toMatchObject({status:"verified",items:[],total:0});
+      expect((await reviewer.callTool(quotes,{action:"approve_counter",approved:true})).structuredContent?.status)
+        .not.toBe("awaiting_device");
+      const pricer=await clientFor("merchant:read merchant:discount-limit-8");
+      expect((await pricer.listTools()).map(t=>t.name)).toContain(apply);
+      expect((await pricer.callTool(price,{action:"apply",review_id:"fake"})).isError).toBe(true);
+      const blocked=await pricer.callTool(price,{action:"preview",sku:"TEST-A",discount_percent:10});
+      expect(blocked.structuredContent).toMatchObject({status:"preview",can_apply:false});
+      const quote=await pricer.callTool(price,{action:"preview",sku:"TEST-A",discount_percent:8});
+      expect(quote.structuredContent).toMatchObject({can_apply:true,after:{sku_discount_percent:8,public_counter_bound_minor:1831}});
+      const commit=await pricer.callTool(apply,{review_id:quote.structuredContent?.review_id});
+      expect(commit.structuredContent).toMatchObject({status:"applied",version:1});
+      expect((await read.callTool(price,{action:"read",sku:"TEST-B"})).structuredContent).toMatchObject({rule:{sku_discount_percent:null}});
+      const termsRead="kiwi_merchant_quote_terms",termsWrite="kiwi_merchant_apply_quote_terms";
+      const termsOwner=await clientFor("merchant:read merchant:quote-terms");
+      const readTerms=async()=> (await read.callTool(termsRead,{action:"read"})).structuredContent;
+      expect(await readTerms()).toMatchObject({status:"verified",authorized:false,rule:{lead_days:null,ttl_seconds:300}});
+      for(const unauthorized of [read,pricer,manager,writer]){
+        expect((await unauthorized.listTools()).map(t=>t.name)).not.toContain(termsWrite);
+        expect((await unauthorized.callTool(termsRead,{action:"preview",lead_days:2})).structuredContent)
+          .toMatchObject({status:"preview",can_apply:false});
+        expect((await unauthorized.callTool(termsWrite,{review_id:"bad"})).isError).toBe(true);
+      }
+      expect((await termsOwner.listTools()).map(t=>t.name)).toContain(termsWrite);
+      expect((await termsOwner.listTools()).map(t=>t.name)).not.toContain(apply);
+      expect((await termsOwner.callTool(termsRead,{action:"apply",review_id:"bad"})).isError).toBe(true);
+      const timing=(await termsOwner.callTool(termsRead,{action:"preview",lead_days:3,ttl_seconds:1800})).structuredContent;
+      expect(timing).toMatchObject({status:"preview",can_apply:true});
+      const reviewed={review_id:timing?.review_id};
+      expect((await termsOwner.callTool(termsWrite,reviewed)).structuredContent).toMatchObject({status:"applied",version:2,replay:false});
+      expect((await termsOwner.callTool(termsWrite,reviewed)).structuredContent).toMatchObject({status:"applied",version:2,replay:true});
+      expect(await readTerms()).toMatchObject({rule:{lead_days:3,ttl_seconds:1800}});
+      expect((await read.callTool(price,{action:"read",sku:"TEST-A"})).structuredContent).toMatchObject({rule:{sku_discount_percent:8}});
+      const autoRead="kiwi_merchant_auto_quote",autoSet="kiwi_merchant_set_auto_quote";
+      const autoOwner=await clientFor("merchant:read merchant:auto-quote-control");
+      for(const user of [read,authorized,termsOwner,pricer,manager]){
+        expect((await user.listTools()).map(t=>t.name)).not.toContain(autoSet);
+        expect((await user.callTool(autoRead,{action:"read"})).structuredContent).toMatchObject({enabled:true,authorized:false});
+        expect((await user.callTool(autoSet,{action:"disable",review_id:"fake"})).isError).toBe(true);
+      }
+      const autoState=(await autoOwner.callTool(autoRead,{action:"read"})).structuredContent;
+      expect(autoState).toMatchObject({enabled:true,authorized:true});
+      expect((await autoOwner.callTool(autoRead,{action:"disable",review_id:autoState?.review_id})).isError).toBe(true);
+      expect((await (await clientFor("merchant:read merchant:auto-quote-control","other-owner")).callTool(autoSet,
+        {action:"disable",review_id:autoState?.review_id})).isError).toBe(true);
+      expect((await autoOwner.callTool(autoSet,{action:"disable",review_id:autoState?.review_id})).structuredContent)
+        .toMatchObject({status:"applied",enabled:false});
+      const stopped=(await autoOwner.callTool(autoRead,{action:"read"})).structuredContent;
+      expect(stopped?.enabled).toBe(false);
+      expect((await autoOwner.callTool(autoSet,{action:"enable",review_id:stopped?.review_id})).structuredContent)
+        .toMatchObject({status:"applied",enabled:true});
+      const editName="kiwi_merchant_edit_product";
+      expect((await authorized.listTools()).map(t=>t.name)).not.toContain(editName);
+      expect((await authorized.callTool(editName,{})).isError).toBe(true);
+      const editor=await clientFor("merchant:read merchant:product-edit");
+      const editorNames=(await editor.listTools()).map(t=>t.name);
+      expect(editorNames).toContain(editName);
+      expect(editorNames).not.toContain(name);
+      expect(editorNames).not.toContain(record);
+      const visibility="kiwi_merchant_change_listing";
+      expect(editorNames).not.toContain(visibility);
+      expect((await editor.callTool(visibility,{action:"withdraw",sku:"TEST-A"})).isError).toBe(true);
+      const shelf=await clientFor("merchant:read merchant:listing-manage");
+      const renewTool="kiwi_merchant_renew_product";
+      const extend={sku:"TEST-A",expected_revision:"sha256:"+"1".repeat(64),extend_days:30};
+      for(const who of [read,editor,authorized,shelf,termsOwner]){
+        expect((await who.listTools()).map(t=>t.name)).not.toContain(renewTool);
+        expect((await who.callTool(renewTool,extend)).isError).toBe(true);
+      }
+      const renewer=await clientFor("merchant:read merchant:product-renewal");
+      const renewalTools=(await renewer.listTools()).map(t=>t.name);
+      expect(renewalTools).toContain(renewTool);
+      for(const other of [editName,name,visibility,termsWrite])expect(renewalTools).not.toContain(other);
+      expect((await (await clientFor("merchant:read merchant:product-renewal","other-owner")).callTool(renewTool,extend)).isError).toBe(true);
+      expect((await renewer.callTool(renewTool,{...extend,price:"0.01"})).structuredContent).toMatchObject({status:"invalid"});
+      expect((await editor.callTool(editName,{sku:extend.sku,expected_revision:extend.expected_revision,
+        changes:{valid_until:"2032-01-01T00:00:00.000Z"}})).structuredContent).toMatchObject({status:"invalid"});
+      const tools=(await shelf.listTools()).map(t=>t.name);
+      expect(tools).toContain(visibility);
+      expect(tools).toContain("kiwi_merchant_listing_status");
+      expect(tools).not.toContain(editName);
+      expect((await read.callTool("kiwi_merchant_listing_status",{action:"restore",sku:"TEST-A"})).isError).toBe(true);
+      const result=await authorized.callTool(name,args);
+      expect(result.structuredContent).toMatchObject({status:"blocked",code:"CHECK_STORE_AND_BINDING"});
+      expect(readFileSync(file,"utf8")).toBe(JSON.stringify(table));
+    } finally { db.close(); await instance.close(); }
+  });
+
+  it("开店后桌面授权直达原实例，无需手填地址或分享码，目录未激活不报成功",async()=>{
+    const dataDir=tempDir("kiwi-desktop-opening-"),desktop=tempDir("kiwi-desktop-local-");
+    const port=await freePort(), commerce=await startFakeCommerce(TEST_SKU);
+    const name="隔离开店样例",owner="merchant-"+"a".repeat(32);
+    const profilePath=writeCloudProfile(dataDir,commerce,{name});
+    writeFileSync(profilePath,readFileSync(profilePath,"utf8").replaceAll("merchant-001",owner));
+    writeAdminCredentials(dataDir,{merchantId:owner,principalId:"merchant-agent:"+owner,password:ADMIN_PASSWORD});
+    const env=cloudEnv({port,dataDir,profilePath,auth:"signature"});
+    env.KIWI_CLOUD_PUBLIC_ORIGIN="https://kiwi-fixture.app.workbuddy.host";
+    env.KIWI_CLOUD_PRODUCTS_FILE=path.join(dataDir,"products.json");
+    env.KIWI_CLOUD_CONFIG=path.join(dataDir,"cloud.config.json");
+    const opening={origin:env.KIWI_CLOUD_PUBLIC_ORIGIN!,app_id:"app-fixture",runtime_owner:owner,store_name:name,created_at:new Date().toISOString()};
+    writeFileSync(env.KIWI_CLOUD_CONFIG,JSON.stringify({workbuddy_opening:opening}));
+    const runtime=await bootstrapCloudRuntime({env,artifactRoot:"/workspace",log:()=>{},catalogFetchImpl:async()=>new Response(null,{status:503})});
+    const local="http://127.0.0.1:"+port;
+    const original=globalThis.fetch;
+    const request=vi.spyOn(globalThis,"fetch").mockImplementation(async(input,init)=>{
+      const url=new URL(String(input));
+      if(url.origin===opening.origin)return original(local+url.pathname+url.search,init);
+      if(url.hostname!=="127.0.0.1")throw Error("external request blocked");
+      return original(input,init);
+    });
+    // A pre-existing installation without an explicit new-store mode remains compatible.
+    expect(await (await fetch(local+"/merchant/")).text()).toContain("商家工作台");
+    const launch=()=>startSetupServer(desktop,parseOpeningLink({opening}));
+    let session:Awaited<ReturnType<typeof launch>>|undefined;
+    try{
+      session=await launch();
+      expect((await fetch(session.origin+"/")).status).toBe(404);
+      const start=await fetch(session.link!,{redirect:"manual"});
+      expect(start.status).toBe(303);
+      const authorize=new URL(start.headers.get("location")!);
+      expect(authorize.origin).toBe(opening.origin);
+      expect(authorize.searchParams.get("redirect_uri")).toBe(session.origin+"/oauth/callback");
+      expect(authorize.searchParams.get("scope")).toBe("merchant:read merchant:excel-publish");
+      const loginUrl=new URL((await fetch(authorize,{redirect:"manual"})).headers.get("location")!,opening.origin);
+      expect(loginUrl.pathname).toBe("/admin/login");
+      const loginPage=await (await fetch(loginUrl,{redirect:"manual"})).text();
+      expect(loginPage).toContain("登录原店，继续授权");
+      expect(loginPage).not.toContain("工作台");
+      const next=loginUrl.searchParams.get("next")!;
+      expect(next).toBe(authorize.pathname+authorize.search);
+      const logged=await fetch(local+"/admin/login",{method:"POST",redirect:"manual",headers:{"content-type":"application/x-www-form-urlencoded"},
+        body:new URLSearchParams({password:ADMIN_PASSWORD,next})});
+      const cookie=logged.headers.get("set-cookie")?.split(";")[0]??"";
+      expect(logged.headers.get("location")).toBe(next);
+      const page=await fetch(new URL(logged.headers.get("location")!,opening.origin),{headers:{cookie},redirect:"manual"});
+      const text=await page.text();
+      expect(text).toContain("桌面端可按你的指令发布商品");
+      expect(text).not.toContain("同意授权并上架");
+      expect(text).not.toMatch(/工作台|逐次确认/);
+      const csrf=/name="csrf" value="([^"]+)"/.exec(text)?.[1];
+      expect(csrf).toBeTruthy();
+      const confirmed=await fetch(local+"/oauth/authorize",{method:"POST",headers:{cookie,"content-type":"application/x-www-form-urlencoded"},
+        body:new URLSearchParams({csrf:csrf!,decision:"approve"}),redirect:"manual"});
+      const back=new URL(confirmed.headers.get("location")!);
+      expect(back.origin).toBe(session.origin);
+      expect((await fetch(back+"&state=duplicate")).status).toBe(400);
+      expect((await fetch(back)).status).toBe(200);
+      expect(await session.completion).toMatchObject({status:"connected",code:"CHECK_ACTIVATION",local_products:0,
+        card_verified:false,excel_authorized:true,store_name:name});
+      expect((await fetch(back)).status).toBe(400);
+      await expect(launch()).rejects.toThrow(/Existing store/);
+      expect(readFileSync(path.join(desktop,"binding.json"),"utf8")).not.toContain(ADMIN_PASSWORD);
+    }finally{request.mockRestore();await session?.close();await runtime.close();}
+  },30000);
+
+  it("会话暂停后拒绝新签名询价，重启不复活且保留原商品与暂停回执",async()=>{
+    const commerce=await startFakeCommerce(TEST_SKU);
+    const dataDir=tempDir("kiwi-chat-reception-"), port=await freePort();
+    const profilePath=writeCloudProfile(dataDir,commerce);
+    const file=path.join(dataDir,"products.json");
+    const original=JSON.stringify({schema_version:"0.1.2",runtime_owner_id:MERCHANT_ID,source:"merchant_upload",
+      generated_at:"2026-01-01T00:00:00Z",products:[{sku:"TEST-X",title:"示例",price:99,stock:9,
+      unit:"件",currency:"CNY",status:"active",updated_at:"2026-01-01T00:00:00Z",valid_until:"2099-01-01T00:00:00Z"}]});
+    writeFileSync(file,original);
+    const buyer=generateA2aSigningIdentity("buyer-reception-test");
+    writeFileSync(path.join(dataDir,"a2a-trusted-keys.json"),JSON.stringify([{
+      keyid:buyer.keyid,algorithm:buyer.algorithm,publicKeyPem:buyer.publicKeyPem}]));
+    const env={...cloudEnv({port,dataDir,profilePath,auth:"signature"}),KIWI_CLOUD_PRODUCTS_FILE:file,KIWI_WORKBUDDY_EXCEL_PUBLISH:"1"};
+    const start=()=>bootstrapCloudRuntime({env,artifactRoot:"/workspace",log:()=>{},catalogFetchImpl:async()=>new Response(null,{status:503})});
+    const inquiry=async(n:string)=>{
+      const body=JSON.stringify({jsonrpc:"2.0",id:n,method:"SendMessage",params:{message:{role:"ROLE_USER",parts:[{text:"咨询商品"}],messageId:"msg-reception-"+n}}});
+      const headers={"content-type":"application/json","A2A-Version":"1.0"};
+      const signed=new HttpMessageSigner({keyid:buyer.keyid,algorithm:buyer.algorithm,privateKey:buyer.privateKeyPem,nonce:n.repeat(32)}).sign({
+        url:"https://m1-runtime.example.app.workbuddy.host/a2a",method:"POST",body:Buffer.from(body),headers});
+      const res=await fetch("http://127.0.0.1:"+port+"/a2a",{method:"POST",body,headers:{...headers,...signed,connection:"close"}});
+      return await res.json();
+    };
+    let runtime=await start();
+    const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
+    try{
+      const issued=new MerchantOAuthStore({db}).issueTokenPair({client_id:"reception-test",merchant_id:MERCHANT_ID,
+        principal_id:"merchant-agent:"+MERCHANT_ID,scope:"merchant:read merchant:reception-control"});
+      const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
+      const connect=async()=>{
+        // Keep the test process from pooling a socket from the previous Runtime.
+        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:"",
+          fetchImpl:(url,init)=>{const headers=new Headers(init?.headers);headers.set("connection","close");return fetch(url,{...init,headers});}});
+        await client.initialize();
+        return async(args:Record<string,unknown>)=>(await client.callTool("kiwi_merchant_reception_control",args)).structuredContent;
+      };
+      let control=await connect();
+      expect(await inquiry("1")).toHaveProperty("result");
+      const before=await control({action:"status"});
+      expect(before).toMatchObject({service_state:"OPERATING",next_action:"pause"});
+      const pause={action:"pause",review_id:before?.review_id};
+      const stopped=await control(pause);
+      expect(stopped).toMatchObject({status:"paused",service_state:"PAUSED",service_revision:2,replayed:false});
+      expect(await inquiry("2")).toMatchObject({error:{code:JSONRPC_CODES.UNAVAILABLE,message:expect.stringContaining("PAUSED")}});
+      await runtime.close();
+      runtime=await start();
+      control=await connect();
+      expect(await inquiry("3")).toMatchObject({error:{code:JSONRPC_CODES.UNAVAILABLE,message:expect.stringContaining("PAUSED")}});
+      expect(await control(pause)).toMatchObject({operation_id:stopped?.operation_id,replayed:true,service_revision:2});
+      const paused=await control({action:"status"});
+      expect(paused).toMatchObject({next_action:"resume",service_revision:2});
+      // The local product exists, but is not yet linked to a catalog merchant.
+      expect(await control({action:"resume",review_id:paused?.review_id})).toMatchObject({status:"blocked",code:"NOT_READY",failed_checks:["products"]});
+      expect(await inquiry("4")).toMatchObject({error:{code:JSONRPC_CODES.UNAVAILABLE,message:expect.stringContaining("PAUSED")}});
+      expect(readFileSync(file,"utf8")).toBe(original);
+    } finally {db.close();await runtime.close();}
+  },30000);
+
   it("签名请求的 nonce 在云端重启后仍有效，存储不可打开时限频告警", async () => {
     const commerce = await startFakeCommerce(TEST_SKU);
     const dataDir = tempDir("kiwi-cloud-signature-nonce-");

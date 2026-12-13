@@ -23,6 +23,15 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { contentDigest } from "../../negotiation/jcs.js";
+
+export function counterBasis(input:{
+  sku:string;priceMinor:number;currency:string;stock?:number;unit?:string;valid_until?:string;policy:unknown;
+}): string {
+  return contentDigest({sku:input.sku,price:input.priceMinor,currency:input.currency,stock:input.stock??null,
+    unit:input.unit??null,valid_until:input.valid_until??null,policy:input.policy??{}});
+}
+export type CounterApprovalProof={operationId:string;expectedRecord:string};
 
 export type NegotiationApprovalStatus =
   | "pending"
@@ -32,6 +41,9 @@ export type NegotiationApprovalStatus =
   | "rejected";
 
 export interface NegotiationApprovalRecord {
+  /** Local, negotiation-specific hashes. Never forward to a buyer or model. */
+  signed_counter?: { buyer:string; basis:string };
+  decision_operation?: string;
   approval_id: string;
   negotiation_id: string;
   sku: string;
@@ -62,6 +74,7 @@ export interface NegotiationApprovalRecord {
 }
 
 export interface PendingApprovalInput {
+  signed_counter?: { buyer:string; basis:string };
   negotiation_id: string;
   sku: string;
   currency: string;
@@ -77,6 +90,7 @@ export interface PendingApprovalInput {
 }
 
 export interface ApproveInput {
+  committed_counter?: CounterApprovalProof;
   /** approval_id 或 negotiation_id（二选一）。 */
   approval_id?: string;
   negotiation_id?: string;
@@ -90,6 +104,10 @@ export interface ApproveInput {
 }
 
 export interface RejectInput {
+  /** Only a committed rejection can dispose of an old unverified record.
+   * This proof is deliberately absent from ApproveInput. */
+  committed_legacy_rejection?: CounterApprovalProof;
+  committed_counter?: CounterApprovalProof;
   approval_id: string;
   /** 拒绝原因（自由文本）；落本地文件，进管理视图。 */
   reason?: string;
@@ -137,11 +155,13 @@ export class NegotiationApprovalStore {
     this.now = now;
   }
 
-  private read(): FileShape {
+  private read(strict=false): FileShape {
     try {
       const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<FileShape>;
       if (Array.isArray(raw.records)) return { version: 1, records: raw.records };
-    } catch {
+      if(strict)throw new Error("Invalid counter queue");
+    } catch(error) {
+      if(strict&&(error as {code?:string}).code!=="ENOENT") throw Error("Counter queue unavailable", {cause: error});
       // 文件缺失或损坏：从空队列开始，不猜测历史状态。
     }
     return { version: 1, records: [] };
@@ -224,14 +244,19 @@ export class NegotiationApprovalStore {
     status: "pending" | "rejected" | "expired" | "consumed";
   } | { status: "approved"; record: NegotiationApprovalRecord } {
     return this.withLock(() => {
-      const shape = this.read();
+      const shape = this.read(true);
       const record = [...shape.records].reverse().find((candidate) =>
         candidate.negotiation_id === input.negotiation_id && candidate.sku === input.sku);
       const now = this.now();
       const nowMs = Date.parse(now);
       // An otherwise matching live authorization still provides the legacy commercial
       // price floor for a changed counter; it cannot bind an Alipay total to that counter.
-      if (record === undefined || record.currency !== input.currency || record.quantity !== input.quantity ||
+      const lockedCounter = record?.decision_operation !== undefined || record?.status === "pending";
+      const changed = lockedCounter && record?.signed_counter && (
+        record.signed_counter.buyer !== input.signed_counter?.buyer ||
+        record.signed_counter.basis !== input.signed_counter?.basis ||
+        record.buyer_offer_minor !== input.buyer_offer_minor);
+      if (record === undefined || changed || record.currency !== input.currency || record.quantity !== input.quantity ||
           record.unit !== input.unit || (record.buyer_offer_minor !== input.buyer_offer_minor &&
             (record.status !== "approved" || this.expired(record, nowMs)))) {
         this.recordPendingLocked({ ...input, ttl_seconds: SIGNED_COUNTER_PENDING_TTL_SECONDS });
@@ -280,6 +305,7 @@ export class NegotiationApprovalStore {
     );
     const record: NegotiationApprovalRecord = {
       approval_id: `nap_${randomUUID()}`,
+      ...(input.signed_counter ? {signed_counter:input.signed_counter} : {}),
       negotiation_id: input.negotiation_id,
       sku: input.sku,
       currency: input.currency,
@@ -328,9 +354,9 @@ export class NegotiationApprovalStore {
     });
   }
 
-  list(status?: NegotiationApprovalStatus): NegotiationApprovalRecord[] {
+  list(status?: NegotiationApprovalStatus,strict=false): NegotiationApprovalRecord[] {
     const nowMs = Date.parse(this.now());
-    return this.read().records.map((record) =>
+    return this.read(strict).records.map((record) =>
       record.status === "pending" || record.status === "approved"
         ? this.expired(record, nowMs)
           ? { ...record, status: "expired" as const }
@@ -360,6 +386,14 @@ export class NegotiationApprovalStore {
     if (record === undefined) {
       throw new Error("no pending negotiation approval matches the request");
     }
+    if (input.committed_counter) {
+      const proof = input.committed_counter;
+      if (!record.signed_counter || !proof.operationId || proof.expectedRecord!==contentDigest(record) ||
+          input.approved_minor<record.buyer_offer_minor || input.approved_minor<(record.floor_minor??0) ||
+          input.alipay_total_minor!==undefined || !record.expires_at || !Number.isFinite(Date.parse(record.expires_at))) {
+        throw new Error("counter decision is not valid for this request");
+      }
+    }
     const total = input.alipay_total_minor;
     if (total !== undefined && (record.currency !== "CNY" || !Number.isSafeInteger(total) || total <= 0 ||
         !Number.isSafeInteger(record.quantity) || record.quantity <= 0 ||
@@ -376,11 +410,13 @@ export class NegotiationApprovalStore {
       throw new Error("approval pending has expired");
     }
     const ttl = input.ttl_seconds ?? DEFAULT_TTL_SECONDS;
+    if (input.committed_counter) record.decision_operation = input.committed_counter.operationId;
     record.status = "approved";
     record.approved_minor = input.approved_minor;
     if (total !== undefined) record.alipay_total_minor = total;
     record.approved_by = input.approved_by ?? "merchant";
-    record.expires_at = new Date(Date.parse(now) + ttl * 1_000).toISOString();
+    const requestedExpiry=Date.parse(now)+ttl*1000;
+    record.expires_at=new Date(input.committed_counter ? Math.min(requestedExpiry,Date.parse(record.expires_at!)) : requestedExpiry).toISOString();
     record.updated_at = now;
     this.write(this.pruneTerminal(shape.records));
     return record;
@@ -404,7 +440,10 @@ export class NegotiationApprovalStore {
     if (reason !== undefined && reason.length > 500) {
       throw new Error("reject reason must be at most 500 characters");
     }
-    const shape = this.read();
+    const shape = this.read(!!input.committed_legacy_rejection);
+    if(input.committed_legacy_rejection &&
+        shape.records.filter(r=>r.approval_id===input.approval_id).length!==1)
+      throw Error("ambiguous legacy counter");
     const record = shape.records.find(
       (candidate) => candidate.status === "pending" && candidate.approval_id === input.approval_id,
     );
@@ -417,6 +456,18 @@ export class NegotiationApprovalStore {
       record.updated_at = now;
       this.write(this.pruneTerminal(shape.records));
       throw new Error("approval pending has expired");
+    }
+    if(input.committed_legacy_rejection){
+      const proof=input.committed_legacy_rejection;
+      if(input.committed_counter || Object.hasOwn(record,"signed_counter") || record.decision_operation!==undefined ||
+         record.currency!=="CNY" || !input.rejected_by || !/^wop_[a-f0-9]{32}$/.test(proof.operationId) ||
+         proof.expectedRecord!==contentDigest(record))throw Error("legacy counter decision changed");
+      record.decision_operation=proof.operationId;
+    }
+    if(input.committed_counter){
+      const proof=input.committed_counter;
+      if(!record.signed_counter||!proof.operationId||proof.expectedRecord!==contentDigest(record))throw new Error("counter decision changed");
+      record.decision_operation=proof.operationId;
     }
     record.status = "rejected";
     record.rejected_by = input.rejected_by ?? "merchant";
@@ -444,6 +495,7 @@ export class NegotiationApprovalStore {
         candidate.negotiation_id === input.negotiation_id &&
         candidate.sku === input.sku &&
         candidate.status === "approved" &&
+        candidate.decision_operation === undefined &&
         !this.expired(candidate, nowMs) &&
         (input.currency === undefined || candidate.currency === input.currency) &&
         (input.quantity === undefined || candidate.quantity === input.quantity) &&

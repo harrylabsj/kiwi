@@ -20,12 +20,18 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync,mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey,generateKeyPairSync, sign } from "node:crypto";
+import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
 import { CatalogClient, runtimePublicKey } from "../dist/cloud/catalog-client.js";
 import { generateA2aSigningIdentity, toJwsSigningIdentity } from "../dist/a2a/signing-key.js";
 import { buildAgentCard } from "../dist/a2a/server/card.js";
+import { createProductPublisher } from "../dist/cloud/merchant-excel.js";
+import { createFileListingPublicationService } from "../dist/cloud/file-listing-publication.js";
+import { singleSheetXlsx } from "../dist/fs/office-xml.js";
+
+import { createFileProductSource } from "../dist/cloud/product-source.js";
 import { startEnrollmentHeartbeat } from "../dist/cloud/binding/enrollment-heartbeat.js";
 import {
   canonicalizeCatalogListing,
@@ -37,12 +43,19 @@ const catalogRoot = path.resolve(
 );
 const python = process.env.KIWI_CATALOG_PYTHON ?? path.join(catalogRoot, ".venv/bin/python");
 const root = mkdtempSync(path.join(os.tmpdir(), "kiwi-enrollment-cross-"));
-const origin = "https://runtime.example";
+const origin = process.argv.includes("--store-opening") ? "https://kiwi-fixture.app.workbuddy.host" : "https://runtime.example";
 const catalog = "https://catalog.example";
+// Test-only stand-in for a trusted deployment authority. The production
+// provisioner must bind the authenticated approval to the exact application.
+const openingAuthority = process.argv.includes("--store-opening") ? generateKeyPairSync("ed25519") : undefined;
 const raw = generateA2aSigningIdentity(`${origin}/#key`);
 const identity = { signingIdentity: toJwsSigningIdentity(raw), keyId: raw.keyid };
 const config = {
   runtimeRepo: repoRoot,
+  ...(openingAuthority ? {
+    openingDir: path.join(root, "opening-receipts"),
+    openingPublicKey: Buffer.from(openingAuthority.publicKey.export({format:"jwk"}).x, "base64url").toString("hex"),
+  } : {}),
   responder: fileURLToPath(new URL("./fixtures/enrollment-responder.mjs", import.meta.url)),
   db: `${root}/catalog.sqlite`,
   dataDir: `${root}/runtime`,
@@ -109,6 +122,11 @@ const card = buildAgentCard({
     algorithm: "ed25519",
   },
 });
+const stagedOpening = openingAuthority
+  ? await (
+      await import("./fixtures/opening-host.mjs")
+    ).stageIsolatedOpening(root, origin, card.name)
+  : undefined;
 const session = await client.createDeviceEnrollment(
   {
     runtimeOrigin: origin,
@@ -117,6 +135,7 @@ const session = await client.createDeviceEnrollment(
     serviceEpoch: 1,
     publicPreview: card,
     publicProfileRevision: 1,
+    ...(stagedOpening ? { openingAppId: stagedOpening.opening.app_id } : {}),
   },
   identity,
 );
@@ -141,22 +160,69 @@ r = dispatch("POST", "/v1/accounts/register", {
   verification_ticket: ticket,
 });
 assert.equal(r.status, 200, r.text);
+const accountId = JSON.parse(r.text).account_id;
 const cookie = r.headers["set-cookie"].split(";")[0];
-r = dispatch("GET", `/v1/accounts/enrollments/${session.enrollmentId}`, undefined, { cookie });
-assert.equal(r.status, 200, r.text);
+if (!openingAuthority) {
+  r = dispatch("GET", `/v1/accounts/enrollments/${session.enrollmentId}`, undefined, { cookie });
+  assert.equal(r.status, 200, r.text);
+}
 r = dispatch("GET", "/v1/accounts/me", undefined, { cookie });
 assert.equal(r.status, 200, r.text);
 assert.deepEqual(JSON.parse(r.text).listing_capacity.active_used, 0);
 assert.deepEqual(JSON.parse(r.text).listing_capacity.active_limit, 5);
 console.log("PASS verified account automatically receives configurable free Listings capacity");
-r = dispatch(
-  "POST",
-  `/v1/accounts/enrollments/${session.enrollmentId}/authorize`,
-  { user_code: session.userCode },
-  { cookie, origin: catalog },
-);
-assert.equal(r.status, 200, r.text);
-console.log("PASS authenticated merchant preview/authorize");
+if (openingAuthority) {
+  const authorizedAt = Math.floor(Date.now() / 1000);
+  const approval = {
+    purpose: "kiwi.open-new-store.v1",
+    audience: catalog,
+    account_id: accountId,
+    merchant_id: JSON.parse(r.text).merchant_id,
+    app_id: stagedOpening.opening.app_id,
+    enrollment_id: session.enrollmentId,
+    runtime_origin: origin,
+    key_thumbprint: runtimePublicKey(identity).keyThumbprint,
+    card_digest: contentDigest(card),
+    generation: 1,
+    service_epoch: 1,
+    actions: ["runtime:bind", "card:publish", "heartbeat"],
+    issued_at: authorizedAt,
+    expires_at: authorizedAt + 120,
+  };
+  mkdirSync(config.openingDir, { mode: 0o700 });
+  const receipt = (value) => {
+    const signature = sign(
+      null,
+      Buffer.from(canonicalize(value)),
+      openingAuthority.privateKey,
+    ).toString("hex");
+    writeFileSync(
+      path.join(config.openingDir, session.enrollmentId + ".json"),
+      JSON.stringify({ approval: value, signature }),
+      { mode: 0o600 },
+    );
+  };
+  receipt({ ...approval, app_id: "other-valid-workbuddy-application" });
+  const wrong = await client.pollDeviceEnrollment(session.deviceCode, identity);
+  assert.equal(wrong.status, "authorization_pending");
+  assert.equal(wrong.grant, undefined);
+  console.log("PASS correctly signed receipt for a different application was not consumed");
+  receipt(approval);
+  assert.equal(
+    calls.some((call) => call.path.includes("/accounts/enrollments/")),
+    false,
+  );
+  console.log("PASS isolated store approval issued without a portal pairing or card action");
+} else {
+  r = dispatch(
+    "POST",
+    `/v1/accounts/enrollments/${session.enrollmentId}/authorize`,
+    { user_code: session.userCode },
+    { cookie, origin: catalog },
+  );
+  assert.equal(r.status, 200, r.text);
+  console.log("PASS authenticated merchant preview/authorize");
+}
 const grant = await client.pollDeviceEnrollment(session.deviceCode, identity);
 assert.equal(grant.status, "authorized");
 console.log("PASS TS signed grant polling -> Python API");
@@ -293,7 +359,7 @@ const listing = canonicalizeCatalogListing(
   listingContext.merchantId,
 );
 const listingDigest = signedListingDigest(listing);
-const listingResult = await client.publishSignedListing(
+const publishOriginal = () => client.publishSignedListing(
   {
     catalogAgentId: listingContext.catalogAgentId,
     merchantId: listingContext.merchantId,
@@ -304,7 +370,44 @@ const listingResult = await client.publishSignedListing(
   },
   identity,
 );
+const listingResult = await publishOriginal();
 assert.ok(listingResult.listingId);
+if (openingAuthority) {
+  // Modify only the account in this run's disposable Catalog database.
+  // Keep the merchant, app, key and binding unchanged across API processes.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path.join(root, "catalog.sqlite"));
+  const change = db.prepare(
+    "update merchant_accounts set account_id=? where merchant_id=? and account_id=?",
+  );
+  const other = accountId + 500;
+  const original = grant.merchantId;
+  assert.equal(change.run(other, original, accountId).changes, 1);
+  const prior = calls.length;
+  try {
+    await assert.rejects(() => client.listSignedListings(listingContext, identity, { limit: 100 }));
+    await assert.rejects(publishOriginal);
+    await assert.rejects(() => client.withdrawSignedListing(listingContext, identity, {
+      listingId: listingResult.listingId,
+      idempotencyKey: `cross-withdraw-${listingResult.listingId}`,
+    }));
+    await assert.rejects(() => client.activateCard({
+      agentId: grant.catalogAgentId,
+      bindingId: binding.bindingId,
+      cardRevision: published.revision,
+      expectedRevision: published.revision,
+      casRetry: false,
+    }, identity));
+    assert.deepEqual(calls.slice(prior).map((call) => call.status), [403, 403, 403, 403]);
+  } finally {
+    assert.equal(change.run(accountId, original, other).changes, 1);
+    db.close();
+  }
+  const restored = await publishOriginal();
+  assert.equal(restored.listingId, listingResult.listingId);
+  assert.equal(restored.idempotent, true);
+  console.log("PASS replacement account denied signed read, replay, withdrawal and card reactivation; original receipt recovered");
+}
 r = dispatch("GET", "/v1/accounts/me", undefined, { cookie });
 assert.equal(JSON.parse(r.text).listing_capacity.active_used, 1);
 const selfListings = await client.listSignedListings(listingContext, identity, { limit: 100 });
@@ -329,6 +432,7 @@ writeFileSync(
         key_thumbprint: keyThumbprint,
         expires_at: grant.expiresAt,
         status: "published",
+        merchant_id: grant.merchantId,
         catalog_origin: catalog,
         catalog_agent_id: grant.catalogAgentId,
         binding_id: binding.bindingId,
@@ -349,6 +453,118 @@ try {
   heartbeat.stop();
 }
 console.log("PASS long-running Runtime heartbeat uses the active binding signature");
+if (openingAuthority) {
+  // Real local desktop command and MCP transport. Identity issuance and hosted deployment
+  // remain isolated fixtures, never an external merchant or WorkBuddy account.
+  const { opening, send: sendOpening } = stagedOpening;
+  const owner=opening.runtime_owner;
+  assert.equal(opening.app_id,"isolated-workbuddy-test");
+  console.log("PASS isolated deployment preparation, one private credential handoff and original installation replay");
+  const productsFile=path.join(config.dataDir,"products.json");
+  writeFileSync(path.join(config.dataDir,"a2a-signing-key.json"),JSON.stringify(raw),{mode:0o600});
+  writeFileSync(productsFile,JSON.stringify({
+    schema_version:"0.1.2",runtime_owner_id:owner,merchant_id:grant.merchantId,
+    source:"merchant_upload",generated_at:new Date().toISOString(),products:[],
+  }),{mode:0o600});
+  const publication=createFileListingPublicationService({
+    dataDir:config.dataDir,productsFile,profile:{owner_id:owner},catalogUrl:catalog,
+    publicOrigin:origin,discoveryOnly:true,fetchImpl,operating:()=>true,
+  });
+  const publishers=createProductPublisher({
+    dataDir:config.dataDir,productsFile,merchantId:owner,publication,
+    refreshRules:async()=>[],operating:()=>true,
+  });
+  const workbook=path.join(root,"临时商品.xlsx");
+  writeFileSync(workbook,singleSheetXlsx("商品",
+    '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c>'+
+    '<c r="B1" t="inlineStr"><is><t>售价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row>'+
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>跨仓螺丝刀套装</t></is></c>'+
+    '<c r="B2"><v>39.90</v></c><c r="C2"><v>22.85</v></c></row></sheetData></worksheet>'));
+  const before=calls.filter(c=>c.path.endsWith("/listings/publish")).length;
+  const {verifyExcelLoopback}=await import("./fixtures/excel-loopback.mjs");
+  // Resolve the same store after the first listing. No desktop opening request,
+  // private Runtime key or account cookie is passed to the public card reader.
+  const verifyRecovery=async()=>{
+    const {MerchantPublicationClient}=await import("../dist/merchant-gateway/catalog-publications.js");
+    const {buildCatalogTools}=await import("../dist/merchant-gateway/catalog-tools.js");
+    const {CloudCardSource}=await import("../dist/discovery/catalog-source/cloud-card.js");
+    const {resolveOriginalStore}=await import("../dist/workbuddy-adapter/recovery.js");
+    const {storeBindingReference}=await import("../dist/cloud/store-binding-reference.js");
+    const connector={authorization:"Bearer isolated-recovery-test"};
+    const start=dispatch("POST","/v1/connector-identity/requests",{
+      return_url:"https://connector.kiwi.example/connect/callback",client_label:"isolated recovery"},connector);
+    assert.equal(start.status,200);
+    const request_id=JSON.parse(start.text).request.request_id;
+    const decision=dispatch("POST","/v1/connector-identity/requests/"+request_id+"/decision",{decision:"approve"},{cookie});
+    assert.equal(decision.status,200);
+    const code=new URL(JSON.parse(decision.text).redirect_url).searchParams.get("code");
+    const exchange=dispatch("POST","/v1/connector-identity/exchange",{request_id,code},connector);
+    assert.equal(exchange.status,200);
+    const credential=JSON.parse(exchange.text).credential;
+    const tools=buildCatalogTools(grant.merchantId,{
+      portalBaseUrl:catalog,client:new MerchantPublicationClient({baseUrl:catalog,fetchImpl}),
+      credentials:{get:id=>id===grant.merchantId?{token:credential.access_token}:undefined},
+    });
+    const result=await tools.call("kiwi_catalog_get_service_status",{},["catalog:read"]);
+    assert.ok(!result.isError);
+    const status=JSON.parse(result.content[0].text);
+    assert.equal(status.card.agent_id,grant.catalogAgentId);
+    const trusted=createPublicKey(readFileSync(config.issuer));
+    const source=new CloudCardSource({baseUrl:catalog,trust:{resolveIssuerKey:kid=>kid==="cross-test-issuer"?trusted:undefined},fetchImpl});
+    const {createServer}=await import("node:http");
+    const {createChallengeResponder}=await import("../dist/cloud/binding/runtime-challenge.js");
+    const server=createServer(createChallengeResponder({
+      signingIdentity:identity.signingIdentity, expectedMerchantId:grant.merchantId,
+      expectedAgentId:grant.catalogAgentId,currentGeneration:1,expectedOrigin:origin,expectedPath:"/a2a",
+    }));
+    await new Promise((resolve,reject)=>server.once("error",reject).listen(0,"127.0.0.1",resolve));
+    let target;
+    try {
+      target=await resolveOriginalStore(status,source,Date.now,async(url,init)=>{
+        assert.equal(url,origin+"/control/challenge");
+        assert.deepEqual([...new Headers(init.headers).keys()].sort(),["accept","cache-control","content-type"]);
+        const response=await fetch("http://127.0.0.1:"+server.address().port+"/control/challenge",init);
+        return new Response(response.body,{status:response.status,headers:response.headers});
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve=>server.close(resolve));
+    }
+    const live=await client.fetchPublicBinding(grant.catalogAgentId);
+    assert.equal(target.binding.instanceOrigin,origin);
+    assert.equal(target.id,storeBindingReference({...live,agentId:grant.catalogAgentId}));
+    console.log("PASS signed recovery lookup matches account, public card, original binding and fresh endpoint proof");
+    return target;
+  };
+  const verifiedPublicCard = () => {
+    const cardResponse=dispatch("GET",`/v1/agents/${grant.catalogAgentId}/agent-card.json`);
+    return cardResponse.status===200 && cardResponse.text.includes(origin);
+  };
+  await verifyExcelLoopback({root,workbook,owner,opening,sendOpening,verifiedPublicCard,verifyRecovery,...publishers,visibility:publication.visibility,reviewPublications:publication.reviewPublications,
+    source:createFileProductSource({file:productsFile,merchantId:owner}),
+    cli:process.env.KIWI_TEST_ADAPTER_CLI,
+  });
+  assert.equal(calls.filter(c=>c.path.endsWith("/listings/publish")).length,before+3);
+  const saved=createFileProductSource({file:productsFile,merchantId:owner}).list();
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].price,36.50);
+  assert.equal(saved[0].stock,8);
+  const signed=await client.listSignedListings(listingContext,identity,{limit:100});
+  const live=signed.results.find(row=>row.source_product_ref===saved[0].sku);
+  assert.equal(live?.publication_state,"ACTIVE");
+  assert.equal(live.title,"跨仓五金套装");
+  assert.equal(live.category,"五金工具");
+  assert.equal(signed.results.filter(row=>row.source_product_ref===saved[0].sku).length,1);
+  assert.ok(!JSON.stringify(live).includes("22.85"));
+  assert.equal(live.price,undefined);
+  assert.equal(live.stock,undefined);
+  const search=dispatch("GET","/v1/listings/search?q="+encodeURIComponent(live.title)+"&listing_type=product&limit=50");
+  assert.equal(search.status,200);
+  const matches=JSON.parse(search.text).results;
+  assert.ok(matches.some(hit=>hit.listing?.listing_id===live.listing_id &&
+    hit.listing?.merchant_id===grant.merchantId && hit.listing?.source_product_ref===saved[0].sku));
+  console.log("PASS Excel file -> store -> signed listing -> verified buyer search, no duplicate");
+}
 await assert.rejects(() =>
   client.publishCard(
     {
@@ -410,7 +626,7 @@ console.log(
     result: "PASS",
     steps: [
       "signed device request",
-      "authenticated authorization",
+      openingAuthority ? "signed automatic store approval" : "authenticated authorization",
       "signed grant poll",
       "real TS challenge response",
       "automatic binding",
@@ -419,6 +635,7 @@ console.log(
       "activation",
       "public card and discovery",
       "signed heartbeat",
+      ...(openingAuthority ? ["published store remains bound to original account across catalog restarts","verified local preparation and application matching","private desktop handoff and owner OAuth PKCE","Excel publication and same-store buyer search","signed original store recovery"] : []),
       "tamper and paused publication rejection",
       "automatic free capacity and signed Listings publish/self-list/withdraw",
     ],

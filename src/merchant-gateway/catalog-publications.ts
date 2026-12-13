@@ -105,6 +105,7 @@ export interface MerchantServiceStatus {
     readonly expires_at: string;
   };
   readonly card: {
+    readonly agent_id?:string;
     readonly published: boolean;
     readonly origin: string;
     readonly verification_level: string;
@@ -370,6 +371,8 @@ export class MerchantPublicationClient {
         expires_at: asString(onboarding, "expires_at"),
       },
       card: {
+        ...(typeof card.agent_id==="string"&&/^cagt_[a-zA-Z0-9_-]{1,90}$/.test(card.agent_id)&&
+            account.email_verified===true&&status==="published"&&card.published===true?{agent_id:card.agent_id}:{}),
         published: card.published,
         origin: asString(card, "origin"),
         verification_level: asString(card, "verification_level"),
