@@ -919,7 +919,7 @@ const SCOPE_LABELS: Readonly<Record<string, string>> = {
   [LISTING_SCOPE]: "按店主指令下架商品、暂停该商品的新报价，或重新上架本人已撤回的商品并恢复报价。",
   [PRODUCT_RENEW_SCOPE]: "仅在你明确指定商品和期限时延长商品资料有效期。过期的在架商品可能按原价和库存恢复自动报价。不改价、不调整库存、不重新上架。",
   [PRODUCT_EDIT_SCOPE]: "仅编辑已在架商品的售价、库存、名称和类目。名称和类目会同步到公开目录，不新增或恢复商品。",
-  [EXCEL_PUBLISH_SCOPE]: "按店主指令上传 Excel 商品、在会话中新增单件商品或首次上架选定的店内商品，支持按指定编号更新并直接发布到目录，无需逐件确认。无类目时标为未分类，新品缺省人民币、每件、商品资料默认有效 30 天。",
+  [EXCEL_PUBLISH_SCOPE]: "按店主指令发布 Excel 或 CSV 中的商品、在会话中新增单件商品或首次上架选定的店内商品，支持按指定编号更新并直接发布到目录，无需逐件确认。无类目时标为未分类，新品缺省人民币、每件、商品资料默认有效 30 天。",
   "merchant:owner": "读取本商家的真实报价金额（仅店主授权，且须客户端明确申请）",
 };
 
@@ -1228,11 +1228,11 @@ export class MerchantOAuthServer {
   <section class="card auth-card">
     <h1>${catalogRead?"授权读取目录账号和店铺状态":firstExcel ? "连接本店并上架首批商品" : existingExcel ? "授权并上架本次选定的商品" : excelOnly ? "授权连接本店和发布商品" : "授权连接器访问你的商家"}</h1>
     ${existingExcel ? `
-    <p class="lead">授权后，桌面端会将本次指定的 Excel 商品发布到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
+    <p class="lead">授权后，桌面端会将本次指定的 Excel 或 CSV 商品发布到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
     <p class="first-summary">${existingExcel==="update"?"本次可新增商品并按商品编号更新已有商品。表格未列出的商品保持不变。":"本次仅新增商品，不覆盖已有商品。"}文件变化时停止。</p>
     <p class="warn">请核对店铺及以下持续授权。应用「${escapeHtml(client.client_name ?? query.client_id)}」的名称由客户端自报。未亲自发起上架时请选择拒绝。</p>
     <p class="muted">客户端 ID <code>${escapeHtml(client.client_id)}</code></p>` : firstExcel ? `
-    <p class="lead">新店就绪后，桌面端会将你选定的 Excel 商品上架到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
+    <p class="lead">新店就绪后，桌面端会将你选定的 Excel 或 CSV 商品上架到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
     <p class="first-summary">本次仅新增商品，不覆盖已有商品。文件变化时停止。</p>
     <p class="lead">授权后，「${escapeHtml(client.client_name ?? query.client_id)}」可读取商品、报价规则与磋商，按你的指令新增或更新指定编号的商品并直接上架，无需逐件确认。</p>
     <p class="muted">应用名称由客户端提供。若不是你刚发起的请求，请拒绝。</p>

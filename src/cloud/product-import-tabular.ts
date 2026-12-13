@@ -462,6 +462,12 @@ function parseCellDate(raw: string, options: { endOfDay: boolean }): string {
 // ── CSV 解析（RFC 4180 风格：引号、双引号转义、CRLF、BOM）────────────
 
 export function parseCsv(text: string): string[][] {
+  return csvRecords(text);
+}
+
+// For publication retain the physical start line, including blank lines and
+// embedded newlines in quoted fields. The legacy importer still receives rows.
+function csvRecords(text: string, starts?: number[]): string[][] {
   if (text.length > TABULAR_IMPORT_MAX_BYTES) {
     throw new TabularImportError("LIMIT_BYTES", `文件超过上限 ${TABULAR_IMPORT_MAX_BYTES} 字节`);
   }
@@ -471,6 +477,24 @@ export function parseCsv(text: string): string[][] {
   let cell = "";
   let inQuotes = false;
   let closedQuote = false;
+  let line = 1, start = 1;
+  function endCell() {
+    if (starts && row.length >= TABULAR_IMPORT_MAX_COLUMNS)
+      throw new TabularImportError("LIMIT_COLUMNS", "商品表列数超过上限。");
+    row.push(cell);
+    cell = "";
+    closedQuote = false;
+  }
+  function endRecord() {
+    endCell();
+    if (!(row.length === 1 && row[0] === "") && (!starts || row.some(value => value.trim()))) {
+      if (starts && (rows.length >= 101 || start > 1_048_576))
+        throw new TabularImportError("LIMIT_ROWS", "请按每份最多 100 件商品分批处理。");
+      rows.push(row);
+      starts?.push(start);
+    }
+    row = [];
+  }
   for (let i = 0; i < stripped.length; i += 1) {
     const ch = stripped[i];
     if (inQuotes) {
@@ -483,6 +507,7 @@ export function parseCsv(text: string): string[][] {
           closedQuote = true;
         }
       } else {
+        if (ch === "\n" || (ch === "\r" && stripped[i+1] !== "\n")) line++;
         cell += ch;
       }
       continue;
@@ -494,32 +519,18 @@ export function parseCsv(text: string): string[][] {
       if (cell !== "") throw new TabularImportError("INVALID_CSV", "裸字段中不能出现双引号");
       inQuotes = true;
     } else if (ch === ",") {
-      row.push(cell);
-      cell = "";
-      closedQuote = false;
-    } else if (ch === "\n") {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      closedQuote = false;
-    } else if (ch === "\r") {
-      if (stripped[i + 1] === "\n") i += 1;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      closedQuote = false;
+      endCell();
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && stripped[i + 1] === "\n") i++;
+      endRecord();
+      start = ++line;
     } else {
       cell += ch;
     }
   }
   if (inQuotes) throw new TabularImportError("INVALID_CSV", "引号字段未闭合");
-  if (cell !== "" || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows.filter((line) => !(line.length === 1 && line[0] === ""));
+  if (cell !== "" || row.length > 0) endRecord();
+  return rows;
 }
 
 // ── xlsx 读取（ZIP + sheet XML；零依赖）───────────────────────────────
@@ -839,7 +850,35 @@ function parseXlsxGrid(bytes: Uint8Array, forPublication = false, worksheet?: st
 export function readPublicationSheet(bytes: Uint8Array, worksheet?: string): {
   fields: TabularField[]; rows: string[][]; numbers: number[]; ignored: number;
 } {
-  const { rows, nonTextCells, rowNumbers } = parseXlsxGrid(bytes, true, worksheet);
+  return mapPublicationSheet(parseXlsxGrid(bytes, true, worksheet));
+}
+
+export function readPublicationCsv(bytes: Uint8Array, worksheet?: string): ReturnType<typeof readPublicationSheet> {
+  if (worksheet !== undefined) throw new TabularImportError("CSV_NO_WORKSHEET", "CSV 文件没有工作表。");
+  if (bytes.length > TABULAR_IMPORT_MAX_BYTES) throw new TabularImportError("LIMIT_BYTES", "CSV 文件过大。");
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+    if (text.includes("\0")) throw Error();
+  } catch {
+    throw new TabularImportError("CSV_ENCODING", "请选择 UTF-8 编码的 CSV 文件。");
+  }
+  const rowNumbers: number[] = [];
+  const rows = csvRecords(text, rowNumbers);
+  if (rows.some(row => row.length !== rows[0]?.length))
+    throw new TabularImportError("CSV_COLUMN_COUNT", "CSV 商品行与表头列数不同。");
+  const sheet = mapPublicationSheet({rows, rowNumbers, nonTextCells:new Set<string>()});
+  if (sheet.rows.some(row => row.some(value => /^[=+@]/.test(value.normalize("NFKC")))))
+    throw new TabularImportError("FORMULA", "请使用实际商品值。");
+  if (sheet.rows.some(row => row.some(value => /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value) ||
+      value.length > TABULAR_IMPORT_MAX_CELL_CHARS)))
+    throw new TabularImportError("INVALID_CSV_CELL", "请核对商品字段长度和换行。");
+  return sheet;
+}
+
+function mapPublicationSheet({ rows, nonTextCells, rowNumbers }: {
+  rows: string[][]; nonTextCells: ReadonlySet<string>; rowNumbers: number[];
+}) {
   const header = rows[0] ?? [];
   const fields: TabularField[] = [];
   const columns: number[] = [];

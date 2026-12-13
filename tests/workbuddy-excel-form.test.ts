@@ -448,3 +448,18 @@ it.each(["discovery", "destination", "recovery", "locked", "deleted"])(
     expect(readFileSync(join(f.dir, "recent-excel.enc"))).toEqual(before);
   },
 );
+
+it("本机表单接受明确选择的 CSV，先检查再新增，表单路径和成本不出本机", async()=>{
+  const f=fixture();
+  const file=join(f.dir,"原店商品.csv");
+  writeFileSync(file,"商品名,单价,成本\r\n\r\n\r\n茶杯,19.50,11.28");
+  f.requestText.mockResolvedValue(file);
+  expect(await f.run({action:"check"})).toMatchObject({status:"checked",uploaded:false,rows:[{row:4}]});
+  expect(f.connect).not.toHaveBeenCalled();
+  expect(f.callTool).not.toHaveBeenCalled();
+  const receipt=await f.run({action:"publish_new"});
+  expect(receipt).toMatchObject({status:"succeeded",ignored_columns:1});
+  expect(f.callTool).toHaveBeenCalledExactlyOnceWith("kiwi_merchant_publish_excel",{
+    sheet:{fields:["title","price"],rows:[["茶杯","19.50"]],numbers:[4],ignored:1},update_existing:false});
+  expect(JSON.stringify([receipt,f.callTool.mock.calls])).not.toMatch(/原店商品|成本|11\.28/);
+});

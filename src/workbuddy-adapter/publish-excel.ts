@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { extname, isAbsolute } from "node:path";
 import {
   readPublicationSheet,
+  readPublicationCsv,
   TabularImportError,
   TABULAR_IMPORT_MAX_BYTES,
 } from "../cloud/product-import-tabular.js";
@@ -22,14 +23,14 @@ export interface SelectedStore {
 
 // The absolute file path stays on the desktop. The remote tool has no filesystem arguments.
 function readWorkbookBytes(file: string) {
-  if (!isAbsolute(file) || extname(file).toLowerCase() !== ".xlsx") {
-    throw new TabularImportError("EXPECTED_XLSX", "请指定一个本地 xlsx 文件。");
+  if (!isAbsolute(file) || ![".xlsx", ".csv"].includes(extname(file).toLowerCase())) {
+    throw new TabularImportError("EXPECTED_XLSX", "请指定一个本地 .xlsx 或 .csv 文件。");
   }
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd);
     if (!before.isFile() || before.size > TABULAR_IMPORT_MAX_BYTES || before.size < 1) {
-      throw new TabularImportError("LIMIT_BYTES", "请选择 4 MB 以内的 Excel 文件。");
+      throw new TabularImportError("LIMIT_BYTES", "请选择 4 MB 以内的商品表。");
     }
     const data = Buffer.alloc(before.size);
     let n = 0;
@@ -52,8 +53,14 @@ function readWorkbookBytes(file: string) {
   }
 }
 
+function selectedSheet(file: string, bytes: Buffer, worksheet?: string) {
+  return extname(file).toLowerCase() === ".csv"
+    ? readPublicationCsv(bytes, worksheet)
+    : readPublicationSheet(bytes, worksheet);
+}
+
 export function readSelectedWorkbook(file: string, worksheet?: string) {
-  return readPublicationSheet(readWorkbookBytes(file), worksheet);
+  return selectedSheet(file, readWorkbookBytes(file), worksheet);
 }
 
 export function inspectOpeningWorkbook(file: string, worksheet?: string) {
@@ -61,7 +68,7 @@ export function inspectOpeningWorkbook(file: string, worksheet?: string) {
   try {
     const data = readWorkbookBytes(file);
     digest = createHash("sha256").update(data).digest("hex");
-    const report = checkSheet(readPublicationSheet(data, worksheet));
+    const report = checkSheet(selectedSheet(file, data, worksheet));
     return { report, digest };
   } catch (error) {
     const report = fileError(error);
@@ -319,7 +326,7 @@ export async function publishSelectedWorkbook(
         }
         throw new TabularImportError("FILE_CHANGED", "文件已更改，请重新选择。");
       };
-      return { sheet: readPublicationSheet(bytes, worksheet), checkFile };
+      return { sheet: selectedSheet(file, bytes, worksheet), checkFile };
     },
     updateExisting,
     store,
