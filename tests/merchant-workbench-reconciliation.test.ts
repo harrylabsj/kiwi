@@ -217,3 +217,17 @@ describe("Workbench persistent reconciliation worker", () => {
     expect(await worker.runOnce()).toBe("idle");
   });
 });
+
+it("an instance cannot pick up a different merchant's unanswered approval after restart",()=>{
+ const {db,store,now,advance}=fixture();
+ try{
+   seed(db);
+   const first=store.leaseOutbox(MERCHANT,"old")!;
+   expect(store.finishOutbox(first,{status:"unknown",error:"interrupted"})).toBe(true);
+   advance(6000);
+   const foreign=new WorkbenchReconciliationStore({db,now,merchantId:"other"});
+   expect(foreign.leaseReconciliation("other-worker")).toBeUndefined();
+   const actual=new WorkbenchReconciliationStore({db,now,merchantId:MERCHANT});
+   expect(actual.leaseReconciliation("restored")?.operationId).toBe(first.operationId);
+ } finally{db.close();}
+});

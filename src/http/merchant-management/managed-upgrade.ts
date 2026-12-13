@@ -96,6 +96,8 @@ function mapError(error: unknown): RouteError {
       case "OPERATION_NOT_FOUND":
         return new RouteError(404, error.code);
       case "OPERATION_NOT_PREPARED":
+      case "UPGRADE_APPROVAL_PENDING":
+      case "UPGRADE_APPROVAL_STATE_UNVERIFIED":
       case "UPGRADE_BUSY":
         return new RouteError(409, error.code);
     }

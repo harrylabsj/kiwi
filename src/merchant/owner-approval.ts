@@ -21,6 +21,8 @@ type Context = {
   feed: MerchantFeedStore;
   clock: Pick<ClockSafetyStore, "assertTimeSensitiveWritesAllowed">;
   now?: () => number;
+  /** Only the committed outbox may resume an approved, still unclaimed operation. */
+  resumingApproval?: boolean;
 };
 const kinds = new Map<string, string>([
   [BROADCAST_TOOLS.publish, "broadcast_publish"],
@@ -85,7 +87,7 @@ export function ownerReview(c: Candidate, ctx: Context) {
     !ctx.actor ||
     !ctx.merchant ||
     c.principal_id !== ctx.actor ||
-    c.status !== "pending_approval" ||
+    (c.status !== "pending_approval" && !(ctx.resumingApproval && c.status === "approved")) ||
     !(Date.parse(c.expires_at) > now) ||
     c.arguments_hash !== contentHash(a) ||
     c.preconditions_hash !== contentHash(p) ||

@@ -429,7 +429,7 @@ export class WriteApprovalCandidateStore {
 
 export type ApprovalExecutionResult =
   | { kind: "executed"; candidate: WriteApprovalCandidate; output: unknown }
-  | { kind: "stale"; candidate: WriteApprovalCandidate; reason: string }
+  | { kind: "stale"; candidate: WriteApprovalCandidate; reason: string; executionUncertain?: true }
   | { kind: "expired"; candidate: WriteApprovalCandidate }
   | { kind: "not_approvable"; candidate: WriteApprovalCandidate; reason: string };
 
@@ -534,6 +534,7 @@ export async function executeApprovedCandidate(
     store.supersede(candidateId);
     return {
       kind: "stale",
+      executionUncertain: true,
       candidate: store.get(candidateId) as WriteApprovalCandidate,
       reason: `执行抛错（${err instanceof Error ? err.message : String(err)}），候选已失效，请重新生成候选。`,
     };
