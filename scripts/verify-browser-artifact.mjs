@@ -15,14 +15,14 @@
 
 // 浏览器产物泄露检查（BD §15.3/§18.1：核验浏览器产物不含秘密/Node/Pi）。
 //
-// 检查对象：dist/http/merchant-management/page.js（当前唯一的浏览器绑定产物，
-// 商家工作台静态壳）。断言渲染产物：
+// 检查存量店回退壳与微信、收款、受管升级三个独立本人页。断言渲染产物：
 //   1. 可渲染且包含工作台标识；
 //   2. 不含 Node/API 泄露形状（require( / node: / process.env）；
 //   3. 不含私钥形状与会话/凭据名；
 //   4. 不引用 Pi/模型侧词汇（pi-agent、pi-ai、model token 等）。
 
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
@@ -33,9 +33,32 @@ const fail = (message) => {
   process.exitCode = 1;
 };
 
-const pageModule = await import(
-  pathToFileURL(resolve(root, "dist/http/merchant-management/page.js"))
-);
+const dir = resolve(root, "dist/http/merchant-management");
+const legacy = pathToFileURL(resolve(dir, "page.js")).href;
+// The previous check required one import-free shell. It may now reference
+// exactly the shared owner templates. Check both sources and all rendered
+// documents, including paths which are deliberately absent on legacy stores.
+const shared = readFileSync(resolve(dir, "owner-controls.js"), "utf8");
+const pageSource = readFileSync(resolve(dir, "page.js"), "utf8");
+const controls = /^import \{[\s\w,]+\} from ["']\.\/owner-controls\.js["'];$/gm;
+if (pageSource.match(controls)?.length !== 1) fail("回退壳应只引用本人页控件模块");
+for (const [name, source] of [["page.js", pageSource.replace(controls, "")], ["owner-controls.js", shared]]) {
+  if (/\bfrom\s+["'][^"']+["']|\bimport\s*(?:[("'*{]|\w+\s+from)|\brequire\s*\(/.test(source))
+    fail(name + " 含额外运行时依赖");
+}
+
+// Loading the trusted pages or cloud entry must not eagerly load the old UI.
+const hooks = registerHooks({
+  load(url, context, next) {
+    if (url.split(/[?#]/, 1)[0] === legacy) throw Error("会话入口意外加载旧经营页面");
+    return next(url, context);
+  },
+});
+const { channelPage } = await import(pathToFileURL(resolve(dir, "channel-page.js")));
+await import(pathToFileURL(resolve(dir, "trusted-page.js")));
+await import(pathToFileURL(resolve(root, "dist/cloud/bootstrap.js")));
+hooks.deregister();
+const pageModule = await import(legacy);
 if (typeof pageModule.renderMerchantManagementPage !== "function") {
   fail("dist page 模块缺少 renderMerchantManagementPage()");
   process.exit(process.exitCode ?? 1);
@@ -56,14 +79,24 @@ const leakPatterns = [
   [/pi-agent-core|pi-ai/, "Pi 依赖词汇"],
   [/api[_-]?key/i, "API key 词汇"],
 ];
-for (const [pattern, label] of leakPatterns) {
-  if (pattern.test(html)) fail(`页面产物包含 ${label}`);
+function checkDocument(name, document) {
+  if (!document.includes("<title>") || document.length < 1000) fail(name + " 缺少页面内容");
+  for (const [pattern, label] of leakPatterns) {
+    if (pattern.test(document)) fail(name + " 页面产物包含 " + label);
+  }
+  if (/<script[^>]+(?:src\s*=|type=["']module)|\bimport\s*(?:\(|\{)/i.test(document))
+    fail(name + " 引用了外部脚本或模块");
 }
-
-// 源模块本身也不得有运行时依赖（浏览器绑定物必须是纯字符串模块）。
-const pageSource = readFileSync(resolve(root, "dist/http/merchant-management/page.js"), "utf8");
-if (/\bfrom\s+["'][^"']+["']|import\s+/.test(pageSource.replace(/^\/\*[\s\S]*?\*\//, ""))) {
-  fail("page.js 含模块导入（浏览器产物必须是自包含模块）");
+checkDocument("workbench", html);
+checkDocument("product-help", pageModule.MERCHANT_PRODUCT_HELP_HTML);
+const options = { collection: { maxBytes: 2097152, maxSide: 640 }, weixin: true, upgrade: true };
+for (const name of ["collection", "weixin", "upgrade"]) {
+  const document = channelPage("fixture", name, options);
+  checkDocument(name, document);
+  if (!document.includes("/merchant/api/session") || !document.includes("/admin/login?next=%2Fmerchant%2Ftrusted%2F" + name))
+    fail(name + " 缺少原店登录回跳");
+  if (/工作台|href=["']\/merchant\/|\/admin\/pending|data-v=["']products/.test(document))
+    fail(name + " 仍引导到独立经营页面");
 }
 
 if (process.exitCode) process.exit(process.exitCode);

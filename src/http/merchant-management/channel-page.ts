@@ -6,7 +6,7 @@ import {
   weixinView,
   managedUpgradeClientScript,
   managedUpgradePanel,
-} from "./page.js";
+} from "./owner-controls.js";
 
 export type ChannelPages = {
   collection?: { maxBytes: number; maxSide: number };
