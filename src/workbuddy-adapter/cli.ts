@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { McpServer } from "../mcp/server.js";
 import { BULK_SCOPES,bulkCeiling,bulkScope,PRICING_SCOPES,pricingCeiling,pricingScope } from "../auth/merchant-scopes.js";
+import { runPromotions } from "./promotions.js";
 import { runBuyerTrial } from "./buyer-trial.js";
 import { runStaffRehearsal } from "./staff-check.js";
 import {runPublicInquiry} from "./public-inquiry.js";
@@ -74,7 +75,7 @@ import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.2.58";
+const SERVER_VERSION = "0.2.59";
 
 interface StoredBinding {
   openingId?:string;
@@ -289,7 +290,7 @@ class BoundInstance {
       !token.scope.includes("merchant:read") ||
       token.scope.filter(s=>BULK_SCOPES.includes(s)).length>1 ||
       token.scope.filter(s=>PRICING_SCOPES.includes(s)).length>1 ||
-      token.scope.some((scope) => bulkCeiling([scope])===undefined && pricingCeiling([scope])===undefined && scope !== "merchant:read" && scope !== "merchant:owner" && scope !== "merchant:excel-publish" && scope !== "merchant:activity-read" && scope !== "merchant:activity-record" && scope !== "merchant:activity-manage" && scope !== "merchant:product-renewal" && scope !== "merchant:product-edit" && scope !== "merchant:listing-manage" && scope !== "merchant:legacy-counter-review" && scope !== "merchant:counter-review" && scope !== "merchant:channels-read" && scope !== "merchant:trial-inquiry" && scope !== "merchant:public-inquiry-control" && scope !== "merchant:reception-control" && scope !== "merchant:auto-quote-control" && scope !== "merchant:quote-terms" && scope !== "merchant:questions-read" && scope !== "merchant:questions-manage")
+      token.scope.some((scope) => bulkCeiling([scope])===undefined && pricingCeiling([scope])===undefined && scope !== "merchant:read" && scope !== "merchant:owner" && scope !== "merchant:excel-publish" && scope !== "merchant:activity-read" && scope !== "merchant:activity-record" && scope !== "merchant:activity-manage" && scope !== "merchant:product-renewal" && scope !== "merchant:product-edit" && scope !== "merchant:listing-manage" && scope !== "merchant:legacy-counter-review" && scope !== "merchant:counter-review" && scope !== "merchant:channels-read" && scope !== "merchant:promotion-prepare" && scope !== "merchant:trial-inquiry" && scope !== "merchant:public-inquiry-control" && scope !== "merchant:reception-control" && scope !== "merchant:auto-quote-control" && scope !== "merchant:quote-terms" && scope !== "merchant:questions-read" && scope !== "merchant:questions-manage")
     ) {
       throw new Error("stored token has unsupported scope");
     }
@@ -1652,6 +1653,7 @@ const extraTools:Record<string,string>={
  "merchant:questions-read":"kiwi_merchant_buyer_questions","merchant:questions-manage":"kiwi_merchant_handle_question",
  "merchant:quote-terms":"kiwi_merchant_apply_quote_terms",
  "merchant:auto-quote-control":"kiwi_merchant_set_auto_quote",
+ "merchant:promotion-prepare":"kiwi_merchant_prepare_promotion",
  "merchant:trial-inquiry":"kiwi_merchant_trial_inquiry",
  "merchant:public-inquiry-control":"kiwi_merchant_set_public_inquiry",
  "merchant:channels-read":"kiwi_merchant_channel_status",
@@ -1661,6 +1663,7 @@ const extraTools:Record<string,string>={
 const extraScopes:Record<string,string[]>={
  publish:["merchant:excel-publish"],
  "auto-quote":["merchant:auto-quote-control"],
+ promotions:["merchant:activity-read","merchant:promotion-prepare"],
  trial:["merchant:trial-inquiry"],
  "manual-quotes":["merchant:auto-quote-control","merchant:questions-read"],
  activity:["merchant:activity-read"],manage:["merchant:activity-read","merchant:activity-manage"],
@@ -1799,6 +1802,15 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
         {status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
       process.stdout.write(JSON.stringify(result)+"\n");
       return result.status==="verified"||result.status==="awaiting_owner"?0:2;
+    }
+    if (command === "promotions") {
+      if (argv.length !== 1) return 2;
+      const paths = pathsFor(dataDir), binding = loadBinding(paths);
+      const result = binding?.openingId
+        ? await runPromotions(new BoundInstance(paths, binding), await readCommandInput())
+        : { status: "blocked", code: "VERIFY_ORIGINAL_INSTALLATION" };
+      process.stdout.write(JSON.stringify(result) + "\n");
+      return ["verified","prepared","preview"].includes(String(result.status)) ? 0 : 2;
     }
     if (command === "buyer-check") {
       if (argv.length !== 1) return 2;
@@ -2068,7 +2080,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     process.stderr.write("适配器操作失败（已收敛；请检查本机绑定/密钥/网络）\n");
     return 2;
   }
-  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 buyer-check|staff-check|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
+  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 promotions|buyer-check|staff-check|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
   return 2;
 }
 

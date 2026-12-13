@@ -97,7 +97,7 @@ export async function runApproval(
     if (
       hold !== undefined &&
       (typeof hold !== "string" ||
-        !["PROMOTION_CLOCK_UNVERIFIED", "PROMOTION_ENDED", "PROMOTION_BROADCAST_PENDING"].includes(
+        !["PROMOTION_PRODUCTS_CHANGED", "PROMOTION_CLOCK_UNVERIFIED", "PROMOTION_ENDED", "PROMOTION_BROADCAST_PENDING"].includes(
           hold,
         ) ||
         candidate_status !== "pending_approval" ||

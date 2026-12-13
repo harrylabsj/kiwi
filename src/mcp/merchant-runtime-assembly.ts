@@ -82,7 +82,7 @@ import { createNegotiationObserver } from "../merchant/negotiation-observer.js";
 import { createOperationsReportBuilder } from "../merchant/operations-report.js";
 import { MerchantConversationManager } from "./merchant-conversation.js";
 import { decimalMajorToMinor } from "../merchant/application/money.js";
-import { BULK_SCOPES, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, TRIAL_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE, RESPONSES_SCOPE, PRICING_SCOPES, merchantOAuthScopes } from "../auth/merchant-scopes.js";
+import { BULK_SCOPES, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, PROMOTION_DRAFT_SCOPE, TRIAL_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE, RESPONSES_SCOPE, PRICING_SCOPES, merchantOAuthScopes } from "../auth/merchant-scopes.js";
 import { createReadAuditLog } from "./read-audit.js";
 import {
   assertMerchantMcpAuthPolicy,
@@ -154,6 +154,7 @@ export interface MerchantRuntimeAssemblyOptions {
   autoQuote?:boolean;
   productRenewal?:boolean;
   channelRead?: boolean;
+  promotionDrafts?: boolean;
   buyerTrial?: boolean;
   publicInquiry?: boolean;
   receptionControl?: boolean;
@@ -290,6 +291,7 @@ export async function assembleMerchantRuntime(
         ...(options.autoQuote?[AUTO_QUOTE_SCOPE]:[]),
         ...(options.productRenewal?[PRODUCT_RENEW_SCOPE]:[]),
         ...(options.channelRead?[CHANNEL_READ_SCOPE]:[]),
+        ...(options.promotionDrafts && options.storeActivity ? [PROMOTION_DRAFT_SCOPE] : []),
         ...(options.buyerTrial ? [TRIAL_SCOPE] : []),
         ...(options.publicInquiry?[INQUIRY_SCOPE]:[]),
         ...(options.receptionControl?[RECEPTION_SCOPE]:[]),

@@ -33,6 +33,8 @@ export const READ_AUDIT_TOOLS: ReadonlySet<string> = new Set([
   "kiwi_merchant_publication_review",
   "kiwi_merchant_excel_receipt",
   "kiwi_merchant_channel_status",
+  "kiwi_merchant_promotion_preview",
+  "kiwi_merchant_prepare_promotion",
   "kiwi_merchant_buyer_check",
   "kiwi_merchant_trial_inquiry",
   "kiwi_merchant_staff_check",

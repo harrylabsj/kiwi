@@ -44,8 +44,9 @@ import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.
 import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
 import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
 import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { PROMO_READ, PROMO_DRAFT, validPromo, promotionReadSchema, promotionDraftSchema } from "./promotion-input.js";
 import { TRIAL_READ, TRIAL_SEND, trialSchema, validTrial } from "./buyer-trial-input.js";
-import { TRIAL_SCOPE } from "../auth/merchant-scopes.js";
+import { PROMOTION_DRAFT_SCOPE, TRIAL_SCOPE } from "../auth/merchant-scopes.js";
 import { STAFF_CHECK, staffCheckSchema, validStaffInput } from "./staff-check-input.js";
 import { STORE_STATUS_TOOL,EXTERNAL_PRODUCT_WRITES, readFileProducts, requireFileOwner, type FileProductTools } from "./file-product-tools.js";
 import {
@@ -360,6 +361,19 @@ export function buildMerchantMcpTools(
     scopes?.includes("merchant:read") && scopes.includes(ACTIVITY_READ_SCOPE));
   const managementAllowed=(scopes?:string[])=>Boolean(options.storeActivity?.manage &&
     activityAllowed(scopes)&&scopes?.includes(ACTIVITY_MANAGE_SCOPE));
+  const promoAllowed = (scopes?: string[]) => !!activityAllowed(scopes) && !!scopes?.includes(PROMOTION_DRAFT_SCOPE);
+  const promotionHandler = (prepare: boolean) => async (
+    input: Record<string,unknown>, scopes?: string[], actor?: MerchantAuthorization,
+  ) => {
+    const store=options.fileProducts;
+    if (!store?.promotions || !promoAllowed(scopes) || !promoAllowed(actor?.scopes))
+      throw new MerchantWorkbenchError("auth","请核对本店促销申请授权。");
+    const owner=requireFileOwner(store,actor);
+    const grant=requestGrant(owner);
+    if (!grant || !validPromo(input) || prepare !== (input.action === "prepare"))
+      throw new MerchantWorkbenchError("validation","请核对促销操作和参数。");
+    return store.promotions(input,owner.principal_id,store.merchantId,grant);
+  };
   const trialAllowed = (scopes?: string[]) => !!scopes?.includes("merchant:read") && scopes.includes(TRIAL_SCOPE);
   const trialHandler = (send: boolean) => async (
     args: Record<string, unknown>, scopes?: string[], actor?: MerchantAuthorization,
@@ -412,6 +426,9 @@ export function buildMerchantMcpTools(
       authorization?: MerchantAuthorization,
     ) => Promise<Record<string, unknown>>
   > = {
+    ...(options.fileProducts?.promotions ? {
+      [PROMO_READ]: promotionHandler(false), [PROMO_DRAFT]: promotionHandler(true),
+    } : {}),
     ...(options.fileProducts?.buyerTrial ? {
       [TRIAL_READ]: trialHandler(false), [TRIAL_SEND]: trialHandler(true),
     } : {}),
@@ -836,6 +853,13 @@ export function buildMerchantMcpTools(
       name: STORE_STATUS_TOOL,
       description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
       inputSchema: {type:"object",properties:{},additionalProperties:false},
+    }] : []),
+    ...(options.fileProducts?.promotions ? [{
+      name:PROMO_READ, inputSchema:promotionReadSchema,
+      description:"查看本店促销或预览限时价、数量阶梯价、撤回。不会建立待办或变更报价。",
+    },{
+      name:PROMO_DRAFT, inputSchema:promotionDraftSchema,
+      description:"按店主明确要求把已核对的方案提交待审批，必须由本人另行签名才能执行。不能群发。",
     }] : []),
     ...(options.fileProducts?.buyerTrial ? [{
       name: TRIAL_READ, inputSchema: trialSchema(false),
@@ -1347,6 +1371,7 @@ export function buildMerchantMcpTools(
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
     tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name === PROMO_READ || t.name === PROMO_DRAFT ? promoAllowed(scopes) :
       t.name === TRIAL_READ ? !!scopes?.includes("merchant:read") :
       t.name === TRIAL_SEND ? trialAllowed(scopes) :
       t.name === STAFF_CHECK ? Boolean(scopes?.includes("merchant:read")) :
