@@ -41,6 +41,7 @@
 import { searchAsBuyer, searchStoreAsBuyer, sendTrial, trialAvailable, type BuyerCheck, type StoreVisibility } from "./listing-buyer-check.js";
 import { enrollmentStorePath, readEnrollmentStore } from "./binding/enrollment-challenge.js";
 import { createHash, randomBytes } from "node:crypto";
+import { opendir } from "node:fs/promises";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentProfile } from "../config/profile.js";
@@ -56,6 +57,7 @@ import {
 import { inspectPublicationWork } from "./publication-review.js";
 import { productRevision } from "./product-edit.js";
 import { writeFileAtomic } from "../fs/atomic-write.js";
+import { createBuyerTrial } from "./buyer-trial.js";
 import { createVisibilityController } from "./product-visibility.js";
 import { commitProductTable, loadProductTableSnapshot, type CloudProductRecord } from "./product-source.js";
 
@@ -363,6 +365,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
   getDraft: (draftId: string, actorId?: string) => Promise<FileListingDraftView>;
   listPublished: (actorId?: string, withIdentity?: boolean, reportProgress?: boolean, history?:boolean) => Promise<PublicationStatus>;
   reviewPublications: (actorId: string, reconcile?: boolean, expected?: {merchantId:string;bindingId:string;agentId:string})=>Promise<Record<string,unknown>>;
+  buyerTrial?: ReturnType<typeof createBuyerTrial>;
   visibility?: ReturnType<typeof createVisibilityController>;
   checkBatch?: (id: string, digest: string, actorId: string, reportFirst: boolean) => Promise<Map<string,StoreVisibility>>;
   checkBuyer?: (id: string, sku: string, send: boolean, actorId?: string) => Promise<BuyerCheck>;
@@ -1067,7 +1070,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     return states;
   }
 
-  async function checkBuyer(id: string, sku: string, send: boolean, actorId?: string): Promise<BuyerCheck> {
+  async function checkBuyer(id: string, sku: string, send: boolean, actorId?: string, permit?: () => boolean, reportProgress = true): Promise<BuyerCheck> {
     const draft = loadDraft(id);
     const item = draft.items.find(it => it.sku === sku);
     const verified = await verifyScope(draft, actorId);
@@ -1091,7 +1094,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       return {listing_id, sku, checked_at, search, inquiry, sent_at, receipt};
     }
     function note(event: "received" | "found") {
-      if (receipt?.publishedDigest && receipt.listing_id) void report(verified, {
+      if (reportProgress && receipt?.publishedDigest && receipt.listing_id) void report(verified, {
         event, listing_id:receipt.listing_id, digest:receipt.publishedDigest,
       });
     }
@@ -1119,6 +1122,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       try {
         await verifyScope(draft, actorId);
         if (loadTable().digest !== table.digest || Date.parse(product.valid_until) <= now().getTime()) return false;
+        if ((permit && !permit()) || (options.operating && !options.operating())) return false;
         result.sent_at = now().toISOString();
         writeFileSync(file, JSON.stringify(receiptOnly({ ...result, inquiry:"unknown" })), { flag:"wx", mode:0o600 });
         claimed = true;
@@ -1208,6 +1212,56 @@ export function createFileListingPublicationService(options: FileListingPublicat
     }catch{return unknown;}
   }
 
+  // Confirm a signed current listing against a successful publication owned by this actor.
+  // Product changes in another batch must not hide the selected SKU's original receipt.
+  const buyerTrial = options.discoveryOnly && options.reserveTest && options.operating
+    ? createBuyerTrial({
+        now, operating: options.operating,
+        resolve: async (sku, actor) => {
+          const binding = await requireActiveBinding();
+          const remote = (await readPublished(binding)).results.filter(row => row.source_product_ref === sku);
+          const listing = remote[0];
+          const table = loadTable();
+          const product = table.records.find(row => row.sku === sku);
+          if (remote.length !== 1 || !listing || !activeProduct(listing) || listing.governance_hold !== 0 ||
+              listing.republish_required !== false || typeof listing.listing_digest !== "string" ||
+              !/^[a-f0-9]{64}$/.test(listing.listing_digest) || !product || product.test ||
+              table.table?.merchant_id !== binding.merchantId || listing.title !== product.title) return;
+          const match = (id: string) => {
+            const r = loadReceipts(id).items[sku];
+            if (!r || r.status !== "succeeded" || r.listing_id !== listing.listing_id) return false;
+            const draft = loadDraft(id);
+            const item = draft.items.find(row => row.sku === sku);
+            return !!item && matchesScope(draft, binding, actor) && item.listing.title === listing.title &&
+              (r.publishedDigest ?? item.listing_digest.slice(7)) === listing.listing_digest;
+          };
+          async function findReceipt() {
+            const recent = recentDraftId(binding, actor);
+            if (recent && match(recent)) return recent;
+            const dir = await opendir(publicationDir(options.dataDir, "receipts"));
+            const suffix = ".receipts.json";
+            let remaining = 20000;
+            const deadline = Date.now() + 2000;
+            for await (const entry of dir) {
+              if (--remaining < 0 || Date.now() > deadline) return;
+              if (!entry.name.endsWith(suffix)) continue;
+              const id = entry.name.slice(0, -suffix.length);
+              if (id !== recent && DRAFT_ID_PATTERN.test(id) && match(id)) return id;
+            }
+          }
+          const id = await findReceipt();
+          if (!id) return;
+          const revision = sha256Hex(JSON.stringify([
+            publicationScope(binding, actor), sku, listing.listing_id, listing.listing_digest, table.digest,
+          ]));
+          return {
+            revision,
+            check: (permit) => checkBuyer(id, sku, !!permit, actor,
+              permit ? () => permit() && loadTable().digest === table.digest : undefined, !!permit),
+          };
+        },
+      }) : undefined;
+
   const visibility = options.discoveryOnly && options.operating ? createVisibilityController({
     owner:options.profile.owner_id,dataDir:options.dataDir,operating:options.operating,now,
     save:(table)=>{
@@ -1247,6 +1301,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     },
   }) : undefined;
   return {
+    ...(buyerTrial ? { buyerTrial } : {}),
     ...(visibility?{visibility}:{}),
     preview, previewChanges, getDraft, listPublished, checkBatch, checkBuyer, recordLaunch, reviewPublications,
     commit: (id, digest, actor, retry) => serializeDraft(id, () => commit(id, digest, actor, retry)),

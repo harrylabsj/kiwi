@@ -572,6 +572,7 @@ export async function bootstrapCloudRuntime(
       autoQuote:signedStoreEnabled,
       productRenewal:signedStoreEnabled,
       channelRead:signedStoreEnabled,
+      buyerTrial: signedStoreEnabled,
       publicInquiry:signedStoreEnabled,
       receptionControl:signedStoreEnabled,
       counterReview:signedStoreEnabled,
@@ -2039,6 +2040,7 @@ export async function bootstrapCloudRuntime(
     ...(fileProductSource ? { fileProducts: {
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
+      ...(signedStoreEnabled && filePublication?.buyerTrial ? { buyerTrial: filePublication.buyerTrial } : {}),
       ...(signedStoreEnabled && promotionStoreForExecutors ? {
         staffCheck: (input: { sku: string; quantity: number }) => runStaffCheck({
           ...parseStaffCheck(input),

@@ -205,6 +205,12 @@ async function forward(input, init = {}) {
     return response;
   }
   assert.equal(url.origin, catalog);
+  // Public trial relays sign the exact HTTP body, so never parse and reserialize it.
+  if (method === "POST" && url.pathname.endsWith("/public-inquiry")) {
+    const result = await bridge(method, url.pathname, undefined,
+      Object.fromEntries(new Headers(init.headers)), Buffer.from(init.body).toString("base64"));
+    return new Response(result.text, { status: result.status, headers: result.headers });
+  }
   const body = init.body ? JSON.parse(init.body) : undefined;
   if (process.argv.includes("--saved-products") && method==="POST" && url.pathname==="/v1/listings/publish" &&
       String(body.source_product_ref).startsWith("OLD-")) {
@@ -1735,6 +1741,64 @@ async function run() {
   assert.equal(ready.status, 200);
   assert.equal((await ready.json()).ready, true);
   if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+  if (process.argv.includes("--buyer-trial")) {
+    const sku = table.products[0].sku;
+    const requests = () => events.filter(e => e.method === "POST" && e.route.endsWith("/public-inquiry")).length;
+    async function invoke(input, expected = 0) {
+      const child = spawn(process.execPath, [...args, "buyer-check"], {
+        env, stdio: ["pipe", "pipe", "ignore"], timeout: 60000,
+      });
+      const done = once(child, "close");
+      child.stdin.end(JSON.stringify(input));
+      let text = "";
+      for await (const chunk of child.stdout) text += chunk;
+      assertPrivateValuesAbsent(text);
+      assert.doesNotMatch(text, /青山工具箱|reply_text|binding_id|29\.90 元|cost|https?:/);
+      const report = JSON.parse(text);
+      console.log("trial", input.action, report.status, report.code ?? report.inquiry, report.search, !!report.historical);
+      assert.equal((await done)[0], expected);
+      return report;
+    }
+    const check = { action: "check", sku };
+    const signals = () => events.filter(e => e.method === "POST" && e.route.endsWith("/launch-signals")).length;
+    const initialSignals = signals();
+    const original = await invoke(check);
+    assert.equal(signals(), initialSignals);
+    assert.equal(original.authorized, false);
+    assert.equal(original.review_id, undefined);
+    assert.equal(original.search, "found");
+    assert.equal((await invoke({action:"send",sku,review_id:"try_"+"0".repeat(48)},2)).code,
+      "TRIAL_AUTHORIZATION_REQUIRED");
+    assert.equal(requests(), 0);
+    await extendOwner("trial", "merchant:trial-inquiry", /单价测试询价/);
+    const review = await invoke(check);
+    assert.equal(review.authorized, true);
+    assert.equal(review.inquiry, "not_sent");
+    assert.match(review.review_id, /^try_[a-f0-9]{48}$/);
+    const send = {action:"send", sku, review_id:review.review_id};
+    assert.equal((await invoke({...send,sku:"ANOTHER-SKU"},2)).status, "blocked");
+    assert.equal(requests(), 0);
+    const sent = await invoke(send);
+    assert.equal(sent.inquiry, "received");
+    assert.equal(sent.historical, false);
+    assert.ok(sent.sent_at);
+    assert.equal(requests(), 1);
+    assert.equal((await invoke(send,2)).status,"blocked");
+    await stop();
+    await start();
+    const prior = await invoke(check);
+    assert.equal(prior.historical, true);
+    assert.equal(prior.inquiry, sent.inquiry);
+    assert.equal(prior.sent_at, sent.sent_at);
+    assert.equal(prior.review_id, undefined);
+    assert.equal(prior.reply_observed, false);
+    assert.equal(requests(), 1);
+    assert.deepEqual(read(join(state, "products.json")), table);
+    assert.deepEqual(counts(), {device:1,binding:1,card:1,listing:1});
+    console.log(JSON.stringify({result:"PASS",explicit_owner_scope:true,tests_sent:requests(),
+      inquiry:sent.inquiry,reply_observed:sent.reply_observed,restart_receipt:true,unchanged_products:true,...counts()}));
+    return;
+  }
   if (process.argv.includes("--staff-check")) {
     const before = counts();
     const check = spawn(process.execPath, [...args, "staff-check"], {
