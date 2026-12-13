@@ -184,9 +184,43 @@ export interface FirstDeviceGrant {
   isCurrent: () => boolean;
 }
 
+export interface BackupContext {
+  merchantId: string;
+  actorId: string;
+  origin: string;
+  binding: string;
+  login: string;
+  current: () => boolean;
+}
+
+interface BackupRequest {
+  scope: string;
+  challenge: string;
+  expires_at: string;
+  staged?: {
+    challenge: string;
+    credential: { credentialId: string; publicKeyPem: string; signCount: number };
+  };
+}
+
+function backupDigest(parts: unknown[]) {
+  return createHash("sha256")
+    .update(JSON.stringify(["kiwi.backup-device.v1", ...parts]))
+    .digest("base64url");
+}
+
+function backupUnavailable(): never {
+  throw new WorkbenchConfirmationError(
+    "credential_unavailable",
+    "请核对原店、原有审批凭据和本次登记有效期。",
+  );
+}
+
 export class WorkbenchConfirmationStore {
   private readonly db: DatabaseSync;
   private readonly now: () => string;
+  // Unfinished backup ceremonies deliberately expire on a process restart.
+  private readonly backups = new Map<string, BackupRequest>();
   private readonly registrationVerifier: typeof verifyRegistrationResponse;
 
   constructor(options: {
@@ -332,10 +366,47 @@ export class WorkbenchConfirmationStore {
     if (Date.parse(row.expires_at) <= Date.parse(this.now())) {
       throw new WorkbenchConfirmationError("invalid_registration", "registration challenge expired");
     }
+    const { credentialId, publicKeyPem, signCount } = await this.verifiedRegistration(
+      row,
+      input.response,
+    );
+
+    return inImmediateTransaction(this.db, () => {
+      if (grant) this.requireFirstDevice(grant, input.merchantId, input.actorId, row.origin, true);
+      const consumed = this.db
+        .prepare(
+          `UPDATE workbench_webauthn_registrations SET used_at=?
+           WHERE registration_id=? AND used_at IS NULL AND expires_at>?`,
+        )
+        .run(this.now(), input.registrationId, this.now());
+      if (consumed.changes !== 1) {
+        throw new WorkbenchConfirmationError(
+          "invalid_registration",
+          "registration was consumed concurrently",
+        );
+      }
+      this.persistVerifiedCredential({
+        registrationVerified: true,
+        credentialId,
+        merchantId: input.merchantId,
+        actorId: input.actorId,
+        publicKeyPem,
+        rpId: row.rp_id,
+        origin: row.origin,
+        signCount,
+      });
+      return { credential_id: credentialId };
+    });
+  }
+
+  private async verifiedRegistration(
+    row: { challenge: string; origin: string; rp_id: string },
+    response: RegistrationResponseJSON,
+  ) {
     let verified: VerifiedRegistrationResponse;
     try {
       verified = await this.registrationVerifier({
-        response: input.response,
+        response,
         expectedChallenge: row.challenge,
         expectedOrigin: row.origin,
         expectedRPID: row.rp_id,
@@ -345,10 +416,16 @@ export class WorkbenchConfirmationStore {
         supportedAlgorithmIDs: [COSEALG.ES256],
       });
     } catch {
-      throw new WorkbenchConfirmationError("invalid_registration", "WebAuthn attestation verification failed");
+      throw new WorkbenchConfirmationError(
+        "invalid_registration",
+        "WebAuthn attestation verification failed",
+      );
     }
     if (!verified.verified || !verified.registrationInfo.userVerified) {
-      throw new WorkbenchConfirmationError("invalid_registration", "WebAuthn registration was not UV verified");
+      throw new WorkbenchConfirmationError(
+        "invalid_registration",
+        "WebAuthn registration was not UV verified",
+      );
     }
     const rawPublicKey = convertCOSEtoPKCS(verified.registrationInfo.credential.publicKey);
     const cryptoKey = await webcrypto.subtle.importKey(
@@ -363,29 +440,11 @@ export class WorkbenchConfirmationStore {
       .export({ format: "pem", type: "spki" })
       .toString();
 
-    return inImmediateTransaction(this.db, () => {
-      if(grant)this.requireFirstDevice(grant,input.merchantId,input.actorId,row.origin,true);
-      const consumed = this.db
-        .prepare(
-          `UPDATE workbench_webauthn_registrations SET used_at=?
-           WHERE registration_id=? AND used_at IS NULL AND expires_at>?`,
-        )
-        .run(this.now(), input.registrationId, this.now());
-      if (consumed.changes !== 1) {
-        throw new WorkbenchConfirmationError("invalid_registration", "registration was consumed concurrently");
-      }
-      this.persistVerifiedCredential({
-        registrationVerified: true,
-        credentialId: verified.registrationInfo.credential.id,
-        merchantId: input.merchantId,
-        actorId: input.actorId,
-        publicKeyPem,
-        rpId: row.rp_id,
-        origin: row.origin,
-        signCount: verified.registrationInfo.credential.counter,
-      });
-      return { credential_id: verified.registrationInfo.credential.id };
-    });
+    return {
+      credentialId: verified.registrationInfo.credential.id,
+      publicKeyPem,
+      signCount: verified.registrationInfo.credential.counter,
+    };
   }
 
   persistVerifiedCredential(input: {
@@ -417,6 +476,159 @@ export class WorkbenchConfirmationStore {
         input.signCount ?? 0,
         this.now(),
       );
+  }
+
+  private backupRoster(merchantId: string, actorId: string, origin: string) {
+    const rows = this.db
+      .prepare(
+        `SELECT credential_id, rp_id, origin, public_key_pem FROM workbench_webauthn_credentials
+       WHERE merchant_id=? AND actor_id=? AND revoked_at IS NULL ORDER BY credential_id`,
+      )
+      .all(merchantId, actorId) as Array<
+      Pick<CredentialRow, "credential_id" | "rp_id" | "origin" | "public_key_pem">
+    >;
+    const rpId = new URL(requireHttpsOrigin(origin)).hostname;
+    if (rows.some((row) => row.rp_id !== rpId || row.origin !== origin)) return [];
+    return rows;
+  }
+
+  backupCount(merchantId: string, actorId: string, origin: string) {
+    return this.backupRoster(merchantId, actorId, origin).length;
+  }
+
+  private backupOwner(ctx: BackupContext) {
+    const { merchantId, actorId, origin, binding, login } = ctx;
+    if (
+      !merchantId ||
+      !actorId ||
+      !login ||
+      !/^bound_[0-9a-f]{64}$/.test(binding) ||
+      !ctx.current()
+    )
+      return backupUnavailable();
+    const roster = this.backupRoster(merchantId, actorId, origin);
+    if (!roster.length) return backupUnavailable();
+    const scope = backupDigest([merchantId, actorId, origin, binding, login, roster]);
+    return { scope, rpId: new URL(origin).hostname, roster };
+  }
+
+  private pendingBackup(ctx: BackupContext, id: string) {
+    const owner = this.backupOwner(ctx),
+      pending = this.backups.get(id);
+    if (
+      !pending ||
+      pending.scope !== owner.scope ||
+      !(Date.parse(this.now()) < Date.parse(pending.expires_at))
+    )
+      return backupUnavailable();
+    return { ...owner, pending };
+  }
+
+  async beginBackup(ctx: BackupContext) {
+    const { scope, rpId, roster } = this.backupOwner(ctx);
+    const now = Date.parse(this.now());
+    for (const [id, item] of this.backups)
+      if (Date.parse(item.expires_at) <= now) this.backups.delete(id);
+    const options = await generateRegistrationOptions({
+      rpName: "Kiwi",
+      rpID: rpId,
+      userName: ctx.actorId,
+      userDisplayName: ctx.actorId,
+      userID: createHash("sha256")
+        .update(ctx.merchantId + "\0" + ctx.actorId)
+        .digest(),
+      timeout: 300000,
+      attestationType: "none",
+      excludeCredentials: roster.map((row) => ({ id: row.credential_id })),
+      authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+      supportedAlgorithmIDs: [COSEALG.ES256],
+    });
+    if (this.backups.size >= 64 || this.backupOwner(ctx).scope !== scope)
+      return backupUnavailable();
+    const id = "backup_" + randomBytes(24).toString("base64url");
+    const expires_at = new Date(now + 300000).toISOString();
+    this.backups.set(id, { scope, challenge: options.challenge, expires_at });
+    return { request_id: id, options, expires_at };
+  }
+
+  async stageBackup(ctx: BackupContext, id: string, response: RegistrationResponseJSON) {
+    const { pending, rpId, roster } = this.pendingBackup(ctx, id);
+    if (pending.staged) return backupUnavailable();
+    const credential = await this.verifiedRegistration(
+      { challenge: pending.challenge, origin: ctx.origin, rp_id: rpId },
+      response,
+    );
+    // The new credential has no authority until an already enrolled credential signs
+    // this exact request. Never reactivate an old key under another identifier.
+    if (
+      this.pendingBackup(ctx, id).pending !== pending ||
+      pending.staged ||
+      this.db
+        .prepare(
+          "SELECT 1 FROM workbench_webauthn_credentials WHERE credential_id=? OR public_key_pem=? LIMIT 1",
+        )
+        .get(credential.credentialId, credential.publicKeyPem)
+    )
+      return backupUnavailable();
+    const challenge = backupDigest([
+      pending.scope,
+      id,
+      pending.challenge,
+      pending.expires_at,
+      credential,
+    ]);
+    pending.staged = { challenge, credential };
+    return {
+      challenge,
+      rp_id: rpId,
+      expires_at: pending.expires_at,
+      allow_credentials: roster.map((row) => ({
+        id: row.credential_id,
+        type: "public-key" as const,
+      })),
+    };
+  }
+
+  confirmBackup(ctx: BackupContext, id: string, assertion: WebAuthnAssertionInput) {
+    const result = inImmediateTransaction(this.db, () => {
+      const { pending, rpId, roster } = this.pendingBackup(ctx, id);
+      const staged = pending.staged;
+      if (!staged || !roster.some((c) => c.credential_id === assertion.credentialId))
+        return backupUnavailable();
+      const old = this.requireCredential(assertion.credentialId, ctx.merchantId, ctx.actorId);
+      const next = verifyAssertion(
+        { challenge: staged.challenge, expires_at: pending.expires_at },
+        old,
+        assertion,
+        this.now(),
+      );
+      if (
+        next < old.sign_count ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM workbench_webauthn_credentials WHERE credential_id=? OR public_key_pem=? LIMIT 1",
+          )
+          .get(staged.credential.credentialId, staged.credential.publicKeyPem)
+      )
+        return backupUnavailable();
+      const updated = this.db
+        .prepare(
+          "UPDATE workbench_webauthn_credentials SET sign_count=? WHERE credential_id=? AND sign_count=? AND revoked_at IS NULL",
+        )
+        .run(next, old.credential_id, old.sign_count);
+      if (updated.changes !== 1) return backupUnavailable();
+      this.persistVerifiedCredential({
+        registrationVerified: true,
+        ...staged.credential,
+        merchantId: ctx.merchantId,
+        actorId: ctx.actorId,
+        origin: ctx.origin,
+        rpId,
+      });
+      return { status: "registered", credential_count: roster.length + 1 };
+    });
+    this.backups.delete(id);
+    return result;
   }
 
   revokeCredential(credentialId: string, merchantId: string, actorId: string): boolean {
@@ -860,7 +1072,7 @@ function assertRequestBinding(
 }
 
 function verifyAssertion(
-  request: ConfirmationRow,
+  request: Pick<ConfirmationRow,"expires_at"|"challenge">,
   credential: CredentialRow,
   assertion: WebAuthnAssertionInput,
   now: string,

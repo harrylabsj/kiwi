@@ -316,3 +316,105 @@ it("店内改名只能由原店页面核对后手动确认，不传入或回显�
   expect(calls.at(-1)).toEqual({action:"confirm",review_id:id,snapshot:"one"});
   expect(nodes.status.textContent).toContain("已保存店内显示名");
 });
+
+it("备用登记页只能由两次独立点击分别创建凭据和使用原凭据签名", async () => {
+  expect((await fetch(base + "/merchant/trusted/backup")).status).toBe(404);
+  const pageServer = createServer(createTrustedWorkbenchPageHandler({ backup: true }));
+  await new Promise<void>((resolve) => pageServer.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = pageServer.address();
+    if (!address || typeof address === "string") throw Error();
+    const path = "http://127.0.0.1:" + address.port + "/merchant/trusted/backup";
+    expect((await fetch(path + "?next=untrusted")).status).toBe(404);
+    const response = await fetch(path);
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const html = await response.text();
+    expect(html).not.toMatch(/innerHTML|x-registration-authorization|\/approvals\//);
+    const button = () => ({
+      disabled: true,
+      onclick: undefined as undefined | (() => Promise<void>),
+    });
+    const nodes = {
+      prepare: button(),
+      confirm: button(),
+      shop: { textContent: "" },
+      status: { textContent: "" },
+    };
+    const calls: string[] = [];
+    const steps: string[] = [];
+    const bytes = Uint8Array.of(1);
+    const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    script.runInNewContext({
+      window: {},
+      atob,
+      btoa,
+      location: new URL(path),
+      URLSearchParams,
+      document: { getElementById: (key: keyof typeof nodes) => nodes[key] },
+      navigator: {
+        credentials: {
+          create: async () => {
+            steps.push("create");
+            return {
+              id: "new",
+              rawId: bytes,
+              type: "public-key",
+              getClientExtensionResults: () => ({}),
+              response: { clientDataJSON: bytes, attestationObject: bytes },
+            };
+          },
+          get: async ({
+            publicKey,
+          }: {
+            publicKey: { allowCredentials: { id: Uint8Array }[]; userVerification: string };
+          }) => {
+            steps.push("sign");
+            expect(publicKey.userVerification).toBe("required");
+            expect(publicKey.allowCredentials.map((row) => row.id[0])).toEqual([2]);
+            return {
+              id: "old",
+              response: { clientDataJSON: bytes, authenticatorData: bytes, signature: bytes },
+            };
+          },
+        },
+      },
+      fetch: async (url: string, init?: { body: string }) => {
+        if (url.endsWith("/session")) return Response.json({ csrf_token: "fixture" });
+        const action = url.split("/").at(-1)!;
+        calls.push(action);
+        const body = JSON.parse(init!.body);
+        if (action === "options")
+          return Response.json({
+            request_id: "test",
+            options: { challenge: "AQ", user: { id: "AQ" }, excludeCredentials: [{ id: "Ag" }] },
+          });
+        expect(body.request_id).toBe("test");
+        if (action === "stage")
+          return Response.json({
+            challenge: "AQ",
+            allow_credentials: [{ id: "Ag" }],
+            expires_at: new Date(Date.now() + 2e5).toISOString(),
+          });
+        expect(body.assertion.credential_id).toBe("old");
+        return Response.json({ status: "registered", credential_count: 2 });
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toEqual([]);
+    expect(nodes.confirm.disabled).toBe(true);
+    expect(nodes.prepare.disabled).toBe(false);
+    await nodes.prepare.onclick!();
+    expect(calls).toEqual(["options", "stage"]);
+    expect(steps).toEqual(["create"]);
+    expect(nodes.status.textContent).toContain("尚未获准");
+    expect(nodes.confirm.disabled).toBe(false);
+    await nodes.confirm.onclick!();
+    expect(nodes.confirm.disabled).toBe(true);
+    expect(steps).toEqual(["create", "sign"]);
+    expect(calls).toEqual(["options", "stage", "confirm"]);
+    expect(nodes.status.textContent).toContain("备用凭据已登记");
+  } finally {
+    pageServer.closeAllConnections();
+    await new Promise<void>((resolve) => pageServer.close(() => resolve()));
+  }
+});

@@ -83,6 +83,8 @@ it("模型不可用地址、文件或数据目录参数发起绑定", async () =
   expect(await runWorkbuddyAdapterCli(["runtime", origin])).toBe(2);
   expect(await runWorkbuddyAdapterCli(["runtime", "upgrade","--data-dir","/tmp"])).toBe(2);
   expect(await runWorkbuddyAdapterCli(["runtime", "apply"])).toBe(2);
+  expect(await runWorkbuddyAdapterCli(["device","backup",origin])).toBe(2);
+  expect(await runWorkbuddyAdapterCli(["device","reset"])).toBe(2);
 });
 it("仅核对已授权的商品发布能力，不返回敏感字段、不将空值冒充零商品", async () => {
   const id = openingId(seed());
@@ -107,6 +109,19 @@ it("仅核对已授权的商品发布能力，不返回敏感字段、不将空�
   const ready = await readOpeningStatus(client, id);
   expect(ready).toMatchObject({ status: "ready_for_excel", local_products: 0 });
   expect(JSON.stringify(ready)).not.toMatch(/secret|opening_id/);
+  Object.assign(fields,{device_state:"registered",backup_available:true,credential_count:2,credential_id:"private"});
+  const enrolled=await readOpeningStatus(client,id);
+  expect(enrolled).toMatchObject({backup_available:true,credential_count:2});
+  expect(JSON.stringify(enrolled)).not.toContain("private");
+  for(const patch of [{device_state:"recovery_required"},{credential_count:0},{credential_count:1.5},
+    {backup_available:false},{card_published:false}]){
+    const old={...fields};
+    Object.assign(fields,patch);
+    const unavailable=await readOpeningStatus(client,id);
+    expect(unavailable).not.toHaveProperty("backup_available");
+    expect(unavailable).not.toHaveProperty("credential_count");
+    Object.assign(fields,old);
+  }
   Object.assign(fields,{runtime_version:"0.12.48",active_products:2,managed_upgrade_available:true,
     owner_url:"https://other.invalid",bootstrapToken:"private"});
   const active=await readOpeningStatus(client,id);
