@@ -8,7 +8,7 @@ import {
   orderQueryDigest,
   publicOrder,
 } from "./store-order-query.js";
-import { localPlan, ownerTodo, taskVersion } from "./manage-activity.js";
+import { localPlan, planAuthority, ownerTodo, taskVersion } from "./manage-activity.js";
 import { activitySchema, sections, candidatePattern } from "./store-activity-schema.js";
 export interface StoreActivitySource {
   merchantId: string;
@@ -20,6 +20,7 @@ export interface StoreActivitySource {
   pending: () => WriteApprovalCandidate[];
   approval?: (candidateId: string) => Record<string, unknown>;
   orderReceipt?: (order: ReturnType<MerchantOperationsFacade["listOrders"]>[number]) => boolean;
+  batch?: ReturnType<typeof import("./plan-batch.js").createPlanBatch>;
   manage?: ReturnType<typeof import("./manage-activity.js").createActivityManager>;
   record?: ReturnType<typeof import("./store-records.js").createStoreRecorder>;
 }
@@ -114,6 +115,7 @@ export function readStoreActivity(source: StoreActivitySource, args: Record<stri
             effective_to: effective_to ?? null,
             revision,
             local_plan: local,
+            plan_access: planAuthority(plan,ownerPrincipalId,new Date().toISOString()),
             ...(local && Number.isSafeInteger(plan.conditions.quantity_min)
               ? { quantity_min: plan.conditions.quantity_min }
               : {}),
