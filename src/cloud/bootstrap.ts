@@ -1287,6 +1287,7 @@ export async function bootstrapCloudRuntime(
       verifiedStore=currentBinding;
       deviceAccess=firstDevice({
         file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
+        recoveryFile:(options.env??process.env).KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE,
         dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
         merchantId:profile.owner_id,actorId:profile.agent_id,confirmations:workbenchConfirmations,currentBinding,
       });
@@ -1853,6 +1854,7 @@ export async function bootstrapCloudRuntime(
       workbenchConfirmations,
       webauthnRegistration:deviceAccess?.registration,
       webauthnBackup:deviceAccess?.backup,
+      webauthnRecovery:deviceAccess?.recovery,
       workbenchReconciliation: reconciliationStore,
       workbenchEvents: eventProjectionStore,
       followerSummary: () => followStore.activeCount(profile.owner_id),
@@ -2169,7 +2171,7 @@ export async function bootstrapCloudRuntime(
     config,owner:profile.owner_id,principal:profile.agent_id,requested:installed?undefined:requestedPilot,
     enabled:signedStoreEnabled&&recordsEnabled&&!!merchantApiHandler&&!!adminOptions,
     db:managementDb,pending:()=>assembly.readPending().length+
-      (counterContext?.queue.list("pending",true).length??0),state:serviceState.state,
+      (counterContext?.queue.list("pending",true).length??0),get state(){return serviceState.state;},
     binding:async()=>directConnection?.getVerifiedBinding(),
     desktopReadVerified:(binding)=>{
       if(!desktop.valid(binding))return false;
@@ -2353,6 +2355,7 @@ export async function bootstrapCloudRuntime(
       } : {}),
       upgrade: !!(upgradeIdentity&&merchantApiHandler),
       backup: !!(deviceAccess?.backup && merchantApiHandler),
+      recover: !!(deviceAccess?.recovery && merchantApiHandler),
     }),
     ...(chatPilot?{chatPilotPage}:{merchantHomePage}),
     automaticOpening:!!installed,
@@ -2442,6 +2445,7 @@ export async function bootstrapCloudRuntime(
       // Once the old entry has been restored a subsequent migration needs
       // a new desktop observation. A broken receipt must not disable recovery.
       try{desktop.leave(requestedPilot!==profile.owner_id||pilotStatus==="desktop_read_required"||
+        pilotStatus==="approval_recovery_required"||pilotStatus==="approval_in_progress"||
         pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
     }
     if(installed){

@@ -612,3 +612,64 @@ it("私有底价页面需两次一致输入及明确确认，进入页面和返�
  expect(calls).toEqual(["inspect","preview","preview","confirm"]);
  expect(el("status").textContent).toContain("已保存");
 });
+
+it("恢复页分开创建与本人确认，恢复码不进地址、正文或审批请求",async()=>{
+  expect((await fetch(base+"/merchant/trusted/recover")).status).toBe(404);
+  const recoveryServer=createServer(createTrustedWorkbenchPageHandler({recover:true}));
+  await new Promise<void>(resolve=>recoveryServer.listen(0,"127.0.0.1",resolve));
+  try {
+    const address=recoveryServer.address();if(!address||typeof address==="string")throw Error();
+    const path="http://127.0.0.1:"+address.port+"/merchant/trusted/recover";
+    expect((await fetch(path+"?code=not-allowed")).status).toBe(404);
+    const response=await fetch(path);
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const html=await response.text();
+    expect(html).not.toMatch(/innerHTML|x-registration-authorization|\/approvals\//);
+    const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    const button=()=>({disabled:true,onclick:undefined as undefined|(()=>Promise<void>)});
+    const nodes={begin:button(),finish:button(),proof:{value:"",oninput:undefined as undefined|(()=>void)},
+      consent:{checked:false,onchange:undefined as undefined|(()=>void)},reference:{textContent:""},status:{textContent:""},
+      impact:{textContent:""},review:{hidden:true},shop:{textContent:""}};
+    const bytes=Uint8Array.of(1);
+    const code="A".repeat(43);
+    const calls:{url:string;body?:string;headers?:Record<string,string>}[]=[];
+    const steps:string[]=[];
+    script.runInNewContext({
+      window:{},URLSearchParams,location:new URL(path),btoa,atob,
+      document:{getElementById:(key:keyof typeof nodes)=>nodes[key]},
+      navigator:{credentials:{
+        create:async()=>{steps.push("create");return {id:"new",rawId:bytes,type:"public-key",getClientExtensionResults:()=>({}),
+          response:{clientDataJSON:bytes,attestationObject:bytes}};},
+        get:async({publicKey}:{publicKey:{userVerification:string,allowCredentials:{id:Uint8Array}[]}})=>{
+          steps.push("sign");expect(publicKey.userVerification).toBe("required");
+          expect(publicKey.allowCredentials.map(c=>c.id[0])).toEqual([1]);
+          return {id:"new",response:{clientDataJSON:bytes,authenticatorData:bytes,signature:bytes}};
+        }
+      }},
+      fetch:async(url:string,init?:{body?:string;headers?:Record<string,string>})=>{
+        calls.push({url,...init});
+        if(url.endsWith("/session"))return Response.json({csrf_token:"local"});
+        if(url.endsWith("/options"))return Response.json({request_id:"test",retire_count:2,options:{challenge:"AQ",user:{id:"Ag"},excludeCredentials:[]}});
+        if(url.endsWith("/stage"))return Response.json({request_ref:"recover_"+"a".repeat(64),challenge:"AQ",credential_id:"new",rp_id:"127.0.0.1",
+             retire_count:2,expires_at:"2099-01-01T00:00:00Z"});
+        return Response.json({status:"recovered",credential_count:1,retired:2});
+      }});
+    await new Promise(r=>setImmediate(r));
+    expect(calls.map(c=>c.url)).toEqual(["/merchant/api/session"]);
+    await nodes.begin.onclick!();
+    expect(steps).toEqual(["create"]);expect(nodes.review.hidden).toBe(false);
+    expect(nodes.impact.textContent).toContain("停用 2");
+    nodes.proof.value=code;nodes.proof.oninput!();
+    expect(nodes.finish.disabled).toBe(true);
+    await nodes.finish.onclick!();expect(steps).toEqual(["create"]);
+    nodes.consent.checked=true;nodes.consent.onchange!();expect(nodes.finish.disabled).toBe(false);
+    await nodes.finish.onclick!();
+    expect(steps).toEqual(["create","sign"]);
+    expect(nodes.proof.value).toBe("");
+    expect(nodes.status.textContent).toContain("已恢复审批设备");
+    expect(calls.at(-1)?.headers?.["x-recovery-authorization"]).toBe(code);
+    expect(calls.slice(0,-1).every(c=>!JSON.stringify(c).includes(code))).toBe(true);
+    expect(calls.every(c=>!c.url.includes(code)&&!c.body?.includes(code))).toBe(true);
+    expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({replace_all:true,retire_count:2});
+  } finally { recoveryServer.closeAllConnections();await new Promise<void>(resolve=>recoveryServer.close(()=>resolve())); }
+});

@@ -9,7 +9,7 @@ import {isOrderReviewPath} from "../../mcp/store-order-query.js";
 import { channelPage, type ChannelPages } from "./channel-page.js";
 
 export function createTrustedWorkbenchPageHandler(
-  channels: ChannelPages & { backup?:boolean } = {},
+  channels: ChannelPages & { backup?:boolean; recover?:boolean } = {},
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://trusted-page.internal");
@@ -27,6 +27,10 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (url.pathname === "/merchant/trusted/review" && /^\?display=name_[a-f0-9]{48}$/.test(url.search)) {
       writePage(res, nonce, renderDisplayNameReview(nonce));
+      return;
+    }
+    if(channels.recover && url.pathname==="/merchant/trusted/recover" && !url.search){
+      writePage(res,nonce,renderDeviceRecovery(nonce));
       return;
     }
     if (channels.backup && url.pathname === "/merchant/trusted/backup" && !url.search) {
@@ -110,7 +114,8 @@ const enc=(v)=>{const a=new Uint8Array(v);let s='';for(const b of a)s+=String.fr
 const session=async()=>{const r=await fetch('/merchant/api/session',{credentials:'same-origin'});
 if(r.status===401&&!document.getElementById('sign-in')){
  const ref=new URLSearchParams(location.search).get('ref')||'';
- const next=location.pathname==='/merchant/trusted/backup'?'/merchant/trusted/backup':
+ const next=location.pathname==='/merchant/trusted/recover'?'/merchant/trusted/recover':
+    location.pathname==='/merchant/trusted/backup'?'/merchant/trusted/backup':
     location.pathname==='/merchant/trusted/register'?'/merchant/trusted/register':
     location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
     /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
@@ -292,6 +297,64 @@ request('inspect').then(item=>{
  go.disabled=false;
 }).catch(()=>{snapshot.textContent='未能核对改名请求';show('请登录原店或回原会话核对有效期和名称。');});`,
   );
+}
+
+function renderDeviceRecovery(nonce:string):string {
+  return shell(nonce,"恢复审批设备",
+    `<h1>恢复本店审批设备</h1>
+    <p id="shop"></p>
+    <p class="warn">仅在原审批凭据全部无法使用时办理。恢复成功会停用本店店主的全部原审批凭据，未签名的确认页需要重新打开。经营申请和历史决定保留。</p>
+    <p>仍有可用凭据时请返回会话添加备用凭据。找回店铺或首次登记码不能用于恢复。请只在本人控制的新设备上操作。</p>
+    <button id="begin" disabled>在此设备创建待核验的新凭据</button>
+    <section hidden id="review"><p id="impact"></p><p>请本人在独立的身份核验渠道核对下方申请编号并取得本次恢复码。不要发到聊天中。五分钟内完成，重启或换登录后须重新核对。</p>
+    <pre id="reference"></pre>
+    <label>本次独立恢复码<input type="password" id="proof" maxlength="43" autocomplete="off" spellcheck="false"></label>
+    <label><input type="checkbox" id="consent">我确认所有原审批凭据均无法使用，同意停用并仅保留本次新凭据</label>
+    <button id="finish" disabled>验证新设备并确认替换</button></section>`,
+    `const begin=document.getElementById('begin'),finish=document.getElementById('finish'),proof=document.getElementById('proof'),consent=document.getElementById('consent');
+const path='/merchant/api/v1/webauthn/recovery/';
+document.getElementById('shop').textContent='当前店铺 '+location.origin;
+session().then(()=>{begin.disabled=false;show('尚未替换任何凭据');}).catch(()=>show('请先登录原店'));
+begin.onclick=async()=>{
+ begin.disabled=true;
+ try{
+   const s=await session(),start=await post(path+'options',{},s.csrf_token),o=start.options;
+   o.challenge=b64(o.challenge);o.user.id=b64(o.user.id);
+   o.excludeCredentials=o.excludeCredentials.map(c=>({...c,id:b64(c.id)}));
+   const key=await navigator.credentials.create({publicKey:o});
+   if(!key)throw Error();
+   const response={id:key.id,rawId:enc(key.rawId),type:key.type,clientExtensionResults:key.getClientExtensionResults(),
+     response:{clientDataJSON:enc(key.response.clientDataJSON),attestationObject:enc(key.response.attestationObject)}};
+   const staged=await post(path+'stage',{request_id:start.request_id,response},s.csrf_token);
+   if(!/^recover_[a-f0-9]{64}$/.test(staged.request_ref)||key.id!==staged.credential_id||staged.rp_id!==location.hostname||
+      !Number.isSafeInteger(staged.retire_count)||staged.retire_count<0||staged.retire_count!==start.retire_count)throw Error();
+   document.getElementById('impact').textContent='将停用 '+staged.retire_count+' 份仍登记的原凭据，保留 1 份新凭据。截止 '+new Date(staged.expires_at).toLocaleString('zh-CN');
+   document.getElementById('reference').textContent=staged.request_ref;
+   document.getElementById('review').hidden=false;
+   show('独立核验前新凭据不能审批，未改变原凭据。');
+   const ready=()=>{finish.disabled=!consent.checked||!/^[A-Za-z0-9_-]{43}$/.test(proof.value);};
+   proof.oninput=ready;consent.onchange=ready;
+   finish.onclick=async()=>{
+     if(!consent.checked||finish.disabled)return;
+     finish.disabled=true;proof.disabled=true;consent.disabled=true;
+     const code=proof.value;proof.value='';
+     try{
+       const remaining=Date.parse(staged.expires_at)-Date.now();
+       if(!(remaining>0))throw Error();
+       const signed=await navigator.credentials.get({publicKey:{challenge:b64(staged.challenge),rpId:staged.rp_id,
+         userVerification:'required',allowCredentials:[{type:'public-key',id:key.rawId}],timeout:remaining}});
+       if(!signed||signed.id!==key.id)throw Error();
+       const assertion={credential_id:signed.id,client_data_json:enc(signed.response.clientDataJSON),
+         authenticator_data:enc(signed.response.authenticatorData),signature:enc(signed.response.signature)};
+       const result=await post(path+'confirm',{request_id:start.request_id,assertion,replace_all:true,retire_count:staged.retire_count},
+         s.csrf_token,{'x-recovery-authorization':code});
+       if(result.status!=='recovered'||result.credential_count!==1||result.retired!==staged.retire_count)throw Error();
+       document.getElementById('review').hidden=true;
+       show('已恢复审批设备。原凭据不再可用。请回会话核对原申请，经营决定仍需本人逐笔签名。');
+     }catch{show('未能核实恢复结果。请核对原店与独立授权，不要重复提交或改用首次登记。');}
+   };
+ }catch{show('无法核实恢复申请。请返回会话核对原店和恢复渠道。');}
+};`);
 }
 
 function renderBackupPage(nonce:string):string {

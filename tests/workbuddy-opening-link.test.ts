@@ -113,6 +113,15 @@ it("仅核对已授权的商品发布能力，不返回敏感字段、不将空�
   const enrolled=await readOpeningStatus(client,id);
   expect(enrolled).toMatchObject({backup_available:true,credential_count:2});
   expect(JSON.stringify(enrolled)).not.toContain("private");
+  for (const pilot_status of ["approval_in_progress","approval_recovery_required"]){
+    const changed={...fields,pilot_status,recovery_available:true,last_recovery_at:"2026-12-13T13:00:00.000Z",request_ref:"private",code_sha256:"private"};
+    const view=await readOpeningStatus({...client,callTool:async()=>({structuredContent:changed,text:"",isError:false})},id);
+    expect(view).toMatchObject({pilot_status,recovery_available:true,last_recovery_at:changed.last_recovery_at});
+    expect(JSON.stringify(view)).not.toContain("private");
+    const bad=await readOpeningStatus({...client,callTool:async()=>({structuredContent:{...changed,device_state:"available",last_recovery_at:"yesterday"},text:"",isError:false})},id);
+    expect(bad).not.toHaveProperty("recovery_available");
+    expect(bad).not.toHaveProperty("last_recovery_at");
+  }
   for(const patch of [{device_state:"recovery_required"},{credential_count:0},{credential_count:1.5},
     {backup_available:false},{card_published:false}]){
     const old={...fields};

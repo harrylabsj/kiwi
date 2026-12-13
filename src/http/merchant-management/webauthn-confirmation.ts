@@ -221,6 +221,7 @@ export class WorkbenchConfirmationStore {
   private readonly now: () => string;
   // Unfinished backup ceremonies deliberately expire on a process restart.
   private readonly backups = new Map<string, BackupRequest>();
+  private readonly recoveries = new Map<string, BackupRequest & {preparedAt?:string}>();
   private readonly registrationVerifier: typeof verifyRegistrationResponse;
 
   constructor(options: {
@@ -524,12 +525,8 @@ export class WorkbenchConfirmationStore {
     return { ...owner, pending };
   }
 
-  async beginBackup(ctx: BackupContext) {
-    const { scope, rpId, roster } = this.backupOwner(ctx);
-    const now = Date.parse(this.now());
-    for (const [id, item] of this.backups)
-      if (Date.parse(item.expires_at) <= now) this.backups.delete(id);
-    const options = await generateRegistrationOptions({
+  private deviceRegistrationOptions(ctx:BackupContext,rpId:string,roster:{credential_id:string}[]){
+    return generateRegistrationOptions({
       rpName: "Kiwi",
       rpID: rpId,
       userName: ctx.actorId,
@@ -543,6 +540,14 @@ export class WorkbenchConfirmationStore {
       authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
       supportedAlgorithmIDs: [COSEALG.ES256],
     });
+  }
+
+  async beginBackup(ctx: BackupContext) {
+    const { scope, rpId, roster } = this.backupOwner(ctx);
+    const now = Date.parse(this.now());
+    for (const [id, item] of this.backups)
+      if (Date.parse(item.expires_at) <= now) this.backups.delete(id);
+    const options=await this.deviceRegistrationOptions(ctx,rpId,roster);
     if (this.backups.size >= 64 || this.backupOwner(ctx).scope !== scope)
       return backupUnavailable();
     const id = "backup_" + randomBytes(24).toString("base64url");
@@ -628,6 +633,108 @@ export class WorkbenchConfirmationStore {
       return { status: "registered", credential_count: roster.length + 1 };
     });
     this.backups.delete(id);
+    return result;
+  }
+
+  // An expired request or process restart discards the staged key. A durable
+  // grant receipt, retirement of old credentials and enrollment commit together.
+  recoveryStatus(merchantId:string,actorId:string,origin:string){
+    const rp=new URL(requireHttpsOrigin(origin)).hostname;
+    const roster=this.db.prepare("SELECT origin,rp_id FROM workbench_webauthn_credentials WHERE merchant_id=? AND actor_id=?")
+      .all(merchantId,actorId);
+    const last=this.db.prepare(`SELECT used_at FROM workbench_webauthn_registrations
+      WHERE merchant_id=? AND actor_id=? AND origin=? AND rp_id=? AND used_at IS NOT NULL
+      AND substr(registration_id,1,14)='wrg_recovered_' AND length(registration_id)=78
+      ORDER BY used_at DESC LIMIT 1`).get(merchantId,actorId,origin,rp);
+    const at=last?.used_at;
+    return {
+      eligible:roster.length>0&&roster.every(row=>row.origin===origin&&row.rp_id===rp),
+      completedAt:typeof at==="string"&&Number.isFinite(Date.parse(at))&&new Date(at).toISOString()===at?at:undefined,
+    };
+  }
+
+  private recoveryOwner(ctx:BackupContext){
+    const {merchantId,actorId,origin,binding,login}=ctx;
+    if(!merchantId||!actorId||!login||!/^bound_[a-f0-9]{64}$/.test(binding)||!ctx.current())
+      return backupUnavailable();
+    const rpId=new URL(requireHttpsOrigin(origin)).hostname;
+    const roster=this.db.prepare(
+      "SELECT credential_id,public_key_pem,rp_id,origin,sign_count,created_at,revoked_at FROM workbench_webauthn_credentials WHERE merchant_id=? AND actor_id=? ORDER BY credential_id"
+    ).all(merchantId,actorId) as Array<Pick<CredentialRow,"credential_id"|"rp_id"|"origin"|"revoked_at">>;
+    if(!roster.length||roster.some(r=>r.origin!==origin||r.rp_id!==rpId))return backupUnavailable();
+    const scope=backupDigest(["recovery",merchantId,actorId,origin,binding,login,roster]);
+    return {rpId,roster,scope,active:roster.filter(row=>row.revoked_at===null).length};
+  }
+
+  private pendingRecovery(ctx:BackupContext,id:string){
+    const owner=this.recoveryOwner(ctx),p=this.recoveries.get(id);
+    if(!p||p.scope!==owner.scope||!(Date.parse(this.now())<Date.parse(p.expires_at)))return backupUnavailable();
+    return {...owner,p};
+  }
+
+  async beginRecovery(ctx:BackupContext){
+    const {scope,roster,rpId,active}=this.recoveryOwner(ctx);
+    const now=Date.parse(this.now());
+    for(const [id,row] of this.recoveries)if(Date.parse(row.expires_at)<=now)this.recoveries.delete(id);
+    const options=await this.deviceRegistrationOptions(ctx,rpId,roster);
+    if(this.recoveries.size>=64||this.recoveryOwner(ctx).scope!==scope)return backupUnavailable();
+    const id="restore_"+randomBytes(24).toString("base64url"),expires_at=new Date(now+300000).toISOString();
+    this.recoveries.set(id,{scope,challenge:options.challenge,expires_at});
+    return {request_id:id,expires_at,options,retire_count:active};
+  }
+
+  async stageRecovery(ctx:BackupContext,id:string,response:RegistrationResponseJSON){
+    const {p,rpId,active}=this.pendingRecovery(ctx,id);
+    if(p.staged)return backupUnavailable();
+    const credential=await this.verifiedRegistration({challenge:p.challenge,origin:ctx.origin,rp_id:rpId},response);
+    if(this.pendingRecovery(ctx,id).p!==p||p.staged||
+       this.db.prepare("SELECT 1 FROM workbench_webauthn_credentials WHERE credential_id=? OR public_key_pem=? LIMIT 1")
+         .get(credential.credentialId,credential.publicKeyPem)) return backupUnavailable();
+    p.preparedAt=this.now();
+    const challenge=backupDigest(["replace-all",p.scope,id,p.challenge,p.expires_at,p.preparedAt,credential]);
+    p.staged={challenge,credential};
+    return {request_ref:"recover_"+createHash("sha256").update(challenge).digest("hex"),challenge,
+      credential_id:credential.credentialId,rp_id:rpId,retire_count:active,expires_at:p.expires_at};
+  }
+
+  confirmRecovery(ctx:BackupContext,id:string,retireCount:number,assertion:WebAuthnAssertionInput,
+    authorize:(reference:string)=>{grantId:string;issuedAt:string;expiresAt:string}|undefined){
+    const result=inImmediateTransaction(this.db,()=>{
+      const {p,rpId,active}=this.pendingRecovery(ctx,id);
+      if(!p.staged||!p.preparedAt||active!==retireCount)return backupUnavailable();
+      const {challenge,credential}=p.staged;
+      const reference="recover_"+createHash("sha256").update(challenge).digest("hex");
+      const grant=authorize(reference),stamp=this.now();
+      if(!grant || !/^[a-f0-9]{64}$/.test(grant.grantId) ||
+         !(Date.parse(p.preparedAt)<=Date.parse(grant.issuedAt)&&Date.parse(grant.issuedAt)<=Date.parse(stamp)&&
+           Date.parse(stamp)<Date.parse(grant.expiresAt)&&Date.parse(stamp)<Date.parse(p.expires_at))||
+         assertion.credentialId!==credential.credentialId||
+         this.db.prepare("SELECT 1 FROM workbench_webauthn_credentials WHERE credential_id=? OR public_key_pem=? LIMIT 1")
+           .get(credential.credentialId,credential.publicKeyPem))return backupUnavailable();
+      const count=verifyAssertion({challenge,expires_at:p.expires_at},{
+        merchant_id:ctx.merchantId,actor_id:ctx.actorId,origin:ctx.origin,rp_id:rpId,revoked_at:null,
+        credential_id:credential.credentialId,public_key_pem:credential.publicKeyPem,sign_count:credential.signCount
+      },assertion,stamp);
+      if(count<credential.signCount||!ctx.current())return backupUnavailable();
+      const saved=this.db.prepare(`INSERT OR IGNORE INTO workbench_webauthn_registrations
+        (registration_id,merchant_id,actor_id,challenge,rp_id,origin,expires_at,created_at,used_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run("wrg_recovered_"+grant.grantId,ctx.merchantId,ctx.actorId,
+        challenge,rpId,ctx.origin,p.expires_at,p.preparedAt,stamp);
+      if(saved.changes!==1)return backupUnavailable();
+      const revoked=this.db.prepare("UPDATE workbench_webauthn_credentials SET revoked_at=? WHERE merchant_id=? AND actor_id=? AND revoked_at IS NULL")
+        .run(stamp,ctx.merchantId,ctx.actorId);
+      if(revoked.changes!==active)return backupUnavailable();
+      this.db.prepare("UPDATE workbench_webauthn_registrations SET expires_at=? WHERE merchant_id=? AND actor_id=? AND used_at IS NULL AND expires_at>?")
+        .run(stamp,ctx.merchantId,ctx.actorId,stamp);
+      // Do not transfer unsigned challenges to the replacement credential.
+      // No candidate, decision, receipt or outbox item is consumed or removed.
+      this.db.prepare("UPDATE workbench_confirmation_requests SET expires_at=? WHERE merchant_id=? AND actor_id=? AND consumed_at IS NULL AND expires_at>?")
+        .run(stamp,ctx.merchantId,ctx.actorId,stamp);
+      this.persistVerifiedCredential({registrationVerified:true,merchantId:ctx.merchantId,actorId:ctx.actorId,
+        origin:ctx.origin,rpId,credentialId:credential.credentialId,publicKeyPem:credential.publicKeyPem,signCount:count});
+      return {status:"recovered",credential_count:1,retired:active};
+    });
+    this.recoveries.delete(id);
     return result;
   }
 

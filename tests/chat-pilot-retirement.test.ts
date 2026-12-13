@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -313,4 +313,68 @@ it("收款开关不泄露配置，损坏不能报启用，其他店铺不受影�
   );
   expect(first.verifiedSwitch(principal, validCollectionDetails)).toBe("unavailable");
   expect(other.verifiedSwitch(principal, validCollectionDetails)).toBe("disabled");
+});
+
+function enrollPilotCredential(id:string,domain=origin,actor=principal){
+ const keys=generateKeyPairSync("ec",{namedCurve:"P-256"});
+ const store=new WorkbenchConfirmationStore({db,now:iso});
+ store.persistVerifiedCredential({registrationVerified:true,credentialId:id,merchantId:owner,actorId:actor,
+   publicKeyPem:keys.publicKey.export({format:"pem",type:"spki"}).toString(),rpId:new URL(domain).hostname,origin:domain});
+ return store;
+}
+it("初次开店无需设备。老店审批凭据全部撤销、来源不符或损坏时不切换",async()=>{
+ expect(await status()).toBe("enabled");
+ const store=enrollPilotCredential("first");
+ enrollPilotCredential("second");
+ expect(await status()).toBe("enabled");
+ store.revokeCredential("first",owner,principal);
+ expect(await status()).toBe("enabled");
+ store.revokeCredential("second",owner,principal);
+ enrollPilotCredential("foreign",origin,"another");
+ expect(await status()).toBe("approval_recovery_required");
+ enrollPilotCredential("wrong","https://another.app.workbuddy.host");
+ expect(await status()).toBe("approval_recovery_required");
+ store.revokeCredential("wrong",owner,principal);
+ enrollPilotCredential("valid");
+ expect(await status()).toBe("enabled");
+ db.exec("UPDATE workbench_webauthn_credentials SET public_key_pem='bad' WHERE credential_id='valid'");
+ expect(await status()).toBe("approval_recovery_required");
+});
+it("已使用的登记历史不因凭据记录缺失而变成新店",async()=>{
+ db.prepare("INSERT INTO workbench_webauthn_registrations VALUES(?,?,?,?,?,?,?,?,?)")
+  .run("old",owner,principal,"c",new URL(origin).hostname,origin,iso(),iso(),iso());
+ expect(await status()).toBe("approval_recovery_required");
+});
+it("未结束的登记和确认留在旧入口，已决定或已过期的不阻塞",async()=>{
+ const end=new Date(now()+60000).toISOString();
+ db.prepare("INSERT INTO workbench_webauthn_registrations VALUES(?,?,?,?,?,?,?,?,NULL)")
+  .run("one",owner,principal,"c",new URL(origin).hostname,origin,end,iso());
+ expect(await status()).toBe("approval_in_progress");
+ db.prepare("UPDATE workbench_webauthn_registrations SET expires_at=?").run(iso());
+ expect(await status()).toBe("enabled");
+ const store=enrollPilotCredential("active");
+ store.createRequest({merchantId:owner,actorId:principal,candidateId:"candidate",approvalGeneration:1,decision:"reject",
+   operationId:"op",actionDigest:"sha256:"+"b".repeat(64),actionSnapshot:{},expectedVersion:1,expiresAt:end});
+ expect(await status()).toBe("approval_in_progress");
+ db.prepare("INSERT INTO workbench_approval_decisions VALUES(?,?,?,?,?,?,?,?,?)")
+  .run(owner,"candidate",2,"reject",principal,"other-generation","op2","digest",iso());
+ expect(await status()).toBe("approval_in_progress");
+ db.prepare("INSERT INTO workbench_approval_decisions VALUES(?,?,?,?,?,?,?,?,?)")
+  .run(owner,"candidate",1,"approve",principal,"another-page","op1","digest",iso());
+ expect(await status()).toBe("enabled");
+});
+it.each(["credential","pending","grant","store","state","operation"] as const)("切换前再次核实目录检查期间变化的本地事实 %s",async what=>{
+ const store=enrollPilotCredential("lost");
+ const current={...options};
+ current.reviewPublications=async()=>{
+   if(what==="credential")store.revokeCredential("lost",owner,principal);
+   if(what==="pending")current.pending=()=>1;
+   if(what==="grant")oauth.exec("UPDATE oauth_tokens SET revoked_at='2026-12-13T03:00:00Z'");
+   if(what==="store")current.catalogMerchant=()=>"other";
+   if(what==="state")current.state="PAUSED";
+   if(what==="operation")db.prepare("INSERT INTO workbench_approval_operations VALUES(?,?,?,?,?,?,?)").run("op",owner,"c",1,"unknown",iso(),iso());
+   return {status:"clear",pending_batches:0,open_previews:0,uncertain_items:0,unsent_items:0};
+ };
+ expect(await evaluateChatPilot(current)).toBe(({credential:"approval_recovery_required",pending:"pending_approval",
+    grant:"desktop_authorization_required",store:"binding_not_verified",state:"service_not_operating",operation:"pending_reconciliation"})[what]);
 });
