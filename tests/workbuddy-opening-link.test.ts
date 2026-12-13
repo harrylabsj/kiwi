@@ -383,3 +383,24 @@ it("原应用已发布仍须核对本次实际运行版本，未核实前不保�
   expect((await check()).status).toBe("ready_for_excel");
   expect(bound).toBe(1);
 });
+
+it("只有原安装的明确撤销记录能终止等待，未核实、冲突及其他店的结果不认作撤销", async () => {
+  const id = openingId(seed());
+  const fields = {opening_id:id, source:"file-product-table", entry_source:"new_store", entry_mode:"conversation",
+    service_state:"OPERATING", activation_pending:false, connection:"bound", card_published:false,
+    excel_authorized:true, local_products:0, opening_decision:"canceled"};
+  const get = (patch:Record<string,unknown> = {}) => readOpeningStatus({
+    listTools:async()=>[{name:"kiwi_merchant_store_status"},{name:"kiwi_merchant_publish_excel"}],
+    callTool:async()=>({text:"",isError:false,structuredContent:{...fields,...patch}}),
+  }, id);
+  const canceled = await get();
+  expect(canceled).toMatchObject({status:"connected", code:"OPENING_CANCELED", opening_decision:"canceled", card_verified:false});
+  const read = vi.fn();
+  expect(await waitForActivation(canceled,read)).toBe(canceled);
+  expect(read).not.toHaveBeenCalled();
+  for(const patch of [{entry_source:"pilot"}, {card_published:true}, {connection:"published"},
+    {activation_pending:true},{opening_id:"other"}]) await expect(get(patch)).rejects.toThrow();
+  expect(await get({opening_decision:"unverified"})).not.toHaveProperty("opening_decision");
+  expect(await get({opening_decision:"pending", activation_pending:true})).toMatchObject({
+    code:"CHECK_ACTIVATION", opening_decision:"pending", activation_pending:true});
+});

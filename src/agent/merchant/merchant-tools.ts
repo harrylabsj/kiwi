@@ -294,7 +294,7 @@ export function buildMerchantTools(deps: MerchantToolDeps): Tool[] {
   const inventorySnapshot: Tool = {
     name: "get_inventory_snapshot",
     label: "库存快照",
-    description: "读取一个商品的当前库存快照（含观察时间，不是永恒事实）。",
+    description: "读取一个商品的库存快照。读取时间不代表盘点时间，空库存表示未知。",
     parameters: {
       type: "object",
       properties: { sku: { type: "string" } },

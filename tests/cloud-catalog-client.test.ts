@@ -822,3 +822,32 @@ it("公开名称核对只读指定名片，完整内容与原授权不一致时�
   result={...card,unknown_field:"no"};
   expect(await client.readPublishedCard(AGENT,expected)).toBeNull();
 });
+
+it("开店结果只查询本设备原申请，拒绝旧回执、含额外字段和未经支持的结果", async () => {
+  const id = identity();
+  const origin = "https://sample.app.workbuddy.host";
+  const input = { runtimeOrigin: origin, a2aEndpoint: origin + "/a2a", generation: 1, serviceEpoch: 7,
+    publicPreview: { name: "new store" }, publicProfileRevision: 1, openingAppId: "original" };
+  const device = "a".repeat(48);
+  let prior: unknown;
+  let variant = "canceled";
+  const { fetchImpl, calls } = mockFetch(({ url, headers, body }) => {
+    expect(url).toBe(CATALOG + "/v1/enrollments/device/opening-status");
+    expect(body).toEqual({enrollment_id:"enr_test"});
+    const fields = decodeJwsPayload(headers["x-kiwi-binding-jws"]!);
+    expect(fields).toMatchObject({ path: "/v1/enrollments/device/opening-status", enrollment_id:"enr_test",
+      public_profile_revision: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) });
+    expect(JSON.stringify(fields)).not.toContain(device);
+    const reply = { request_nonce: variant === "stale" ? prior : fields.nonce,
+      opening_status: ["stale","extra"].includes(variant) ? "canceled" : variant,
+      ...(variant === "extra" ? {grant:"not-a-grant"} : {}) };
+    prior = fields.nonce;
+    return {status:200, json:reply};
+  });
+  const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl });
+  for (variant of ["canceled", "stale", "extra", "published", "pending"]) {
+    expect(await client.readOpeningDecision("enr_test", device, input, id))
+      .toBe(["canceled", "pending"].includes(variant) ? variant : "unverified");
+  }
+  expect(calls).toHaveLength(5);
+});

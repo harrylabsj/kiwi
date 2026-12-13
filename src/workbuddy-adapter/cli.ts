@@ -1354,6 +1354,7 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
           response.writeHead(200,{"content-type":"text/html; charset=utf-8"}).end(html("已授权",
             workbook?"<h1>本店已授权</h1><p>请返回 WorkBuddy 查看本次商品的逐行结果。无需重复提交表格。</p>":
             recovery?"<h1>已恢复原店连接</h1><p>请返回 WorkBuddy 核对商品和接待状态。其它经营权限需要另外授权。</p>":extension?"<h1>本店授权已更新</h1><p>请返回 WorkBuddy 继续。本次授权没有执行经营操作。</p>":result.status==="ready_for_excel"?"<h1>店铺已连接</h1><p>返回 WorkBuddy 查看进度。已指定的商品表无需再次提供。</p>":
+            verified.code==="OPENING_CANCELED"?"<h1>开店许可已撤销</h1><p>本次未公开名片。请返回 WorkBuddy 核对原申请，不必重新提交表格。</p>":
             verified.activation_pending&&opening.excelSelection?"<h1>已授权，正在等待新店就绪</h1><p>请返回 WorkBuddy 查看首批商品结果，无需再次提交表格。</p>":
             "<h1>已连接原店</h1><p>开店状态仍需核实。请返回 WorkBuddy 继续检查原店。</p>"));
           return;
@@ -1592,10 +1593,15 @@ export function openingDesktop(directory: string) {
           token.scope.includes("merchant:excel-publish") && bindingSignature(loadBinding(paths))===bindingSignature(current);
       };
       if(!valid())return unavailable;
+      if(result.status==="connected" && result.opening_decision==="canceled" && result.code==="OPENING_CANCELED" &&
+          result.card_verified===false && result.entry_source==="new_store" && result.activation_pending===undefined &&
+          result.publication===undefined)
+        return {status:"connected",opening_decision:"canceled",card_verified:false,code:"OPENING_CANCELED"};
       if(result.status==="connected" && result.activation_pending===true && result.code==="CHECK_ACTIVATION" &&
           result.card_verified===false && result.local_products===0 && result.excel_authorized===true &&
           result.service_state==="OPERATING" && result.publication===undefined)
-        return {status:"connected",activation_pending:true,card_verified:false,code:"CHECK_ACTIVATION"};
+        return {status:"connected",activation_pending:true,card_verified:false,code:"CHECK_ACTIVATION",
+          ...(result.opening_decision==="pending"?{opening_decision:"pending"}:{})};
       if(result.card_verified!==true || result.excel_authorized!==true)return unavailable;
       if(id===undefined){
         const count=result.local_products;
