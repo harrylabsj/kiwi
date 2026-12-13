@@ -4,12 +4,13 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MERCHANT_THEME_CSS } from "../../merchant-ui/theme.js";
 
+import { jsonImportPage } from "./json-import-page.js";
 import {floorPath} from "../../mcp/private-floor-input.js";
 import {isOrderReviewPath} from "../../mcp/store-order-query.js";
 import { channelPage, type ChannelPages } from "./channel-page.js";
 
 export function createTrustedWorkbenchPageHandler(
-  channels: ChannelPages & { backup?:boolean; recover?:boolean } = {},
+  channels: ChannelPages & { backup?:boolean; recover?:boolean; productJson?:boolean } = {},
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://trusted-page.internal");
@@ -24,6 +25,12 @@ export function createTrustedWorkbenchPageHandler(
         writePage(res, nonce, channelPage(nonce, page, channels), page === "collection");
         return;
       }
+    }
+    if (channels.productJson && url.pathname === "/merchant/trusted/review" &&
+        /^\?products=bound_[a-f0-9]{64}$/.test(url.search)) {
+      const {body,script} = jsonImportPage();
+      writePage(res,nonce,shell(nonce,"导入原店商品",body,script));
+      return;
     }
     if (url.pathname === "/merchant/trusted/review" && /^\?display=name_[a-f0-9]{48}$/.test(url.search)) {
       writePage(res, nonce, renderDisplayNameReview(nonce));
@@ -98,6 +105,10 @@ function shell(nonce: string, title: string, body: string, script: string): stri
 <style nonce="${nonce}">${MERCHANT_THEME_CSS}
   body { margin: 0; padding: 0 0 48px; }
   .trusted-shell { max-width: 760px; margin: 0 auto; padding: 28px 20px 0; }
+  .trusted-shell > .brand { margin-bottom:16px; }
+  .trusted-shell button:disabled { opacity:.55; cursor:default; }
+  .trusted-shell #changes { font:14px/1.75 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
+  .trusted-shell #shop { overflow-wrap:anywhere; }
   .trusted-shell h1 { margin: 0 0 12px; font-size: 24px; line-height: 1.4; font-weight: 650; }
   .trusted-shell button { border: 1px solid var(--kiwi); background: var(--kiwi); color: #fff; border-radius: 7px; padding: 9px 16px; min-height: 38px; font-size: 13px; font-weight: 550; }
   .trusted-shell button:hover { background: #164a34; }
@@ -106,7 +117,7 @@ function shell(nonce: string, title: string, body: string, script: string): stri
   .trusted-shell .warn { background: #fcf2de; color: #795309; border: 1px solid #e8d6ac; border-radius: 8px; padding: 10px 14px; }
   .trusted-shell label { display: block; margin: 12px 0; color: #53665b; }
 </style></head>
-<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · ${title==="更正人工订单"?"申报核对":title==="私有底价"?"报价规则":"设备确认"}</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
+<body><main class="trusted-shell"><div class="brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · ${title==="导入原店商品"?"商品核对":title==="更正人工订单"?"申报核对":title==="私有底价"?"报价规则":"设备确认"}</span></div>${body}<pre id="status" role="status" aria-live="polite">等待操作</pre></main><script nonce="${nonce}">'use strict';
 if(window.top!==window.self){document.body.textContent='必须在顶层页面打开';throw new Error('embedded');}
 const status=document.getElementById('status');const show=(v)=>status.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const b64=(s)=>{const p=s.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(p+'='.repeat((4-p.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
@@ -120,7 +131,7 @@ if(r.status===401&&!document.getElementById('sign-in')){
     location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
     /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
  if(next){const a=document.createElement('a');a.id='sign-in';a.href='/admin/login?next='+encodeURIComponent(next);
- a.textContent=location.search.startsWith('?floor=')?'登录原店，核对报价规则':location.search.startsWith('?order=')?'登录原店，核对人工订单':'登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
+ a.textContent=location.search.startsWith('?products=')?'登录原店，核对商品表':location.search.startsWith('?floor=')?'登录原店，核对报价规则':location.search.startsWith('?order=')?'登录原店，核对人工订单':'登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
 }
 if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
 const post=async(path,value,csrf,extra={})=>{const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-csrf-token':csrf,...extra},body:JSON.stringify(value)});const j=await r.json();if(!r.ok)throw new Error(j.detail||j.message||'请求失败');return j;};
