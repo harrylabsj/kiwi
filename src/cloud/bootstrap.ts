@@ -65,6 +65,7 @@ import { NegotiationApprovalStore } from "../a2a/server/negotiation-approvals.js
 import { createNegotiationOps } from "../merchant/negotiation-ops.js";
 import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, createAlipayQrView, hasAlipayReadSignature } from "./alipay-collection-http.js";
 import { ALIPAY_QR_VIEW_PATH } from "../handoff/alipay-qr-request.js";
+import {createChatObservation} from "../merchant/chat-observation.js";
 import {firstDevice} from "./first-device.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
@@ -2084,6 +2085,7 @@ export async function bootstrapCloudRuntime(
     ...(fileProductSource ? { fileProducts: {
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
+      ...(signedStoreEnabled && directConnection ? {observe:createChatObservation(config.dataDir)} : {}),
       ...(storeNames ? { storeNames } : {}),
       ...(chatPromotions ? { promotions: chatPromotions.call } : {}),
       ...(signedStoreEnabled && filePublication?.buyerTrial ? { buyerTrial: filePublication.buyerTrial } : {}),

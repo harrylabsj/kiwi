@@ -1745,6 +1745,76 @@ async function run() {
   assert.equal(ready.status, 200);
   assert.equal((await ready.json()).ready, true);
   if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+  if (process.argv.includes("--observe")) {
+    const sku=table.products[0].sku;
+    const ask=async(input,exit=0)=>{
+      const child=spawn(process.execPath,[...args,"observe"],{env,stdio:["pipe","pipe","ignore"],timeout:55000});
+      const done=once(child,"close");
+      child.stdin.end(JSON.stringify(input));
+      let text="";
+      for await(const part of child.stdout)text+=part;
+      assertPrivateValuesAbsent(text);
+      assert.doesNotMatch(text,/buyer_ref|bound_|[Pp]olicy_digest|public_message|floor_minor|price_minor|buyer_identity|sender_identity|binding_ref|access_token|https?:/);
+      const out=JSON.parse(text);
+      console.log("observe",input.action,input.period??input.status??"",out.status,out.code??"",out.total??"",out.items?.length??"");
+      assert.equal((await done)[0],exit,out.code??"unexpected observe response");
+      return out;
+    };
+    const list={action:"list",status:"all",limit:1};
+    assert.equal((await ask(list)).total,0);
+    for(let i=0;i<2;i++) await verifyBuyer(sku);
+    const before=counts();
+    const sent=()=>events.filter(e=>e.method==="POST" && e.route.endsWith("/public-inquiry")).length;
+    const inquiries=sent();
+    const first=await ask(list);
+    assert.equal(first.total,2);
+    assert.equal(first.items[0].sku,sku);
+    assert.ok(first.next_cursor);
+    const second=await ask({...list,cursor:first.next_cursor});
+    assert.notEqual(second.items[0].negotiation_id,first.items[0].negotiation_id);
+    assert.equal(second.next_cursor,null);
+    assert.equal((await ask({...list,status:"agreement"})).total,0);
+    const detail={action:"timeline",negotiation_id:first.items[0].negotiation_id,limit:1};
+    const entries=[];
+    let page=await ask(detail);
+    for(;;){
+      assert.ok(entries.length<30);
+      entries.push(...page.items);
+      if(page.next_cursor===null)break;
+      page=await ask({...detail,cursor:page.next_cursor});
+    }
+    assert.equal(entries.length,page.total);
+    assert.ok(entries.some(e=>e.action==="inquiry"&&e.direction==="buyer"&&e.sku===sku&&e.questions.includes("price.list")));
+    assert.equal(entries.filter(e=>e.action==="text_reply_generated"&&e.direction==="merchant").length,1);
+    assert.equal(page.reply_evidence_incomplete,false);
+    for(const period of ["day","week","month"]){
+      const result=await ask({action:"report",period});
+      assert.equal(result.status,"verified");
+      const r=result.report;
+      assert.equal(r.window.basis,"UTC");
+      assert.match(result.summary,/询价次数 2，询价买家数 2，磋商数 2，非绑定协议数 0，最热商品触达次数 2/);
+      assert.ok(result.summary.includes(r.window_beijing.since) && result.summary.includes(r.window_beijing.until_exclusive));
+      assert.ok(result.summary.includes(r.generated_at_beijing));
+      assert.equal(r.metrics.inquiry_events.value,2);
+      assert.equal(r.metrics.negotiations.value,2);
+      assert.equal(r.metrics.agreements_reached.value,0);
+      assert.equal(r.top_skus[0].sku,sku);
+      assert.equal(r.top_skus[0].contact_events,2);
+      assert.ok(r.recent_inquiry_terms.some(t=>t.token==="price.list"&&t.count===2));
+      assert.equal(r.series.at(-1).day,r.generated_at.slice(0,10));
+    }
+    await stop();
+    await start();
+    assert.equal((await ask({...list,cursor:first.next_cursor},2)).code,"OBSERVATION_CHANGED");
+    assert.equal((await ask(list)).total,2);
+    assert.equal((await ask(detail)).total,entries.length);
+    assert.equal(sent(),inquiries);
+    assert.deepEqual(counts(),before);
+    assert.deepEqual(read(join(state,"products.json")),table);
+    console.log(JSON.stringify({result:"PASS",isolated_inquiries:inquiries,negotiations:2,timeline_events:entries.length,periods:["day","week","month"],
+      original_sku:true,no_extra_inquiry:true,products_unchanged:true,restart_held_cursor:true,restart_readback:true,...before}));
+    return;
+  }
   if (process.argv.includes("--store-name")) {
     const before = counts();
     const publication = read(join(state, "merchant-enrollments.json")).sessions.find(s => s.status==="published");

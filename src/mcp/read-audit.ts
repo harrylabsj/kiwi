@@ -25,6 +25,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
+import { OBSERVE } from "./observation.js";
 import { STORE_NAME_READ, STORE_NAME_REVIEW } from "./store-name-input.js";
 import type { MerchantMcpCallResult } from "./merchant-tools.js";
 
@@ -34,6 +35,7 @@ export const READ_AUDIT_TOOLS: ReadonlySet<string> = new Set([
   "kiwi_merchant_publication_review",
   "kiwi_merchant_excel_receipt",
   "kiwi_merchant_channel_status",
+  OBSERVE,
   STORE_NAME_READ,
   STORE_NAME_REVIEW,
   "kiwi_merchant_promotion_preview",
@@ -116,6 +118,12 @@ export function readAuditObjectId(
   tool: string,
   args: Record<string, unknown>,
 ): string | undefined {
+  if(tool===OBSERVE){
+    if(args.action==="report" && (args.period==="day"||args.period==="week"||args.period==="month"))return args.period;
+    if(args.action==="timeline"&&typeof args.negotiation_id==="string"&&/^neg_[a-zA-Z0-9_-]{1,100}$/.test(args.negotiation_id))
+      return args.negotiation_id;
+    return undefined;
+  }
   if (tool === "kiwi_merchant_get_a2a_negotiation" && typeof args.negotiation_id === "string") {
     return args.negotiation_id;
   }

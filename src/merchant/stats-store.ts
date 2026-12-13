@@ -50,7 +50,7 @@ export interface BuyerContactEvent {
   exchange_id: string;
   /** envelope.action（inquiry/rfq/offer/counter_offer/...）。 */
   action: string;
-  /** 从 payload 提取的 SKU（inquiry 等无 SKU 动作为空数组）。 */
+  /** 从 payload 提取的 SKU，没有明确商品指向时为空数组。 */
   skus: string[];
   /** envelope.created_at（RFC 3339）。 */
   occurred_at: string;
@@ -92,6 +92,7 @@ export interface SkuStat {
 /** 本地存储：目录 0700 / 数据库文件 0600（对齐 agent 数据布局）。 */
 export interface MerchantStatsStoreOptions {
   dbPath: string;
+  readOnly?: boolean;
 }
 
 const STATS_SCHEMA = `
@@ -247,7 +248,7 @@ export class MerchantStatsStore {
   }
 
   /** SKU 热度榜（按触达事件数降序，sku 升序兜底，截断 limit）。 */
-  topSkus(sinceDay: string, limit: number): SkuStat[] {
+  topSkus(sinceDay: string, limit: number, untilExclusive?: string): SkuStat[] {
     const rows = this.db
       .prepare(
         `SELECT je.value AS sku,
@@ -257,11 +258,12 @@ export class MerchantStatsStore {
          FROM buyer_contact_events,
               json_each(buyer_contact_events.skus_json) AS je
          WHERE _kiwi_stats_utc_day(occurred_at) >= ?
+         AND (? IS NULL OR _kiwi_stats_utc_day(occurred_at) < ?)
          GROUP BY je.value
          ORDER BY contact_events DESC, sku ASC
          LIMIT ?`,
       )
-      .all(sinceDay, limit) as unknown as SkuRow[];
+      .all(sinceDay, untilExclusive ?? null, untilExclusive ?? null, limit) as unknown as SkuRow[];
     return rows.map((r) => ({
       sku: r.sku,
       contact_events: r.contact_events,
@@ -294,6 +296,11 @@ export function openMerchantStatsStore(options: MerchantStatsStoreOptions): Merc
     const db = new DatabaseSync(":memory:");
     db.exec(STATS_SCHEMA);
     return new MerchantStatsStore(db);
+  }
+  if (options.readOnly) {
+    const db=new DatabaseSync(options.dbPath, { readOnly: true });
+    try { return new MerchantStatsStore(db); }
+    catch(error){ closeDatabase(db); throw error; }
   }
   const dir = path.dirname(options.dbPath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -236,7 +236,7 @@ describe("InboundPipeline buyer-contact stats hook", () => {
     }
   });
 
-  it("extracts skus from rfq payload.items; inquiry records an empty sku list", async () => {
+  it("extracts RFQ items and explicit inquiry subjects without attributing general inquiries", async () => {
     const f = makePipeline();
     try {
       const rfq = finalizeEnvelope({ ...validEnvelopeFields(), action: "rfq", payload: validRfq() });
@@ -249,12 +249,15 @@ describe("InboundPipeline buyer-contact stats hook", () => {
       await f.pipeline.sendMessage({ message: knpMessage(rfq) }, CALLER);
       await f.pipeline.sendMessage({ message: knpMessage(inquiry) }, CALLER);
 
+      const general=finalizeEnvelope({...validEnvelopeFields(),message_id:"msg_stats_general",
+        action:"inquiry",payload:{type:"inquiry",questions:[{code:"availability"}]}});
+      await f.pipeline.sendMessage({message:knpMessage(general)},CALLER);
       expect(f.records[0]?.skus).toEqual([SKU]);
-      expect(f.records[1]?.skus).toEqual([]);
-      // inquiry 也计入触达（买家联系了商家），只是没有 SKU。
-      expect(f.statsStore.totalsSince("2026-08-05").contact_events).toBe(2);
+      expect(f.records[1]?.skus).toEqual([SKU]);
+      expect(f.records[2]?.skus).toEqual([]);
+      expect(f.statsStore.totalsSince("2026-08-05").contact_events).toBe(3);
       expect(f.statsStore.topSkus("2026-08-05", 20)).toEqual([
-        { sku: SKU, contact_events: 1, distinct_buyers: 1, negotiations: 1 },
+        { sku: SKU, contact_events: 2, distinct_buyers: 1, negotiations: 1 },
       ]);
     } finally {
       f.statsStore.close();
