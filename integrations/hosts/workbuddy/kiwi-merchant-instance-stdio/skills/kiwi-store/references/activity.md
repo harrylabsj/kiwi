@@ -59,6 +59,15 @@
 - awaiting_owner 只代表可由店主本人核对。只向本人提供当前原店返回的 owner_url，由本人登录核对商品、单价、数量门槛、起止时间和决定后在已登记设备签名。不能代签，不能把打开页面、口头同意或签名受理当作促销已生效。按原单用 status 查执行结果。批准发布后仍须区分尚未开始、正在生效和已结束。
 - PROMOTION_CLOCK_UNVERIFIED 表示原店时间尚未核实，PROMOTION_ENDED 表示活动已结束，PROMOTION_BROADCAST_PENDING 表示仍有关联群发。PROMOTION_REVIEW_UNAVAILABLE 表示暂时无法核对本次决定。保留原单，不擅自改成拒绝或新建申请。
 
+## 多商品经营计划
+
+商家点名多件商品时，只用本技能目录的 `node scripts/merchant.mjs plan-batch`，标准输入传一个 JSON 对象。同一批限 2 至 20 个不同的商品，每件一个计划，只选同一种操作。不得拆成多次 manage、跳过某一项、自动分批或擅自扩大到其他商品。只影响经营计划，不调整价格、上下架、接待或客户消息。
+
+1. 先用 `activity plans` 逐页核对本店现有记录。按商品、时间和状态唯一匹配。plan_access 为 protected 的历史授权或特殊规则只保留原计划，不复制权限、不重建。revoked、expired 不允许恢复或调整。暂停不释放区间，ACTIVE 仍要核对生效时间。商家无需填写内部编号。
+2. 只想看影响时用 preview，到此结束。例如 `{"action":"preview","items":[{"action":"plan_resume","sku":"A","plan_id":"原计划编号","expected_revision":2},{"action":"plan_resume","sku":"B","plan_id":"另一原计划编号","expected_revision":2}]}`。每项遵循下节单品参数。新建与调整先用 product 核对各商品当前 revision。预览和查原单只需经营只读权限，普通预览不产生提交编号。
+3. 只有商家明确要求整批执行，且已具备经营管理权限时，才按原样用 `{"action":"prepare","items":[...]}` 重新核对。逐项核实商品、动作、条件和时间与原意一致后，五分钟内用 `{"action":"apply","review_id":"本次准备返回值"}`。禁止把 prepare 当成已提交。权限缺失时遵循原店追加授权流程。
+4. 仅在 applied 且 readback 为 verified 时报告整批结果。逐项说明商品、状态和有效期。replay 是原操作，changed_since 表示原单后又有变更，需另查当前记录。遇到回执丢失或 unknown，仅按原 review_id 用 receipt 查询，不另建计划或重发。未查到不能当作已失败。blocked 和 row 指示本批未提交的原因与原行号，版本或授权变化时重新核对，不能只做剩余几项。不要输出原始 JSON、复核编号、凭据或私有规则。
+
 ## 商品经营计划和内部待办
 
 使用 `node scripts/merchant.mjs manage`，只从标准输入传一个 JSON 对象。需要经营管理及经营只读权限。先用 activity 查询计划或待办，只在商家明确要求操作且目标唯一时继续。时间用带时区的 RFC 3339，截止时间不包含端点。时间不明时只补问影响执行的内容。禁止传商家身份、客户消息、授权范围、底价、促销或支付参数。

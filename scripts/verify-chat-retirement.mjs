@@ -976,6 +976,19 @@ async function rehearse() {
     actions: {},
     authorization: { owner: actor, scopes: [] },
   });
+  const secondPlan=ops.createPlan({
+    sku:"SKU-2", source:"file-product-table",source_account_id:owner,
+    effective_from:new Date(Date.now()-60000).toISOString(),
+    conditions:{allowed_units:["件"],quantity_min:2}, actions:{},
+    authorization:{owner:actor,scopes:[]},
+  });
+  ops.pausePlan(secondPlan.plan_id,1,actor);
+  const protectedPlan=ops.createPlan({
+    sku:"SKU-1",source:"legacy-source",source_account_id:"fixture-private-account",
+    effective_from:new Date(Date.now()-120000).toISOString(),
+    conditions:{allowed_units:["件"]},actions:{publish_quote:true},
+    private_rules_ref:"fixture-private",authorization:{owner:actor,scopes:["publish_quote"]},
+  });
   const todo = ops.scheduleFollowUp({
     opportunity_id: "op_fixture",
     action_type: "merchant_todo",
@@ -1209,6 +1222,9 @@ async function rehearse() {
   const plans = await reader.callTool("kiwi_merchant_store_activity", { section: "plans" });
   const followups = await reader.callTool("kiwi_merchant_store_activity", { section: "followups" });
   assert.equal(plans.structuredContent.items[0].plan_id, plan.plan_id);
+  assert.equal(plans.structuredContent.total,3);
+  assert.equal(plans.structuredContent.items.find(p=>p.plan_id===protectedPlan.plan_id).plan_access,"protected");
+  assert.doesNotMatch(JSON.stringify(plans.structuredContent),/fixture-private|private_rules|publish_quote/);
   assert.equal(followups.structuredContent.items[0].task_id, todo.task_id);
   const orderAuth = await authorizeAdapter(cookie, [
     "merchant:read",
@@ -1264,6 +1280,50 @@ async function rehearse() {
   assert.equal(operation.status, "applied");
   assert.equal(operation.state, "PAUSED");
   planRevision = 2;
+  const batch=async input=>{
+    const reply=await verifyDesktop(desktopAuth,bindingRef,input,["plan-batch"]);
+    assert.doesNotMatch(JSON.stringify(reply),/fixture-private|publish_quote|private_rules|floor_minor|billing_ref/);
+    return reply;
+  };
+  const planRows=(action,revision)=>[plan,secondPlan].map(p=>({
+    action,sku:p.sku,plan_id:p.plan_id,expected_revision:revision,
+  }));
+  const planSnapshot=()=>{
+    const db=new DatabaseSync(join(data,"state.sqlite"),{readOnly:true});
+    try{
+      const rows=db.prepare("SELECT plan_id,status,revision,authorization_json,actions_json,private_rules_ref FROM merchant_operating_plans WHERE merchant_id=?").all(owner);
+      const prior=rows.find(p=>p.plan_id===protectedPlan.plan_id);
+      assert.equal(rows.length,3);
+      assert.ok(prior.revision===1 && prior.private_rules_ref==="fixture-private"&&prior.status==="ACTIVE");
+      assert.deepEqual(JSON.parse(prior.authorization_json),protectedPlan.authorization);
+      assert.deepEqual(JSON.parse(prior.actions_json),protectedPlan.actions);
+      return [plan,secondPlan].map(p=>rows.find(r=>r.plan_id===p.plan_id)).map(row=>[row.status,row.revision]);
+    }finally{db.close();}
+  };
+  const resumeRows=planRows("plan_resume",2);
+  const passive=await batch({action:"preview",items:resumeRows});
+  assert.equal(passive.review_id,undefined);
+  assert.equal(passive.items.length,2);
+  const locked=await reader.callTool("kiwi_merchant_plan_batch",{action:"prepare",items:[
+    {action:"plan_pause",sku:protectedPlan.sku,plan_id:protectedPlan.plan_id,expected_revision:1},
+    {action:"plan_pause",sku:secondPlan.sku,plan_id:secondPlan.plan_id,expected_revision:2},
+  ]});
+  assert.equal(locked.structuredContent.code,"PLAN_CHANGED_OR_UNSUPPORTED");
+  assert.deepEqual(planSnapshot(),[["PAUSED",2],["PAUSED",2]]);
+  const prepared=await batch({action:"prepare",items:resumeRows});
+  const applyBatch={action:"apply",review_id:prepared.review_id};
+  const applied=await batch(applyBatch);
+  assert.equal(applied.readback,"verified");
+  assert.equal(applied.replay,false);
+  assert.deepEqual(planSnapshot(),[["ACTIVE",3],["ACTIVE",3]]);
+  assert.equal((await batch(applyBatch)).replay,true);
+  const pauseReview=await batch({action:"prepare",items:planRows("plan_pause",3)});
+  const paused=await batch({action:"apply",review_id:pauseReview.review_id});
+  assert.equal(paused.readback,"verified");
+  assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
+  planRevision=4;
+  await check();
+  console.log("PASS two legacy plans resumed and paused atomically. Protected rules and internal todo retained");
   // Simulate an owner opting into collection after cutover. No transaction or
   // external account is involved. A restart must preserve and protect the setting.
   const collectionPath = "/merchant/api/v1/collection/alipay";
@@ -1452,8 +1512,11 @@ async function rehearse() {
   assert.equal(restoredOrders.find((o) => o.record_id === entered.record_id)?.total_minor, 3992);
   const oldPlans = await request("/merchant/api/operating-plans", { headers: { cookie } });
   assert.equal(oldPlans.status, 200);
-  const preserved = (await oldPlans.json()).plans.find((p) => p.plan_id === plan.plan_id);
-  assert.equal(preserved.revision, 2);
+  const rollbackPlans=(await oldPlans.json()).plans;
+  const preserved = rollbackPlans.find((p) => p.plan_id === plan.plan_id);
+  assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
+  assert.equal(rollbackPlans.find(p=>p.plan_id===secondPlan.plan_id).status,"PAUSED");
+  assert.equal(preserved.revision, 4);
   assert.equal(preserved.status, "PAUSED");
   assert.match(await (await request("/merchant/")).text(), /商家工作台/);
   assert.equal(
@@ -1486,6 +1549,14 @@ async function rehearse() {
   ).structuredContent;
   assert.equal(replay.replay, true);
   assert.equal(replay.receipt_id, operation.receipt_id);
+  assert.equal(replay.changed_since,true);
+  const resumedReceipt=await batch({action:"receipt",review_id:prepared.review_id});
+  assert.equal(resumedReceipt.receipt_id,applied.receipt_id);
+  assert.ok(resumedReceipt.items.every(p=>p.changed_since));
+  const latestReceipt=await batch({action:"receipt",review_id:pauseReview.review_id});
+  assert.equal(latestReceipt.receipt_id,paused.receipt_id);
+  assert.ok(latestReceipt.items.every(p=>p.changed_since===false));
+  assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
   const reloaded = await runOrder({ record_id: entered.record_id });
   assert.equal(reloaded.submission_verified, true);
   assert.deepEqual(reloaded.item, confirmed.item);
@@ -1534,6 +1605,8 @@ async function rehearse() {
       baseline: "0.12.43",
       weixin,
       weixin_cutover: weixinCutover,
+      plan_batch:{legacy_plans:3,local_targets:2,external_plan_unchanged:true,paused_revision:4,
+        replay_verified:true,rollback_verified:true,old_receipt_changed:true,latest_receipt_current:true,products_preserved:true,todo_preserved:true},
       retained_old_product_decisions: oldChangeReceipts.length + 1,
       chat_promotions: {skus:2, min_quantities:[3,5], prices_minor:[1029,975], replay_after_restart:true, withdrawal_verified:true, rollback_verified:true},
       promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},

@@ -25,6 +25,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
+import {PLAN_BATCH} from "./plan-batch-input.js";
 import { OBSERVE } from "./observation.js";
 import { STORE_NAME_READ, STORE_NAME_REVIEW } from "./store-name-input.js";
 import type { MerchantMcpCallResult } from "./merchant-tools.js";
@@ -35,6 +36,7 @@ export const READ_AUDIT_TOOLS: ReadonlySet<string> = new Set([
   "kiwi_merchant_publication_review",
   "kiwi_merchant_excel_receipt",
   "kiwi_merchant_channel_status",
+  PLAN_BATCH,
   OBSERVE,
   STORE_NAME_READ,
   STORE_NAME_REVIEW,
