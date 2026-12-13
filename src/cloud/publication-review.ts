@@ -1,6 +1,6 @@
 import { lstatSync, opendirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sha256Hex } from "../negotiation/jcs.js";
+import { canonicalize, sha256Hex } from "../negotiation/jcs.js";
 import type { FileListingPreview } from "./file-listing-publication.js";
 import type { Journal } from "./merchant-excel.js";
 import type { VisibilityOperation } from "./product-visibility.js";
@@ -47,6 +47,38 @@ type Options = {
 /** Read the original per-item receipts, not a possibly stale summary from the
  * Excel journal. Never use directory order or just the most recent batch. */
 export function inspectPublicationWork(input: Options) {
+  check(typeof input.scope === "string" && !!input.scope);
+  return scan(input);
+}
+
+/** A supervisor cannot authenticate a single actor or re-read Catalog while
+ * the runtime is stopped. Inspect all scopes and expose only the hold reason.
+ * Never use this offline result to authorize a read or settle a publication. */
+export function checkPublicationRollback(dir: string, now = Date.now()): "clear" | "pending" | "unverified" {
+  try {
+    check(Number.isFinite(now) && lstatSync(dir).isDirectory());
+    const result = scan({
+      dir, now, scope: null, tableDigest: null,
+      draft(id) {
+        const draft = read<FileListingPreview & {kind: string}>(
+          join(dir, "listing-publication", "drafts", id + ".json"),
+        );
+        const {digest: stored, ...snapshot} = draft;
+        check(draft.kind === "file_listing_publication" && Array.isArray(draft.items) &&
+          draft.items.every(item => typeof item.sku === "string" && !!item.sku) &&
+          digest.test(draft.products_digest) && stored === "sha256:" + sha256Hex(canonicalize(snapshot)));
+        return draft;
+      },
+    });
+    return result.summary.status === "clear" ? "clear" : "pending";
+  } catch {
+    return "unverified";
+  }
+}
+
+function scan(input: Options | (Omit<Options, "scope" | "tableDigest"> & {scope: null; tableDigest: null})) {
+  const offline = input.scope === null;
+  const matches = (scope: unknown) => offline ? typeof scope === "string" && hash.test(scope) : scope === input.scope;
   const excel = join(input.dir, "excel-publications");
   const root = join(input.dir, "listing-publication");
   const receipts = join(root, "receipts");
@@ -89,14 +121,24 @@ export function inspectPublicationWork(input: Options) {
   }
   files(excel, (name) => {
     if (name === "receipts") {
-      check(directory(join(excel, name)));
+      const indices = join(excel, name);
+      check(directory(indices));
+      if (offline) files(indices, (entry) => {
+        check(/^[0-9a-f]{64}\.json$/.test(entry));
+        const original = read<string>(join(indices, entry));
+        check(typeof original === "string" && hash.test(original));
+        const job = read<Journal>(join(excel, original + ".json"));
+        check(job.operation === original && matches(job.scope) && job.sent === true &&
+          typeof job.batch === "string" && hash.test(job.batch) &&
+          sha256Hex(canonicalize([job.scope, job.batch])) + ".json" === entry);
+      });
       return;
     }
     check(/^[0-9a-f]{64}\.json$/.test(name));
     const job = read<Journal>(join(excel, name));
     check(
       job.operation === name.slice(0, -5) &&
-        job.scope === input.scope &&
+        matches(job.scope) &&
         digest.test(job.target) &&
         (!job.preparing || digest.test(job.preparing)) &&
         Array.isArray(job.rows) &&
@@ -170,9 +212,9 @@ export function inspectPublicationWork(input: Options) {
   if (work.size) check(directory(join(root, "drafts")));
   for (const [id, task] of work) {
     const draft = input.draft(id);
-    const legacy = draft.scope_id === undefined && !task.job && !task.committing;
+    const legacy = draft.scope_id === undefined && !task.job && (offline || !task.committing);
     check(
-      (legacy || draft.scope_id === input.scope) &&
+      (legacy || matches(draft.scope_id)) &&
         draft.items.length &&
         draft.draft_id === id &&
         draft.schema_version === "0.1",
@@ -182,14 +224,16 @@ export function inspectPublicationWork(input: Options) {
     check(keys.size === draft.items.length);
     if (job)
       check(
-        job.draft?.digest === draft.digest &&
+        draft.scope_id === job.scope && job.draft?.digest === draft.digest &&
           job.target === draft.products_digest &&
           job.rows.length === keys.size &&
           job.rows.every((r) => keys.has(r.sku)),
       );
     if (!job && !task.committing && !receiptIds.has(id)) {
       check(task.preview && Number.isFinite(Date.parse(draft.expires_at)));
-      if (Date.parse(draft.expires_at) > input.now && draft.products_digest === input.tableDigest) {
+      // Without a live, verified table we cannot dismiss an unexpired
+      // preview as stale. Waiting for expiry never settles dispatched rows.
+      if (Date.parse(draft.expires_at) > input.now && (offline || draft.products_digest === input.tableDigest)) {
         open_previews++;
         for (const sku of keys) reserved.add(sku);
       }
@@ -254,7 +298,7 @@ export function inspectPublicationWork(input: Options) {
     const job = read<VisibilityOperation>(join(operations, name));
     check(
       job.operation === name.slice(0, -5) &&
-        job.scope === input.scope &&
+        matches(job.scope) &&
         (job.action === "withdraw" || job.action === "restore") &&
         typeof job.sent === "boolean" &&
         hash.test(job.after) &&
