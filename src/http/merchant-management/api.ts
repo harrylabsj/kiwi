@@ -161,6 +161,7 @@ import {
   type ExactMoney,
 } from "../../merchant/application/money.js";
 import { CONNECTION_PAIRING_SAFE_CODES, type PublicInquiryConsentSummary } from "../../cloud/connect-service.js";
+import {reviewJsonImport,type ProductJsonAccess} from "./json-import.js";
 import {reviewOrder,type OrderCorrectionAccess} from "./order-correction.js";
 import { normalizeMerchantDisplayName } from "../../cloud/merchant-display-name.js";
 import { EXACT_PRODUCT_TOOLS } from "../../merchant/exact-product-executors.js";
@@ -259,6 +260,7 @@ export interface MerchantManagementApiOptions {
   merchantNameNeedsUpdate?: boolean;
   privateFloor?:ReturnType<typeof import("../../cloud/private-floor.js").createPrivateFloor>;
   orderCorrection?:OrderCorrectionAccess;
+  productJson?:ProductJsonAccess;
   displayReview?: {
     owner: string;
     run: (id:string,mode:"inspect"|"confirm",stillOwner:()=>boolean)=>Promise<Record<string,unknown>>;
@@ -1963,6 +1965,32 @@ export function createMerchantManagementApiHandler(
         if (error instanceof ManagementError) throw error;
         throw new ManagementError("unavailable", "本店商品资料或规则暂不可读取。");
       }
+      return;
+    }
+    if (rest === "/products/json-import") {
+      const access = options.productJson;
+      const channel = options.productsImport;
+      if (!access || !channel || url.search || singleHeader(req,"origin") !== access.origin)
+        throw new ManagementError("forbidden","请在原店本人页核对商品。");
+      const auth = requireActor(req);
+      const checkOwner = () => {
+        const live = requireActor(req);
+        assertWriteGuards(req,live.sessionId);
+        authorizeOrThrow(live.ctx,"products:import");
+        if (live.sessionId !== auth.sessionId || live.ctx.role !== "owner" || live.ctx.actorId !== access.owner ||
+            live.ctx.merchantId !== options.merchantId || live.ctx.generation !== auth.ctx.generation)
+          throw new ManagementError("forbidden","仅原店店主可以确认导入。");
+      };
+      checkOwner();
+      const body = requireObject(await readJsonBody(req),"input");
+      const rules = await options.marketplacePlatforms?.();
+      const binding = await access.binding().catch(()=>undefined);
+      checkOwner();
+      if (!binding) throw new ManagementError("unavailable","原店暂时无法核实。");
+      const login = createHmac("sha256",csrfKey).update(JSON.stringify(
+        ["json-import",auth.sessionId,auth.ctx.generation,access.owner,options.merchantId])).digest("hex");
+      writeJson(res,200,reviewJsonImport({body,access,binding,login,merchantId:options.merchantId,
+        operations,rules,commit:table=>channel.commit(table)}),{"x-request-id":requestId});
       return;
     }
     if (rest === "/policy/private-floor") {
