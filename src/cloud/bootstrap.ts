@@ -1730,6 +1730,10 @@ export async function bootstrapCloudRuntime(
       // 与 MerchantProductSource 契约同单位，不经换算（金额单位红线）。
       ...(fileProductSource !== undefined && productsFilePath !== undefined
         ? {
+            ...(verifiedStore ? {productJson:{
+              owner:profile.agent_id, origin:config.publicOrigin, dataDir:config.dataDir, binding:verifiedStore,
+              table:()=>loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table,
+            }} : {}),
             fileStaffCheck: { list: fileProductSource.list, describeSku: fileProductSource.describeSku },
             products: async (query: PageQuery): Promise<MerchantProductPage> => {
               let records;
@@ -2293,6 +2297,7 @@ export async function bootstrapCloudRuntime(
           ...(verified&&activeBinding&&deviceAccess?deviceAccess.summary(storeBindingReference(activeBinding)):{}),
           ...(storeNames ? { display_name:merchantDisplayName?.current() ?? profile.name ?? null } : {}),
           store_name: publicMerchantName() ?? null,
+          ...(verified && merchantApiHandler && productsFilePath ? {owner_json_import:true} : {}),
           runtime_version: PRODUCT_VERSION,
           ...(installedArtifact && current ? {runtime_artifact: installedArtifact} : {}),
           managed_upgrade_available:!!(upgradeIdentity&&merchantApiHandler),
@@ -2339,6 +2344,7 @@ export async function bootstrapCloudRuntime(
         weixin:!!weixinChannel,
       } : {}),
       upgrade: !!(upgradeIdentity&&merchantApiHandler),
+      productJson: !!(signedStoreEnabled && directConnection && merchantApiHandler && productsFilePath),
       backup: !!(deviceAccess?.backup && merchantApiHandler),
       recover: !!(deviceAccess?.recovery && merchantApiHandler),
     }),

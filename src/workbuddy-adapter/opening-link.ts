@@ -258,6 +258,7 @@ export async function readOpeningStatus(
     /^(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/.test(s.runtime_version)
       ? { runtime_version: s.runtime_version }
       : {}),
+    ...(published && s.owner_json_import === true ? {owner_json_import:true} : {}),
     ...(typeof s.managed_upgrade_available === "boolean"
       ? { managed_upgrade_available: s.managed_upgrade_available }
       : {}),

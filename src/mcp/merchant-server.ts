@@ -701,6 +701,7 @@ export function createMerchantHttpHandler(
             if(url.pathname==="/oauth/authorize"&&url.search)return url.pathname+url.search;
             if(target==="/merchant/trusted/collection"||target==="/merchant/trusted/weixin"||target==="/merchant/trusted/upgrade")return target;
             if(/^\/merchant\/trusted\/review\?display=name_[0-9a-f]{48}$/.test(target))return target;
+            if(/^\/merchant\/trusted\/review\?products=bound_[a-f0-9]{64}$/.test(target))return target;
             if(floorPath(target)||isOrderReviewPath(target))return target;
             if(target==="/merchant/trusted/backup"||target==="/merchant/trusted/recover")return target;
             if(url.pathname==="/merchant/trusted/register")return url.pathname;

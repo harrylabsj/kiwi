@@ -26,10 +26,14 @@ function readWorkbookBytes(file: string) {
   if (!isAbsolute(file) || ![".xlsx", ".csv"].includes(extname(file).toLowerCase())) {
     throw new TabularImportError("EXPECTED_XLSX", "请指定一个本地 .xlsx 或 .csv 文件。");
   }
+  return readSelectedFileBytes(file, TABULAR_IMPORT_MAX_BYTES);
+}
+
+export function readSelectedFileBytes(file:string, maxBytes:number) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd);
-    if (!before.isFile() || before.size > TABULAR_IMPORT_MAX_BYTES || before.size < 1) {
+    if (!before.isFile() || before.size > maxBytes || before.size < 1) {
       throw new TabularImportError("LIMIT_BYTES", "请选择 4 MB 以内的商品表。");
     }
     const data = Buffer.alloc(before.size);

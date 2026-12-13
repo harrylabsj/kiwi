@@ -57,6 +57,7 @@ import {runSavedProducts} from "./saved-products.js";
 import {recentWorkbook} from "./recent-workbook.js";
 import {workbookForm,workbookSchema,workbookTool} from "./workbook-form.js";
 import { openingExcel } from "./opening-excel.js";
+import { checkProductJson } from "./product-json.js";
 import { checkSelectedWorkbook,inspectOpeningWorkbook,publishSelectedWorkbook,lookupExcelReceipt } from "./publish-excel.js";
 import type { KiwiToolDefinition, McpCallToolResult } from "../mcp/types.js";
 import {
@@ -2044,6 +2045,30 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
         .catch(()=>({status:"unverified",code:"CHECK_ORIGINAL_SELECTION"}));
       process.stdout.write(JSON.stringify(result)+"\n");
       return ["awaiting_opening","succeeded","cancelled"].includes(String(result.status))?0:2;
+    }
+    if (command === "check-json") {
+      if(argv.length!==3 || argv[1]!=="--file" || !argv[2])return 2;
+      const result=checkProductJson(argv[2]);
+      process.stdout.write(JSON.stringify(result)+"\n");
+      return result.status==="checked"?0:2;
+    }
+    if (command === "import-json") {
+      if(argv.length!==1)return 2;
+      const paths=pathsFor(dataDir), stored=loadBinding(paths);
+      const result = await (async()=>{
+        if (!stored?.openingId) throw Error();
+        const original=new BoundInstance(paths,stored);
+        const client=await original.clientFor();
+        const snapshot=await original.storeSnapshot();
+        const ref=original.verifiedReference(client);
+        if(!snapshot.card_verified || !ref || !/^bound_[0-9a-f]{64}$/.test(ref) ||
+            bindingSignature(loadBinding(paths))!==bindingSignature(stored))throw Error();
+        if(!snapshot.owner_json_import)return {status:"blocked",code:"JSON_IMPORT_UNAVAILABLE"};
+        const fixed=createFixedInstanceBinding({instanceUrl:stored.instanceUrl,issuer:stored.issuer});
+        return {status:"awaiting_owner",owner_url:fixed.instanceOrigin+"/merchant/trusted/review?products="+ref};
+      })().catch(()=>({status:"unverified",code:"CHECK_ORIGINAL_STORE"}));
+      process.stdout.write(JSON.stringify(result)+"\n");
+      return result.status==="awaiting_owner"?0:2;
     }
     if (command === "check-excel") {
       if (argv.length!==3 || argv[1]!=="--file" || !argv[2])return 2;

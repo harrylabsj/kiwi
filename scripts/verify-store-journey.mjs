@@ -1860,6 +1860,13 @@ async function run() {
   assert.equal(table.merchant_id, ownerAccount.merchantId);
   assert.equal(table.products.length, 1);
   assert.equal(table.products[0].price, 29.9);
+  if (process.argv.includes("--json-import")) {
+    const { verifyOriginalJson } = await import("./fixtures/original-json.mjs");
+    const evidence = await verifyOriginalJson({args,env,root,base,origin,local,ownerCookie,table,
+      readTable:()=>read(join(state,"products.json")),restart:async()=>{await stop();await start();},counts});
+    console.log(JSON.stringify({result:"PASS",json_import:evidence,...counts()}));
+    return;
+  }
   if (multiSheet || csv) {
     assert.doesNotMatch(JSON.stringify([table, result.publication]), /私有采购|禁止上传|春季|private-local/);
     const run = async (...params) => {
@@ -2344,7 +2351,7 @@ try {
     error.name,
     error.stack
       .split("\n")
-      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
+      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("original-json.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
       .slice(0, 2),
     {
       ...(installedRuntime
