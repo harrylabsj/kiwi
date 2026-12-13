@@ -990,6 +990,81 @@ describe("file listing publication core", () => {
     await vi.waitFor(() => expect(signals).toEqual([BINDING_ID, BINDING_ID, "new-store-binding"]));
   });
 
+  it("会话能找回较早批次，拒绝陈旧确认，与原页面共享同一版测试回执", async () => {
+    const fixture = createFixture();
+    const table = { ...productTable(OWNER), merchant_id: MERCHANT };
+    writeFileSync(fixture.productsFile, JSON.stringify(table));
+    const listings: Record<string, unknown>[] = [];
+    let sends = 0, reservations = 0, operating = true;
+    const service = newService(fixture, {
+      discoveryOnly: true,
+      operating: () => operating,
+      reserveTest: () => { reservations++; },
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/launch-signals")) return Response.json({ ok: true });
+        if (url.pathname.endsWith("/listings")) return Response.json({ ok: true, results: listings });
+        if (url.pathname === "/v1/listings/publish") {
+          const response = await fixture.fetchImpl(input, init);
+          const { listing } = await response.json() as { listing: { listing_id: string } };
+          const original = JSON.parse(String(init?.body));
+          const row = { ...original, ...listing, listing_digest: signedListingDigest(original).slice(7),
+            publication_state: "ACTIVE", governance_hold: 0, republish_required: false };
+          listings.push(row);
+          return Response.json({ ok: true, created: true, idempotent: false, listing: row });
+        }
+        if (url.pathname === "/v1/listings/search") {
+          const when = new Date().toISOString();
+          const listing = { ...listings[0], listing_freshness_state:"FRESH", published_at:when, updated_at:when, fresh_until:"2030-01-01" };
+          delete (listing as Record<string,unknown>).governance_hold;
+          delete (listing as Record<string,unknown>).republish_required;
+          return Response.json({ results: [{ listing,
+            merchant:{merchant_id:MERCHANT,display_name:"Fixture"},
+            agent:{catalog_agent_id:CATALOG_AGENT,verification_level:"commerce_verified",freshness_state:"fresh",administrative_state:"active"},
+            authority:"discovery_projection",requires_direct_confirmation:true,listing_freshness_state:"FRESH",
+          }]});
+        }
+        if (url.pathname.endsWith("/public-inquiry")) {
+          if (init?.method !== "POST") return Response.json({ available:true,catalog_agent_id:CATALOG_AGENT });
+          sends++;
+          throw Error("simulated response loss");
+        }
+        return fixture.fetchImpl(input, init);
+      },
+    });
+    const actor = "owner";
+    const publish = async (sku: string) => {
+      const draft = await service.preview([SEL(sku)], actor);
+      expect((await service.commit(draft.draft_id, draft.digest, actor)).status).toBe("succeeded");
+      return draft;
+    };
+    const first = await publish("SKU-A");
+    await publish("SKU-B");
+    const check = () => service.buyerTrial!({ action:"check", sku:"SKU-A" },actor,"original",true);
+    const send = (review_id: string) => service.buyerTrial!({ action:"send", sku:"SKU-A", review_id },actor,"original",true);
+    const ready = await check();
+    expect(ready).toMatchObject({search:"found", inquiry:"not_sent",review_id:expect.any(String)});
+    expect((await check()).review_id).toBe(ready.review_id);
+    table.products[0]!.price = 31;
+    writeFileSync(fixture.productsFile,JSON.stringify(table));
+    expect((await send(String(ready.review_id))).status).toBe("blocked");
+    expect(sends).toBe(0);
+    const next = await check();
+    expect(next.review_id).not.toBe(ready.review_id);
+    operating = false;
+    expect((await check()).review_id).toBeUndefined();
+    operating = true;
+    const lookup = vi.spyOn(dns,"lookup").mockResolvedValue([{address:"1.1.1.1",family:4}] as never);
+    const result = await send(String(next.review_id)).finally(() => lookup.mockRestore());
+    expect(result).toMatchObject({ historical:false, inquiry:"unknown" });
+    expect(sends).toBe(1);
+    expect(reservations).toBe(1);
+    expect(await service.checkBuyer!(first.draft_id,"SKU-A",true,actor)).toMatchObject({ historical:true,inquiry:"unknown" });
+    expect(await check()).toMatchObject({ historical:true,inquiry:"unknown" });
+    expect(sends).toBe(1);
+    expect(reservations).toBe(1);
+  });
+
   it("买家验证须命中同一商品、发布回执和店铺，点击后才发送一次测试询价", async () => {
     const fixture = createFixture();
     let same = false, sends = 0;

@@ -44,6 +44,8 @@ import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.
 import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
 import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
 import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { TRIAL_READ, TRIAL_SEND, trialSchema, validTrial } from "./buyer-trial-input.js";
+import { TRIAL_SCOPE } from "../auth/merchant-scopes.js";
 import { STAFF_CHECK, staffCheckSchema, validStaffInput } from "./staff-check-input.js";
 import { STORE_STATUS_TOOL,EXTERNAL_PRODUCT_WRITES, readFileProducts, requireFileOwner, type FileProductTools } from "./file-product-tools.js";
 import {
@@ -358,6 +360,19 @@ export function buildMerchantMcpTools(
     scopes?.includes("merchant:read") && scopes.includes(ACTIVITY_READ_SCOPE));
   const managementAllowed=(scopes?:string[])=>Boolean(options.storeActivity?.manage &&
     activityAllowed(scopes)&&scopes?.includes(ACTIVITY_MANAGE_SCOPE));
+  const trialAllowed = (scopes?: string[]) => !!scopes?.includes("merchant:read") && scopes.includes(TRIAL_SCOPE);
+  const trialHandler = (send: boolean) => async (
+    args: Record<string, unknown>, scopes?: string[], actor?: MerchantAuthorization,
+  ) => {
+    const store = options.fileProducts;
+    if (!store?.buyerTrial || !scopes?.includes("merchant:read") || !validTrial(args) || send !== (args.action === "send"))
+      throw new MerchantWorkbenchError("validation", "请核对测试商品与操作。");
+    const owner = requireFileOwner(store, actor);
+    const grant = requestGrant(owner);
+    const allowed = trialAllowed(scopes) && trialAllowed(owner.scopes);
+    if (!grant || (send && !allowed)) throw new MerchantWorkbenchError("auth", "需要原店店主单独授权测试询价。");
+    return store.buyerTrial(args, owner.principal_id, grant, allowed);
+  };
   const channelTool="kiwi_merchant_channel_status";
   const channelAllowed=(scopes?:string[])=>Boolean(options.fileProducts?.channelState &&
     scopes?.includes(CHANNEL_READ_SCOPE)&&scopes.includes("merchant:read"));
@@ -397,6 +412,9 @@ export function buildMerchantMcpTools(
       authorization?: MerchantAuthorization,
     ) => Promise<Record<string, unknown>>
   > = {
+    ...(options.fileProducts?.buyerTrial ? {
+      [TRIAL_READ]: trialHandler(false), [TRIAL_SEND]: trialHandler(true),
+    } : {}),
     ...(options.fileProducts?.staffCheck ? {
       [STAFF_CHECK]: async (args: Record<string, unknown>, scopes?: string[], actor?: MerchantAuthorization) => {
         const files = options.fileProducts!;
@@ -818,6 +836,13 @@ export function buildMerchantMcpTools(
       name: STORE_STATUS_TOOL,
       description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
       inputSchema: {type:"object",properties:{},additionalProperties:false},
+    }] : []),
+    ...(options.fileProducts?.buyerTrial ? [{
+      name: TRIAL_READ, inputSchema: trialSchema(false),
+      description: "只读核对本店商品的买家搜索与原测试记录，不发送询价。",
+    }, {
+      name: TRIAL_SEND, inputSchema: trialSchema(true),
+      description: "仅按店主明确授权，向刚核对的本店商品发一次固定的单价测试询价，不下单。",
     }] : []),
     ...(options.fileProducts?.staffCheck ? [{
       name: STAFF_CHECK, inputSchema: staffCheckSchema,
@@ -1322,6 +1347,8 @@ export function buildMerchantMcpTools(
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
     tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name === TRIAL_READ ? !!scopes?.includes("merchant:read") :
+      t.name === TRIAL_SEND ? trialAllowed(scopes) :
       t.name === STAFF_CHECK ? Boolean(scopes?.includes("merchant:read")) :
       t.name===INQUIRY_READ ? scopes?.includes("merchant:read") :
       t.name===INQUIRY_WRITE ? scopes?.includes("merchant:read")&&scopes.includes(INQUIRY_SCOPE) :
