@@ -704,7 +704,7 @@ export function createMerchantHttpHandler(
             if(floorPath(target)||isOrderReviewPath(target))return target;
             if(target==="/merchant/trusted/backup")return target;
             if(url.pathname==="/merchant/trusted/register")return url.pathname;
-            if(/^\/merchant\/trusted\/review\?(?:reject|promotion_approve|promotion_reject|linked_(?:promotion|broadcast)_(?:approve|reject))=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(target))return target;
+            if(/^\/merchant\/trusted\/review\?(?:reject|promotion_approve|promotion_reject|linked_(?:promotion|broadcast)_(?:approve|reject)|owner_(?:approve|reject))=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(target))return target;
             const ref=url.searchParams.get("ref");
             if(url.pathname==="/merchant/trusted/confirm"&&ref&&/^wcr_[A-Za-z0-9_-]{43}$/.test(ref))return url.pathname+"?ref="+ref;
             return "/";

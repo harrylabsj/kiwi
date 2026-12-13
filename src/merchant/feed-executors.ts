@@ -158,7 +158,7 @@ export function createBroadcastExecutors(options: {
   ];
 }
 
-function broadcastPrecondition(
+export function broadcastPrecondition(
   value:
     | (BroadcastInput & {
         broadcast_id: string;

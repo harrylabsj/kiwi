@@ -39,6 +39,7 @@ import {createChatReception} from "../merchant/chat-reception.js";
 import { createStoreNames } from "./store-names.js";
 import { createChatPromotions } from "../merchant/chat-promotions.js";
 import { promotionReviews } from "../merchant/promotion-review.js";
+import {ownerReview,ownerReceipt} from "../merchant/owner-approval.js";
 import {linkedReview, linkedProjection} from "../merchant/linked-review.js";
 import {readApprovalReceipt} from "../merchant/approval-receipt.js";
 import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-review.js";
@@ -1297,6 +1298,12 @@ export async function bootstrapCloudRuntime(
       }
     }
     const approvalDb=managementDb;
+    const ownerContext=()=>({actor:profile.agent_id,merchant:profile.owner_id,grants:grantStore,feed:feedStore,clock:clockSafety});
+    const reviewOwner = (id:string) => {
+      if(!signedStoreEnabled || !storeActivity || !fileProductSource)return;
+      const candidate=adminOptions.surface.getCandidate?.(id);
+      if(candidate?.candidate_id===id)return ownerReview(candidate,ownerContext());
+    };
     const reviewLinked = (id:string) => {
       if(!signedStoreEnabled || !storeActivity || !fileProductSource) return;
       const candidate=adminOptions.surface.getCandidate?.(id);
@@ -1341,8 +1348,17 @@ export async function bootstrapCloudRuntime(
               return {...receipt,feed_recorded:true};
             }
           }
+          if("operation_id" in receipt && receipt.operation_status==="succeeded" && receipt.decision==="approve" &&
+             workbenchConfirmations.snapshotForOperation(receipt.operation_id)?.owner_review){
+            const recorded=ownerReceipt(candidate,receipt.operation_id,ownerContext());
+            if(!recorded)throw Error("Operation not verified");
+            return {...receipt,...recorded};
+          }
           return receipt;
         }
+        const owned=reviewOwner(id);
+        if(owned)return {...receipt,owner_kind:owned.kind,owner_reject:owned.reject,
+          ...(owned.hold ? {owner_hold:owned.hold}:{owner_approve:owned.approve})};
         const linked = reviewLinked(id);
         if(linked)return {...receipt,...linkedProjection(linked)};
         const review = promotionReviews(candidate, profile.owner_id, profile.agent_id, {
@@ -1665,6 +1681,7 @@ export async function bootstrapCloudRuntime(
         }),
       }),
       listPending: () => adminOptions.surface.listPending(),
+      reviewOwner: (id,actor) => actor===profile.agent_id ? reviewOwner(id) : undefined,
       reviewLinked: (id,actor) => actor===profile.agent_id ? reviewLinked(id) : undefined,
       reviewPromotion: (id, actor, decision) => actor === profile.agent_id
         ? storeActivity?.approval?.(id)?.["promotion_" + decision] : undefined,
@@ -1980,6 +1997,10 @@ export async function bootstrapCloudRuntime(
               return { status: "failed", error: "Workbench decision authorization was revoked" };
             }
           }
+          if(frozen && Object.hasOwn(frozen,"owner_review") &&
+             (frozen.candidate_id!==lease.candidateId || frozen.decision!==lease.decision || lease.actorId!==profile.agent_id ||
+              typeof frozen.owner_review!=="string" || frozen.owner_review!==reviewOwner(lease.candidateId)?.[lease.decision]))
+            return {status:"failed",error:"Owner request changed after signature"};
           if(frozen && Object.hasOwn(frozen,"linked_review") &&
             (frozen.candidate_id!==lease.candidateId || frozen.decision!==lease.decision ||
              typeof frozen.linked_review!=="string" || frozen.linked_review!==reviewLinked(lease.candidateId)?.[lease.decision]))
