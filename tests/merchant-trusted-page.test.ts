@@ -95,6 +95,81 @@ describe("trusted Workbench top-level pages", () => {
     });
     expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43));
   });
+  it("促销核对页仅接受单笔固定决定，查看页面不会发起审批", async () => {
+    const id = "act_11111111-2222-3333-4444-555555555555";
+    const revision = "a".repeat(64);
+    for (const decision of ["approve","reject"]) {
+      const path = "/merchant/trusted/review?promotion_" + decision + "=" + id + "&revision=" + revision;
+      for(const invalid of [path+"&next=foo",path+"&reject="+id,path.replace("promotion_", "product_"),path.slice(0,-1)])
+        expect((await fetch(base+invalid)).status).toBe(404);
+      const response=await fetch(base+path);
+      expect(response.status).toBe(200);
+      const html=await response.text();
+      expect(html).not.toContain(id);
+      expect(html).not.toContain("innerHTML");
+      const go={disabled:true,onclick:undefined as undefined|(()=>Promise<void>)};
+      const nodes={go,target:{textContent:""},status:{textContent:""}};
+      const calls:Array<{ url:string; body?:string }>=[];
+      let destination="";
+      const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+      script.runInNewContext({
+        window:{}, URLSearchParams, document:{getElementById:(key:keyof typeof nodes)=>nodes[key]},
+        location:{pathname:"/merchant/trusted/review",search:new URL(base+path).search,replace:(v:string)=>{destination=v;}},
+        fetch:async(url:string,opts?:{body?:string})=>{
+          calls.push({url,body:opts?.body});
+          return Response.json(url.endsWith("/session")?{csrf_token:"fixture"}:{request_ref:"wcr_"+"x".repeat(43)});
+        },
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+      expect(calls.map(c=>c.url)).toEqual(["/merchant/api/session"]);
+      expect(go.disabled).toBe(false);
+      await go.onclick!();
+      expect(go.disabled).toBe(true);
+      expect(calls.at(-1)?.url).toBe("/merchant/api/v1/confirmations");
+      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({candidate_id:id,decision,promotion_review:revision});
+      expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43));
+    }
+  });
+
+  it("促销签名只显示原店、商品、阶梯金额、时间及明确决定，拒绝错配和关联群发", async () => {
+    const html=await (await fetch(base+"/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43))).text();
+    const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    for(const mode of ["approve","reject","withdraw","replaced","broadcast","other_money","wrong_revision"]){
+      const decision=mode==="reject"?"reject":"approve";
+      const withdraw=mode==="withdraw";
+      const go={disabled:true,textContent:""};
+      const nodes={go,snapshot:{textContent:""},status:{textContent:""}};
+      const money={currency:mode==="other_money"?"JPY":"CNY",amount_minor:"975"};
+      const snapshot={
+        promotion_review:"c".repeat(64),merchant_id:"shop",candidate_id:"act_1",decision,
+        tool:withdraw?"kiwi_workbench_promotion_withdraw":"kiwi_workbench_promotion_publish",
+        arguments:{promotion_id:"prm_1",expected_revision:mode==="wrong_revision"?9:1,
+          ...(mode==="broadcast"?{broadcast_authorization:{actor_id:"unrelated"}}:{}),reason:"<script>fixture</script>"},
+        preconditions:{status:withdraw?"published":"draft",promotion_id:"prm_1",revision:1,
+          sku_refs:["SKU-A","SKU-B"],starts_at:"2026-12-10T00:00:00Z",ends_at:"2026-12-30T00:00:00Z",
+          rule:withdraw?{kind:"limited_price",unit_price:money}:{kind:"quantity_tiers",tiers:[{min_quantity:3,unit_price:money}]}},
+      };
+      script.runInNewContext({
+        window:{},URLSearchParams,location:{search:"?ref=wcr_"+"x".repeat(43)},
+        document:{ getElementById:(key:keyof typeof nodes)=>nodes[key],querySelector:()=>({textContent:""})},
+        fetch:async(url:string)=>Response.json(url.endsWith("/session")?{}:{
+          candidate_id:mode==="replaced"?"act_2":"act_1",decision,expires_at:"2099-01-01T00:00:00Z",snapshot,
+        }),
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+      if(["approve","reject","withdraw"].includes(mode)){
+        expect(go.disabled).toBe(false);
+        expect(go.textContent).toContain(mode==="approve"?"批准发布促销":withdraw?"批准撤回促销":"拒绝发布促销");
+        expect(nodes.snapshot.textContent).toContain(withdraw?"活动单价 9.75 元":"满 3 件，单价 9.75 元");
+        expect(nodes.snapshot.textContent).toContain("SKU-B");
+        expect(nodes.snapshot.textContent).toContain("2026-12-30");
+        expect(nodes.snapshot.textContent).not.toContain("unrelated");
+      }else{
+        expect(go.disabled).toBe(true);
+        expect(nodes.status.textContent).toContain("促销申请信息不完整");
+      }
+    }
+  });
   it("本人签名前可核对商品变更，金额保留两位小数，不展示授权材料或执行商品标题", async () => {
     const html = await (
       await fetch(base + "/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43))
