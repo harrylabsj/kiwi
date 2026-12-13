@@ -276,6 +276,7 @@ export interface MerchantManagementApiOptions {
   /** 待审批候选（core 命令日志 pending 列表）。 */
   listPending: () => WriteApprovalCandidate[];
   /** Optional read-only check for the owner’s single-product rejection flow. */
+  reviewPromotion?: (id: string, actor: string, decision: "approve" | "reject") => unknown;
   reviewProductRejection?: (id: string, actor: string) => unknown;
   /** 一次性候选确认凭证签发（core 凭证存储；执行层逐项核销）。 */
   mintCandidateConfirmation: (input: {
@@ -2840,12 +2841,21 @@ export function createMerchantManagementApiHandler(
           "actor has no verified WebAuthn credential",
         );
       }
-      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision", "rejection_review"]);
+      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision", "rejection_review", "promotion_review"]);
       const candidateId = requireString(fields["candidate_id"], "candidate_id");
       const decision = requireDecision(fields["decision"]);
       const candidate = options.listPending().find((item) => item.candidate_id === candidateId);
       if (candidate === undefined || candidate.status !== "pending_approval") {
         throw new ManagementError("not_found", `unknown pending candidate: ${candidateId}`);
+      }
+      const promotionReview = fields["promotion_review"];
+      if (Object.hasOwn(fields, "promotion_review")) {
+        if (Object.hasOwn(fields, "rejection_review") || auth.ctx.role !== "owner" ||
+            auth.ctx.authMethod !== "admin-session" || candidate.principal_id !== auth.ctx.actorId ||
+            !(candidate.tool === PROMOTION_TOOLS.publish || candidate.tool === PROMOTION_TOOLS.withdraw) ||
+            typeof promotionReview !== "string" || !/^[a-f0-9]{64}$/.test(promotionReview) ||
+            options.reviewPromotion?.(candidateId, auth.ctx.actorId, decision) !== promotionReview)
+          throw new ManagementError("forbidden", "请回原店核对促销、决定及当前有效期。");
       }
       if (Object.hasOwn(fields, "rejection_review")) {
         const review = fields["rejection_review"];
@@ -2888,6 +2898,7 @@ export function createMerchantManagementApiHandler(
           preconditions: candidate.preconditions,
           risk: candidate.risk,
           candidate_expires_at: candidate.expires_at,
+          ...(promotionReview !== undefined ? { promotion_review: promotionReview } : {}),
           ...(decisionAuthorization !== undefined
             ? { decision_authorization: decisionAuthorization }
             : {}),
@@ -2964,12 +2975,17 @@ export function createMerchantManagementApiHandler(
         authorizeServiceControlCandidate(auth.ctx, candidate);
       if (currentAuthorization !== undefined) {
         const confirmationId = requireString(fields["confirmation_id"], "confirmation_id");
-        const frozen = requireWorkbenchConfirmations().requestProjection({
+        const snapshot = requireWorkbenchConfirmations().requestProjection({
           confirmationId,
           merchantId: auth.ctx.merchantId,
           actorId: auth.ctx.actorId,
-        }).snapshot["decision_authorization"];
-        if (!sameAuthorizationGeneration(frozen, currentAuthorization)) {
+        }).snapshot;
+        if (Object.hasOwn(snapshot, "promotion_review") &&
+            (auth.ctx.role !== "owner" || auth.ctx.authMethod !== "admin-session" ||
+             candidate.principal_id !== auth.ctx.actorId || typeof snapshot.promotion_review !== "string" ||
+             options.reviewPromotion?.(candidateId, auth.ctx.actorId, requireDecision(fields["decision"])) !== snapshot.promotion_review))
+          throw new ManagementError("forbidden", "促销或店主授权已变化，请重新核对。");
+        if (!sameAuthorizationGeneration(snapshot["decision_authorization"], currentAuthorization)) {
           throw new ManagementError(
             "forbidden",
             "broadcast authorization changed after confirmation was created",

@@ -6,6 +6,7 @@ import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
 import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { seedPromotions, verifyPromotionDecisions } from "./fixtures/promotion-decision.mjs";
 import { AdapterTokenStore } from "../dist/workbuddy-adapter/token-store.js";
 import { generateKeyPairSync, randomBytes, createHash, sign } from "node:crypto";
 import {
@@ -456,7 +457,8 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
   return { device, credentialId };
 }
 
-async function signOneDecision({ descriptor, cookie, session, device, credentialId, sequence }) {
+let signatureCounter = 0;
+async function signOneDecision({ descriptor, cookie, session, device, credentialId, expected = 202 }) {
   const post = async (path, value) => {
     const sessionData = await (await session()).json();
     return request("/merchant/api/v1/" + path, {
@@ -486,7 +488,7 @@ async function signOneDecision({ descriptor, cookie, session, device, credential
   const authenticator = Buffer.alloc(37);
   createHash("sha256").update(options.rp_id).digest().copy(authenticator);
   authenticator[32] = 5;
-  authenticator.writeUInt32BE(sequence, 33);
+  authenticator.writeUInt32BE(++signatureCounter, 33);
   const assertion = {
     credential_id: credentialId,
     client_data_json: clientData.toString("base64url"),
@@ -503,7 +505,7 @@ async function signOneDecision({ descriptor, cookie, session, device, credential
     expected_version: descriptor.expected_version,
     assertion,
   });
-  assert.equal(decided.status, 202);
+  assert.equal(decided.status, expected);
 }
 async function rejectOldDraft({
   cookie,
@@ -560,9 +562,10 @@ async function rejectOldDraft({
   const descriptor = await frozen.json();
   assert.equal(descriptor.decision, "reject");
   assert.equal(descriptor.candidate_id, candidate_id);
-  assert.equal(descriptor.snapshot.arguments.changes.title, "未采用的旧标题");
+  assert.equal(descriptor.snapshot.tool, oldDraft.tool);
+  assert.deepEqual(descriptor.snapshot.arguments, oldDraft.arguments);
   assert.deepEqual(await call("status"), first);
-  await signOneDecision({ descriptor, cookie, session, device, credentialId, sequence: 2 });
+  await signOneDecision({ descriptor, cookie, session, device, credentialId });
   const deadline = Date.now() + 16000;
   let receipt;
   do {
@@ -642,7 +645,7 @@ async function declineOldCounter({ pending, queue, cookie, session, bindingRef, 
   assert.equal(frozen.approved_minor, undefined);
   assert.doesNotMatch(JSON.stringify(descriptor), /floor_minor|buyer_message_id|signed_counter/);
   assert.equal(queue.list("pending").length, 1);
-  await signOneDecision({ descriptor, cookie, session, device, credentialId, sequence: 1 });
+  await signOneDecision({ descriptor, cookie, session, device, credentialId });
   const deadline = Date.now() + 16000;
   while (queue.list("pending").length && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -745,6 +748,12 @@ async function rehearse() {
   const cookie = signedIn.headers.get("set-cookie").split(";")[0];
   const session = async () => request("/merchant/api/session", { headers: { cookie } });
   assert.equal((await session()).status, 200);
+  const promotionContext = {
+    Clock: (await load(old, "merchant/clock-safety")).ClockSafetyStore,
+    LegacyPromotions: (await load(old, "merchant/promotion-store")).MerchantPromotionStore,
+    database: join(data,"state.sqlite"), owner, actor, session, request, cookie, origin,
+  };
+  const promotions = await seedPromotions(promotionContext);
   const existing = token(await load(old, "auth/merchant-oauth"), "merchant:read");
   await adapter(existing);
   await stop();
@@ -812,6 +821,17 @@ async function rehearse() {
     preconditions: { sku: "SKU-1", title: "演练商品1" },
     expires_at: new Date(Date.now() + 1800000).toISOString(),
   });
+  const legacyStore = new WriteApprovalCandidateStore({ db: opsDb, principalId: actor, now });
+  const money = { currency:"CNY", amount_minor:"1299", currency_table_version:"kiwi-workbench-currency-v1-2026-09-21" };
+  const oldChanges = [
+    ["kiwi_merchant_prepare_inventory_update", {sku:"SKU-1",stock:19}],
+    ["kiwi_merchant_prepare_listing_change", {sku:"SKU-1",paused:true}],
+    ["kiwi_workbench_product_money_update_exact", {sku:"SKU-1",money,expected_authority_version:1}],
+    ["kiwi_workbench_product_create_exact", {sku:"SKU-3",title:"第三件模拟商品",money,stock:6,expected_authority_version:1}],
+  ].map(([tool,values])=>legacyStore.create({
+    tool,risk:"write_catalog",arguments:values,preconditions:{sku:values.sku,authority_version:1},
+    expires_at:new Date(Date.now()+1800000).toISOString(),
+  }));
   const ops = openMerchantOperationsFacade({ db: opsDb, merchantId: owner, now });
   // The old page can hold duplicate external numbers under different
   // sources. The conversation must never silently pick either result.
@@ -937,9 +957,25 @@ async function rehearse() {
   await check();
   await boot(root, pilot);
   assert.deepEqual(await productDecision.call("status"), productDecision.receipt);
+  assert.equal((await mode(existing)).pilot_status,"pending_approval");
+  const oldChangeReceipts = [];
+  for (const draft of oldChanges) {
+    const decision = await rejectOldDraft({cookie,session,device,credentialId,bindingRef,oldDraft:draft,existing});
+    oldChangeReceipts.push(decision.receipt);
+  }
+  await check();
+  await boot(root,pilot);
+  assert.equal((await mode(existing)).pilot_status,"pending_approval");
+  const checkPromotionRollback = await verifyPromotionDecisions({
+    ...promotionContext, device, credentialId, bindingRef, authorizeAdapter, verifyDesktop, signOneDecision,
+    restart: () => boot(root,pilot),
+  },promotions);
+  await check();
+  await boot(root,pilot);
   assert.equal((await mode(existing)).pilot_status, "desktop_authorization_required");
   const {checkRollback,...resumeDecision}=await verifyResumeDecision({
-    cookie,session,device,credentialId,bindingRef,authorizeAdapter,verifyDesktop,signOneDecision,request,origin,
+    cookie,session,device,credentialId,bindingRef,authorizeAdapter,verifyDesktop,
+    signOneDecision,request,origin,
     restart:()=>boot(root,pilot),
   });
   await check();
@@ -1261,6 +1297,11 @@ async function rehearse() {
   const reverted = new DatabaseSync(join(data, "state.sqlite"), { readOnly: true });
   try {
     assert.equal(checkRollback(reverted),true);
+    assert.equal(checkPromotionRollback(reverted),true);
+    for (const receipt of oldChangeReceipts) {
+      const decisions = reverted.prepare("SELECT operation_id FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=? AND decision='reject'").all(owner,receipt.candidate_id);
+      assert.deepEqual(decisions.map(row=>row.operation_id),[receipt.operation_id]);
+    }
     const retainedLines = reverted
       .prepare("SELECT line_id,sku,quantity,amount_minor FROM order_lines_v2 WHERE record_id=?")
       .all(entered.record_id);
@@ -1378,6 +1419,8 @@ async function rehearse() {
       baseline: "0.12.43",
       weixin,
       weixin_cutover: weixinCutover,
+      retained_old_product_decisions: oldChangeReceipts.length + 1,
+      promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},
       resume_decision: {...resumeDecision,rollback_verified:true},
       commit: baseline,
       candidate: read(join(root, "package.json")).version,

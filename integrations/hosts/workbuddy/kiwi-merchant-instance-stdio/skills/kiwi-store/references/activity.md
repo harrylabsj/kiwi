@@ -18,7 +18,7 @@
 - ambiguous 表示不同来源或账户中有同号记录。仅在商家明确来源时按原单号增加 evidence_source，可选 manual_report、csv_import 或 external_verified。仍不唯一时不要猜测。not_found 仅表示在本店所查范围未找到，unknown 表示结果待核实。查询失败不得通过再登记来试错。
 - 已有经营查询及登记两项权限时，手工登记后自动回查。readback 为 verified 时可报告登记成功。遇到 ORDER_RECEIPT_MISMATCH、CHECK_ORIGINAL_RECORD 或回执内容冲突时停止并核对原记录。查单不会改订单、收款、退款或发货。
 
-## 查一笔审批，拒绝旧商品变更
+## 查一笔审批和处理原申请
 
 先用 activity approvals 区分经营变更与买家还价。根据商家所指事项和上下文定位唯一的原申请。多笔同类事项时按时间及类型澄清，不猜测目标，不要求商家手抄内部编号。列表只含仍在等待的事项，从列表消失不能证明执行成功。买家还价另按接待与审批说明处理。
 
@@ -27,6 +27,14 @@
 - status 只读原申请。candidate_status 为 pending_approval 表示候选仍待处理。已经有 operation_status 时优先说明执行进度。accepted 或 running 只说明签名决定已受理或在执行。只有 succeeded 且决定 reject 对应 rejected、approve 对应 executed 时才说明后台已完成。failed、unknown、过期或无匹配回执时不推定已执行，不重复提交。
 - review_rejection 只用于店主明确要求拒绝单笔旧商品资料、新建、库存、价格或上下架申请。收到 awaiting_owner 时只向本人提供原店 owner_url，核对商品和变更，使用已登记设备签名。会话不得代为登录、点击或签名。签名后按同一编号用 status 复查。不开启批量拒绝，不能为了切换入口清空申请。
 - 旧申请可能针对不同的商品数据源，不能在会话里批准并覆盖现有商品。希望保留时不操作。若商家要修改现有商品，单独核对本店当前商品和版本，按新的明确意图办理。
+
+### 待审批的促销发布或撤回
+
+仅处理本店已经存在且不含群发的促销待审。先用 status 查原单并按 tool 末尾区分 promotion_publish（申请发布促销）与 promotion_withdraw（申请撤回促销）。要停止正在生效的促销，须有对应的撤回申请。拒绝发布申请和批准撤回申请含义不同。多笔匹配时先澄清时间和操作，不猜编号，不批量清空。
+
+- 仅当店主明确要求批准或拒绝指定的原申请时，用 `approval` 的 `review_promotion_approval` 或 `review_promotion_rejection`，标准输入仍只传 action 和原 candidate_id。会话不改活动规则、价格和有效期，不接受聊天提供的跳转地址。
+- awaiting_owner 只代表可由店主本人核对。只向本人提供当前原店返回的 owner_url，由本人登录核对商品、单价、数量门槛、起止时间和决定后在已登记设备签名。不能代签，不能把打开页面、口头同意或签名受理当作促销已生效。按原单用 status 查执行结果。批准发布后仍须区分尚未开始、正在生效和已结束。
+- PROMOTION_CLOCK_UNVERIFIED 表示原店时间尚未核实，PROMOTION_ENDED 表示活动已结束，PROMOTION_BROADCAST_PENDING 表示仍有关联群发。PROMOTION_REVIEW_UNAVAILABLE 表示暂时无法核对本次决定。保留原单，不擅自改成拒绝或新建申请。
 
 ## 商品经营计划和内部待办
 

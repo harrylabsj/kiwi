@@ -29,11 +29,11 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (
       url.pathname === "/merchant/trusted/review" &&
-      /^\?reject=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
+      /^\?(?:reject|promotion_approve|promotion_reject)=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
         url.search,
       )
     ) {
-      writePage(res, nonce, renderProductRejectionPage(nonce));
+      writePage(res, nonce, url.searchParams.has("reject") ? renderProductRejectionPage(nonce) : renderPromotionReviewPage(nonce));
       return;
     }
     if (url.pathname === "/merchant/trusted/confirm") {
@@ -140,6 +140,29 @@ go.onclick=async()=>{
   );
 }
 
+function renderPromotionReviewPage(nonce: string): string {
+  return shell(
+    nonce,
+    "核对促销申请",
+    `<h1>核对一笔促销申请</h1><p class="warn">打开页面不会提交决定。请先查看原申请的商品、价格和时段，再由本人决定是否签名。</p>
+    <p id="target"></p><button id="go" disabled>查看原促销申请</button>`,
+    `const args=new URLSearchParams(location.search);
+const decision=args.has('promotion_approve')?'approve':'reject';
+const id=args.get('promotion_'+decision),revision=args.get('revision'),go=document.getElementById('go');
+document.getElementById('target').textContent=(decision==='approve'?'拟批准':'拟拒绝')+' · 申请编号 '+id;
+session().then(()=>{go.disabled=false;show('尚未提交决定');}).catch(()=>show('请登录原店后继续'));
+go.onclick=async()=>{
+ go.disabled=true;
+ try{
+   const s=await session();
+   const item=await post('/merchant/api/v1/confirmations',{candidate_id:id,decision,promotion_review:revision},s.csrf_token);
+   if(typeof item.request_ref!=='string'||!/^wcr_[A-Za-z0-9_-]{43}$/.test(item.request_ref))throw Error();
+   location.replace('/merchant/trusted/confirm?ref='+item.request_ref);
+ }catch{show('请返回会话核对原店、促销状态、服务时间和可信设备。尚未提交决定。');}
+};`,
+  );
+}
+
 function renderConfirmationPage(nonce: string): string {
   return shell(
     nonce,
@@ -161,6 +184,40 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
    '商品 '+a.sku,'数量 '+a.quantity+' '+(a.unit||'单位待核对'),'买家还价 '+yuan(a.buyer_offer_minor)];
  if(approve)lines.push('批准单价 '+yuan(a.approved_minor),'商品小计 '+yuan(a.subtotal_minor)+'（不含额外费用）');
  lines.push(legacy&&a.expires_at===null?'旧记录未注明到期时间':'还价到期 '+new Date(a.expires_at).toLocaleString('zh-CN'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
+ document.getElementById('snapshot').textContent=lines.join('\\n');
+}else if(Object.hasOwn(snapshot,'promotion_review')){
+ const publish=snapshot.tool==='kiwi_workbench_promotion_publish';
+ const a=snapshot.arguments,p=snapshot.preconditions,approve=projection.decision==='approve';
+ const check=(v)=>{if(!v)throw Error('促销申请信息不完整，请回原店核对。');};
+ check((publish||snapshot.tool==='kiwi_workbench_promotion_withdraw')&&(approve||projection.decision==='reject')&&
+   snapshot.decision===projection.decision&&snapshot.candidate_id===projection.candidate_id&&
+   a&&p&&a.promotion_id===p.promotion_id&&a.expected_revision===p.revision&&Number.isSafeInteger(p.revision)&&
+   !Object.hasOwn(a,'broadcast_authorization')&&p.status===(publish?'draft':'published')&&
+   Array.isArray(p.sku_refs)&&p.sku_refs.length&&p.sku_refs.every(s=>typeof s==='string'&&s.trim())&&
+   Date.parse(p.ends_at)>Date.parse(p.starts_at));
+ const title=(approve?'批准':'拒绝')+(publish?'发布促销':'撤回促销');
+ const yuan=(money)=>{
+   check(money?.currency==='CNY'&&typeof money.amount_minor==='string'&&/^[0-9]{1,16}$/.test(money.amount_minor));
+   const cents=BigInt(money.amount_minor);
+   return (cents/100n).toString()+'.'+String(cents%100n).padStart(2,'0')+' 元';
+ };
+ const lines=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,'促销编号 '+p.promotion_id+' · 版本 '+p.revision,
+   '商品编号 '+p.sku_refs.map(s=>JSON.stringify(s)).join('、'),'开始 '+p.starts_at,'结束 '+p.ends_at];
+ if(p.rule?.kind==='limited_price')lines.push('活动单价 '+yuan(p.rule.unit_price));
+ else {
+   check(p.rule?.kind==='quantity_tiers'&&Array.isArray(p.rule.tiers)&&p.rule.tiers.length);
+   let previous=0;
+   for(const tier of p.rule.tiers){
+     check(Number.isSafeInteger(tier.min_quantity)&&tier.min_quantity>previous);
+     previous=tier.min_quantity;
+     lines.push('满 '+previous+' 件，单价 '+yuan(tier.unit_price));
+   }
+ }
+ if(a.reason)lines.push('申请说明 '+JSON.stringify(a.reason));
+ lines.push('确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
+ document.querySelector('h1').textContent=title;
+ document.querySelector('.warn').textContent=approve?'执行成功后会改变本店适用的促销规则。不会群发或代客下单。':'仅拒绝这笔申请，原促销状态保持不变。';
+ document.getElementById('go').textContent='签名并'+title;
  document.getElementById('snapshot').textContent=lines.join('\\n');
 }else if(snapshot.tool==='kiwi_workbench_service_resume'){
  if(!['approve','reject'].includes(projection.decision)||snapshot.candidate_id!==projection.candidate_id||

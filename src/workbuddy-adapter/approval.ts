@@ -7,7 +7,7 @@ type Store = {
   ensureToken(): Promise<{ scope: string[] }>;
   clientFor(): Promise<Pick<FixedInstanceMcpClient, "listTools" | "callTool">>;
 };
-// Both actions only read. Only the original authenticated owner page may
+// All actions here only read. Only the original authenticated owner page may
 // create a confirmation, and only a signed decision can reach the worker.
 export async function runApproval(
   store: Store,
@@ -19,7 +19,10 @@ export async function runApproval(
   if (
     !input ||
     Object.keys(input).sort().join() !== "action,candidate_id" ||
-    (input.action !== "status" && input.action !== "review_rejection") ||
+    (input.action !== "status" &&
+      input.action !== "review_rejection" &&
+      input.action !== "review_promotion_approval" &&
+      input.action !== "review_promotion_rejection") ||
     typeof input.candidate_id !== "string" ||
     !new RegExp(candidatePattern).test(input.candidate_id)
   )
@@ -76,6 +79,9 @@ export async function runApproval(
     if (operation_status !== undefined || operation_id !== undefined || decision !== undefined) {
       if (
         reject_review !== undefined ||
+        item.promotion_approve !== undefined ||
+        item.promotion_reject !== undefined ||
+        item.promotion_hold !== undefined ||
         typeof operation_id !== "string" ||
         !/^wop_[a-f0-9]{32}$/.test(operation_id) ||
         (decision !== "approve" && decision !== "reject") ||
@@ -87,7 +93,43 @@ export async function runApproval(
         return unknown;
       return { status: "verified", ...result, operation_id, operation_status, decision };
     }
-    if (input.action === "status") return { status: "verified", ...result };
+    const hold = item.promotion_hold;
+    if (
+      hold !== undefined &&
+      (typeof hold !== "string" ||
+        !["PROMOTION_CLOCK_UNVERIFIED", "PROMOTION_ENDED", "PROMOTION_BROADCAST_PENDING"].includes(
+          hold,
+        ) ||
+        candidate_status !== "pending_approval" ||
+        tool !== "kiwi_workbench_promotion_publish" ||
+        risk !== "promotion_publish" ||
+        item.promotion_approve !== undefined)
+    )
+      return unknown;
+    if (input.action === "status")
+      return { status: "verified", ...result, ...(hold ? { promotion_hold: hold } : {}) };
+    if (
+      input.action === "review_promotion_approval" ||
+      input.action === "review_promotion_rejection"
+    ) {
+      const decision = input.action === "review_promotion_approval" ? "approve" : "reject";
+      if (decision === "approve" && hold) return { status: "blocked", code: hold };
+      const revision = item["promotion_" + decision];
+      if (
+        candidate_status !== "pending_approval" ||
+        Date.parse(expires_at) <= Date.now() ||
+        risk !== "promotion_publish" ||
+        reject_review !== undefined ||
+        !["kiwi_workbench_promotion_publish", "kiwi_workbench_promotion_withdraw"].includes(tool) ||
+        typeof revision !== "string" ||
+        !/^[a-f0-9]{64}$/.test(revision)
+      )
+        return { status: "blocked", code: "PROMOTION_REVIEW_UNAVAILABLE" };
+      const url = new URL("/merchant/trusted/review", binding.instanceOrigin);
+      url.searchParams.set("promotion_" + decision, candidate_id);
+      url.searchParams.set("revision", revision);
+      return { status: "awaiting_owner", ...result, decision, owner_url: url.href };
+    }
     if (
       candidate_status !== "pending_approval" ||
       Date.parse(expires_at) <= Date.now() ||

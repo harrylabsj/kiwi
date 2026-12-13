@@ -478,17 +478,6 @@ export async function assembleMerchantRuntime(
     principalId: principal.principal_id,
     now,
   });
-  // Retain only candidates whose execution path can actually be rebuilt.
-  // A service request is still pending until its owner signs a decision.
-  const canResume = options.receptionControl === true && options.extraExecutors?.some(
-    executor => executor.tool === SERVICE_CONTROL_TOOLS.resume && executor.requiresCommittedDecision === true,
-  );
-  for (const candidate of approvals.listPending()) {
-    if (candidate.tool === "draft_product_change") continue;
-    if (canResume && candidate.tool === SERVICE_CONTROL_TOOLS.resume && candidate.risk === "service_resume") continue;
-    approvals.expireCandidate(candidate.candidate_id);
-  }
-
   // merchantClient：fake provider 走离线 Fake，否则真实网关（同 kernel-builder）。
   let merchantClient: MerchantClient;
   if (isFakeProvider(profile)) {
@@ -604,6 +593,25 @@ export async function assembleMerchantRuntime(
       }),
     };
   })();
+  const extraExecutors = [
+    ...createExactProductExecutors({ merchantId: profile.owner_id, client: merchantClient }),
+    ...createInventoryExecutors({ merchantId: profile.owner_id, client: merchantClient }),
+    ...createListingExecutors({ merchantId: profile.owner_id, client: merchantClient }),
+    ...(options.extraExecutors ?? []),
+  ];
+  // Keep the original pending records for signed decisions that can be rebuilt.
+  // A restart neither authorizes them nor clears blockers to the chat pilot.
+  const recoverable = new Map(extraExecutors
+    .filter(e => e.requiresCommittedDecision === true && e.risk !== undefined)
+    .map(e => [e.tool, e.risk]));
+  for (const candidate of approvals.listPending()) {
+    if (candidate.tool === "draft_product_change") continue;
+    const enabled = candidate.tool === SERVICE_CONTROL_TOOLS.resume
+      ? options.receptionControl === true
+      : options.requireCommittedProductDecisions === true;
+    if (enabled && candidate.risk && recoverable.get(candidate.tool) === candidate.risk) continue;
+    approvals.expireCandidate(candidate.candidate_id);
+  }
   const service = new MerchantCoreService({
     profile,
     merchantClient,
@@ -638,12 +646,7 @@ export async function assembleMerchantRuntime(
     ...(rfqStack !== undefined
       ? { rfq: { service: rfqStack.service, executors: rfqStack.executors } }
       : {}),
-    extraExecutors: [
-      ...createExactProductExecutors({ merchantId: profile.owner_id, client: merchantClient }),
-      ...createInventoryExecutors({ merchantId: profile.owner_id, client: merchantClient }),
-      ...createListingExecutors({ merchantId: profile.owner_id, client: merchantClient }),
-      ...(options.extraExecutors ?? []),
-    ],
+    extraExecutors,
     ...(options.requireCommittedProductDecisions === true
       ? { requireCommittedProductDecisions: true }
       : {}),
