@@ -63,7 +63,12 @@ describe("WorkBuddy 商家端询价验收", () => {
         binding:{merchant_id:"merchant",agent_id:"cagt_test",runtime_origin:origin,key_id:"kid",binding_id:"binding"},
       },{listing_id:"lst_1",sku:"SKU-1",checked_at:new Date().toISOString(),search:"found",inquiry:"not_sent"},
       (id,sender) => { if (own) registry.reserve(id,sender); return true; });
-      expect(await check(true)).toMatchObject({inquiry:"received",receipt:expect.any(String)});
+      const result = await check(true);
+      expect(result.inquiry).toBe("received");
+      expect(result.receipt).toEqual(expect.any(String));
+      // 测试商品受报价底线约束；只展示商家实际回复，不从私有资料合成单价。
+      expect(result.reply_text?.includes("非约束性信息")).toBe(true);
+      expect(result.reply_text?.includes("2.50")).toBe(false);
       expect(readProduct).toHaveBeenCalledWith("SKU-1");
       expect(inquiries).not.toHaveBeenCalled();
       expect((await check(false)).inquiry).toBe("received");

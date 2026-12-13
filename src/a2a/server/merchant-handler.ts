@@ -263,6 +263,71 @@ export function buyerMessageForAdvisor(
 
 export { applyDiscountPercentMinor } from "../../merchant-core/public-discount.js";
 
+/** SKU 覆盖全局；无法精确换算不能放行。 */
+export function merchantFloorMinor(mp: MerchantPolicy | undefined, sku: string): number | null {
+  const floorValue = mp?.price_floors?.[sku] ?? mp?.min_unit_price_private;
+  if (floorValue === undefined) return 0;
+  const conv = losslessToMinorUnits(floorValue, 2);
+  return conv.lossless ? conv.amount_minor : null;
+}
+
+/**
+ * 商品事实闸门（T046）：数据过期或数量超过可得库存 → 明确不可报价。
+ * 设计 §10.1：「数据到期后停止相关自动报价或注明需人工确认，不把库存未知
+ * 说成有货」。**不在这里做任何兜底定价**（演示价已在配置层被云端拒绝）。
+ */
+export function merchantFactsUnusable(
+  facts: { valid_until?: string; stock?: number },
+  quantity: number,
+  now: () => string,
+): boolean {
+  if (facts.valid_until !== undefined) {
+    const until = Date.parse(facts.valid_until);
+    if (!Number.isFinite(until) || until <= Date.parse(now())) return true;
+  }
+  if (facts.stock !== undefined && quantity > facts.stock) return true;
+  return false;
+}
+
+const clampToBounds = (minor: number, floor: number, list: number): number =>
+  Math.min(list, Math.max(minor, floor));
+
+/** 仅判断自动响应与人工审核分界，不查询、消费或创建任何授权。 */
+export function merchantCounterDecision(input: {
+  priceMinor: number;
+  publicBoundMinor: number;
+  buyerCounterMinor: number | undefined;
+  floorMinor: number;
+  promotionMinor: number | undefined;
+  skuDiscountConfigured: boolean;
+}) {
+  const { priceMinor, publicBoundMinor, buyerCounterMinor, floorMinor, promotionMinor, skuDiscountConfigured } = input;
+  // 确定性（无 LLM）：买家还价只在**公开折扣边界**内响应——
+  // 边界 = list×(1-max_auto_discount_percent)，是公开策略值；
+  // 高于 list 压到 list，低于公开边界抬到公开边界。
+  // 关键：绝不把还价 clamp 到私有底价再回给买家（那样一次极低还价
+  // 即可探出底价精确值，T045）。
+  const policyResponsiveMinor =
+    typeof buyerCounterMinor === "number" && Number.isFinite(buyerCounterMinor)
+      ? clampToBounds(buyerCounterMinor, publicBoundMinor, priceMinor)
+      : priceMinor;
+  const policyResponsiveMinorFinal =
+    promotionMinor !== undefined
+      ? Math.min(policyResponsiveMinor, promotionMinor)
+      : policyResponsiveMinor;
+  // 买家还价低于公开边界：仅在商家为该 SKU 显式配置了 SKU 级折扣
+  // （sku_max_discount_percent）且私有底价低于公开边界时，视为可谈区间，
+  // 转店主审批；其他商家保持旧的 clamp 行为，避免改变默认磋商语义。
+  const belowPublicBound =
+    skuDiscountConfigured &&
+    floorMinor > 0 &&
+    floorMinor < publicBoundMinor &&
+    typeof buyerCounterMinor === "number" &&
+    Number.isFinite(buyerCounterMinor) &&
+    buyerCounterMinor < publicBoundMinor;
+  return { policyResponsiveMinorFinal, requiresApproval: belowPublicBound || policyResponsiveMinorFinal < floorMinor };
+}
+
 export type QuoteHistoryAccess = Pick<QuoteHistoryStore, "checkActive" | "queryHistory"> & {
   applyDelegation(input: Parameters<QuoteHistoryStore["applyDelegation"]>[0]): unknown;
   indexOffer(input: Parameters<QuoteHistoryStore["indexOffer"]>[0]): unknown;
@@ -1745,13 +1810,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
        *  未报数量沿用 MERCHANT_QUANTITY 缺省口径（不变）。 */
       const invalidQuantity = (raw: unknown): boolean =>
         (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw <= 0);
-      const floorMinorForSku = (sku: string): number | null => {
-        const mp = policyOf();
-        const floorValue = mp?.price_floors?.[sku] ?? mp?.min_unit_price_private;
-        if (floorValue === undefined) return 0;
-        const conv = losslessToMinorUnits(floorValue, 2);
-        return conv.lossless ? conv.amount_minor : null;
-      };
+      const floorMinorForSku = (sku: string) => merchantFloorMinor(policyOf(), sku);
       /** 权威交期（V2 §8.5 P0-1）：配置了 merchant_policy.delivery_lead_days 才
        *  报具体 delivery_before（报价时间+天数，动态计算不过期）；未配置 → undefined，
        *  terms 省略 delivery_before（明确未知）。 */
@@ -1804,17 +1863,6 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           return undefined;
         }
       };
-      /** 买家还价（major→minor；KNP 里 buyer counter 的 unit_price）。 */
-      const clampToBounds = (minor: number, floor: number, list: number): number =>
-        Math.min(list, Math.max(minor, floor));
-      /**
-       * 对买家可见的**自动折扣边界**（公开策略值：max_auto_discount_percent）。
-       *
-       * 安全要点（T045「不泄露底价」）：商家对买家的任何报价都必须 clamp 到
-       * **公开边界**而不是 clamp 到私有底价——把还价 clamp 到底价再回给买家，
-       * 等于一次极低还价即可探出私有底价（一次探测即泄露精确值）。
-       * 私有底价只用来判断「这个价能不能自动报」，绝不出现在返回的条款里。
-       */
       /**
        * 运行中规则的摘要（T047）：接受成交前必须重验——商家改了规则/促销/底价后，
        * 旧 conditional 的许可即失效，不能按旧价成交（设计 §10.2「审批时商品/规则
@@ -1833,22 +1881,8 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           currency: facts.currency,
         } as never);
 
-      /**
-       * 商品事实闸门（T046）：数据过期或数量超过可得库存 → 明确不可报价。
-       * 设计 §10.1：「数据到期后停止相关自动报价或注明需人工确认，不把库存未知
-       * 说成有货」。**不在这里做任何兜底定价**（演示价已在配置层被云端拒绝）。
-       */
-      const factsUnusable = (
-        facts: { valid_until?: string; stock?: number },
-        quantity: number,
-      ): boolean => {
-        if (facts.valid_until !== undefined) {
-          const until = Date.parse(facts.valid_until);
-          if (!Number.isFinite(until) || until <= Date.parse(now())) return true;
-        }
-        if (facts.stock !== undefined && quantity > facts.stock) return true;
-        return false;
-      };
+      const factsUnusable = (facts: ResolvedProductFacts, quantity: number) =>
+        merchantFactsUnusable(facts, quantity, now);
 
       const snapshotFor = (sku: string, quantity: number, product: ResolvedProductFacts, promotion: Record<string, unknown>): QuoteSourceSnapshot => ({ ...product, sku, quantity, policy_digest: policyDigest(), promotion });
       const quoteValidity = (product: ResolvedProductFacts, promotionEnd?: string) => {
@@ -2350,37 +2384,17 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             return declineReply("temporarily_unavailable");
           }
           if (authorityPromotion.kind === "invalid") return declineReply("approval_required");
-          // 确定性（无 LLM）：买家还价只在**公开折扣边界**内响应——
-          // 边界 = list×(1-max_auto_discount_percent)，是公开策略值；
-          // 高于 list 压到 list，低于公开边界抬到公开边界。
-          // 关键：绝不把还价 clamp 到私有底价再回给买家（那样一次极低还价
-          // 即可探出底价精确值，T045）。
           const counterPolicy = policyOf();
-          const publicBoundMinor = publicDiscountBoundMinor(priceMinor, sku,counterPolicy,quantity);
-          const policyResponsiveMinor =
-            typeof buyerCounterMinor === "number" && Number.isFinite(buyerCounterMinor)
-              ? clampToBounds(buyerCounterMinor, publicBoundMinor, priceMinor)
-              : priceMinor;
-          const policyResponsiveMinorFinal =
-            authorityPromotion.kind === "applied"
-              ? Math.min(policyResponsiveMinor, authorityPromotion.priceMinor)
-              : policyResponsiveMinor;
-          // 买家还价低于公开边界：仅在商家为该 SKU 显式配置了 SKU 级折扣
-          // （sku_max_discount_percent）且私有底价低于公开边界时，视为可谈区间，
-          // 转店主审批；其他商家保持旧的 clamp 行为，避免改变默认磋商语义。
-          const skuDiscountConfigured =
-            policyOf()?.sku_max_discount_percent?.[sku] !== undefined;
-          const belowPublicBound =
-            skuDiscountConfigured &&
-            floorMinor > 0 &&
-            floorMinor < publicBoundMinor &&
-            typeof buyerCounterMinor === "number" &&
-            Number.isFinite(buyerCounterMinor) &&
-            buyerCounterMinor < publicBoundMinor;
+          const publicBoundMinor = publicDiscountBoundMinor(priceMinor, sku, counterPolicy, quantity);
+          const { policyResponsiveMinorFinal, requiresApproval } = merchantCounterDecision({
+            priceMinor, publicBoundMinor, buyerCounterMinor, floorMinor,
+            promotionMinor: authorityPromotion.kind === "applied" ? authorityPromotion.priceMinor : undefined,
+            skuDiscountConfigured: counterPolicy?.sku_max_discount_percent?.[sku] !== undefined,
+          });
           // B2：只在需要人工审核的区间尝试消费授权。已签名买家重试同一还价时，
           // 在队列锁内处理等待/终态/消费，避免重排队或覆盖刚批准的授权。
           let approved;
-          if (belowPublicBound || policyResponsiveMinorFinal < floorMinor) {
+          if (requiresApproval) {
             const approvals = options.negotiationApprovals;
             const input = {
               negotiation_id: negotiationId,

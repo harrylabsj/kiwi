@@ -549,6 +549,17 @@
       "bundle_mode": "candidate-source"
     },
     {
+      "kind": "skill",
+      "id": "os_32c612d72d2c3bcd",
+      "name": "Kiwi商品导入表整理",
+      "platform_version": "0.3.3",
+      "observed_state": "Local candidate only. Not submitted to WorkBuddy.",
+      "source": "kiwi-merchant-buddy/skills/candidate-archives/kiwi-product-import/0.3.3",
+      "source_version": "0.3.3",
+      "mapping": "Keep trial quantity in the private draft and handoff only, separate from product rows and URLs. Published 0.3.1 and existing expert bindings remain unchanged.",
+      "bundle_mode": "candidate-source"
+    },
+    {
       "kind": "expert",
       "id": "oe_eee5ab6349f00203",
       "name": "开通顾问",

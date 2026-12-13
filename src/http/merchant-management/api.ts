@@ -62,8 +62,10 @@ import {
   ProductTableError,
   productTableDigest,
   type CloudProductRecord,
+  type CloudProductSourceHandle,
   type CloudProductTable,
 } from "../../cloud/product-source.js";
+import { parseStaffCheck, runStaffCheck } from "./staff-check.js";
 import {
   convertTabularImport,
   renderImportTemplateCsv,
@@ -296,6 +298,8 @@ export interface MerchantManagementApiOptions {
   policy?: () => { version: number; digest: string } | undefined;
   /** 公开商品分页投影（真实商品源接入属 BD-03；缺省 → 503，不伪造空目录）。 */
   products?: (query: PageQuery) => Promise<MerchantProductPage>;
+  /** 仅本实例文件商品源，刻意不给演练传入联网的 getProduct。 */
+  fileStaffCheck?: Pick<CloudProductSourceHandle, "list" | "describeSku">;
   /**
    * 商品导入落盘通道（配置 KIWI_CLOUD_PRODUCTS_FILE 后可用；缺省 → 503）。
    * currentTable 供预览与 CAS 基准；commit 必须**原子**（temp+rename，
@@ -719,6 +723,10 @@ export function createMerchantManagementApiHandler(
         }
         if (rest === "/channels/weixin" || rest.startsWith("/channels/weixin/")) {
           await routeWeixin(req, res, method, rest);
+          return;
+        }
+        if (rest === "/staff-check" && method !== "POST") {
+          writeJson(res, 405, errorBody("invalid_input", "请使用 POST。"), { allow: "POST", "x-request-id": requestId });
           return;
         }
         if (method === "GET") {
@@ -1900,6 +1908,40 @@ export function createMerchantManagementApiHandler(
     requestId: string,
     url: URL,
   ): Promise<void> {
+    if (rest === "/staff-check") {
+      const owner = () => {
+        const auth = requireActor(req);
+        assertWriteGuards(req, auth.sessionId);
+        authorizeOrThrow(auth.ctx, "products:read");
+        if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "仅店主可演练店员接待。");
+        return auth.ctx;
+      };
+      const actor = owner();
+      if (url.search !== "") throw new ManagementError("invalid_input", "体检不接受查询参数。");
+      const source = options.fileStaffCheck;
+      if (!source || !options.policyCurrent || !options.workbenchPromotions) {
+        throw new ManagementError("unavailable", "仅支持本店文件商品源及本地报价规则。");
+      }
+      const input = parseStaffCheck(await readJsonBody(req, 2048).catch(() => {
+        throw new ManagementError("invalid_input", "请提交有效且不超过 2 KB 的体检参数。");
+      }));
+      const latest = owner();
+      if (latest.actorId !== actor.actorId || latest.generation !== actor.generation) {
+        throw new ManagementError("conflict", "管理权限已变更，请刷新后重试。");
+      }
+      try {
+        const result = runStaffCheck({
+          ...input, source, merchantId: actor.merchantId, checkedAt: now().toISOString(),
+          accepting: options.serviceState.gateCheck().accepting,
+          policy: options.policyCurrent(), promotions: options.workbenchPromotions,
+        });
+        writeJson(res, 200, result, { "x-request-id": requestId });
+      } catch (error) {
+        if (error instanceof ManagementError) throw error;
+        throw new ManagementError("unavailable", "本店商品资料或规则暂不可读取。");
+      }
+      return;
+    }
     if (rest === "/runtime/display-name") {
       const auth = requireActor(req);
       assertWriteGuards(req, auth.sessionId);
