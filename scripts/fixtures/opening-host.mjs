@@ -34,14 +34,20 @@ function inventory(root, paths) {
     ),
   };
 }
+export async function openingFactory() {
+  return process.env.KIWI_TEST_OPENING_HOST
+    ? (await import(pathToFileURL(process.env.KIWI_TEST_OPENING_HOST).href)).createOpeningHost
+    : createOpeningHost;
+}
+export const fixtureScope = hash("temporary-owner");
+
 export async function hostFixture(
   root,
   origin = "https://kiwi-fixture.app.workbuddy.host",
   runtimeProgram,
+  providers = {},
 ) {
-  const create = process.env.KIWI_TEST_OPENING_HOST
-    ? (await import(pathToFileURL(process.env.KIWI_TEST_OPENING_HOST).href)).createOpeningHost
-    : createOpeningHost;
+  const create = await openingFactory();
   const workspace = join(root, "application"),
     privateDir = join(root, "owner"),
     source = join(root, "package");
@@ -60,7 +66,7 @@ export async function hostFixture(
     version: manifest.runtime_version,
     placeholderSha256,
   };
-  const accountScope = hash("temporary-owner");
+  const accountScope = fixtureScope;
   const app = { appId, origin, accountScope, persistentStorage: true, a2a: true, newStore: true };
   const deployed = {
     appId,
@@ -73,7 +79,7 @@ export async function hostFixture(
   const custody = [];
   const desktopDir = join(root, "desktop");
   mkdirSync(desktopDir, { recursive: true, mode: 0o700 });
-  const providers = {
+  Object.assign(providers, {
     desktopDir,
     workspace,
     privateDir,
@@ -111,7 +117,7 @@ export async function hostFixture(
     startAdapter: () => {
       throw Error("no adapter");
     },
-  };
+  });
   const open = () => create(providers);
   function place(prepared) {
     assert.equal(prepared.status, "prepared");

@@ -34,7 +34,7 @@ import {
 import { tmpdir } from "node:os";
 import { developmentProgram, installCloud, startCloud } from "./fixtures/installed-cloud.mjs";
 import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
-import { hostFixture } from "./fixtures/opening-host.mjs";
+import { fixtureScope, hostFixture, openingFactory } from "./fixtures/opening-host.mjs";
 import { aggregate, sha256 } from "./lib/npm-shipping.mjs";
 import { namedWorkbook } from "./fixtures/worksheet-selection.mjs";
 import { singleSheetXlsx } from "../dist/fs/office-xml.js";
@@ -1044,7 +1044,52 @@ async function run() {
     console.log(JSON.stringify({result:"PASS", upgraded_excel:evidence, ...counts()}));
     return;
   }
-  const host = await hostFixture(root, origin, developmentProgram);
+  const csv = process.argv.includes("--csv");
+  const workbook = join(root, csv ? "private-local.csv" : "private-local.xlsx");
+  const multiSheet = process.argv.includes("--named-worksheet");
+  const worksheet = "春季 & 新品";
+  assert.ok(!csv || !multiSheet);
+  writeFileSync(
+    workbook,
+    csv ? "\uFEFF商品名称,单价,成本\r\n\r\n\r\n" + title + ',29.90,"私有采购,禁止上传"\r\n' :
+    (multiSheet ? namedWorkbook : singleSheetXlsx)(
+      multiSheet ? worksheet : "商品",
+      '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>' +
+        title +
+        '</t></is></c><c r="B4"><v>29.90</v></c><c r="C4"><v>12.73</v></c></row></sheetData></worksheet>',
+    ),
+  );
+  const direct = process.argv.includes("--excel-direct");
+  const useForm = direct || process.argv.includes("--excel-form");
+  let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
+  const providers = {};
+  let reservation;
+  if (process.argv.includes("--preflight")) {
+    assert.ok(process.argv.includes("--recovery-proof") && process.argv.includes("--inline-receipt"));
+    providers.verifiedAccountStores = async () => ({
+      accountScope: fixtureScope,
+      storeInventory: {
+        scope:"account", complete:true, existingStores:0, accountScope:fixtureScope,
+        catalog:{accountScope:fixtureScope,...await ownerAccount.lookup()},
+      },
+    });
+    const host = (await openingFactory())(providers);
+    if (multiSheet) {
+      const ambiguous = await host.preflightStore({ storeName:shop, workbook });
+      assert.equal(ambiguous.code, "WORKSHEET_REQUIRED");
+      assert.equal(ambiguous.openReservedStore, undefined);
+    }
+    reservation = await host.preflightStore({
+      storeName:shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(reservation)), {status:"ready_for_reservation",uploaded:false});
+    assert.equal(existsSync(join(root,"application")), false);
+    assert.equal(existsSync(desktop), false);
+    assert.equal(existsSync(join(root,"owner")), false);
+    assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
+    console.log("PASS preflight completed before simulated application reservation or desktop writes");
+  }
+  const host = await hostFixture(root, origin, developmentProgram, providers);
   if (process.argv.includes("--recovery-proof")) {
     const original = host.providers.verifiedApplication;
     host.providers.verifiedApplication = async () => {
@@ -1104,24 +1149,6 @@ async function run() {
     ownerPassword = Buffer.from(bytes);
     return true;
   };
-  const csv = process.argv.includes("--csv");
-  const workbook = join(root, csv ? "private-local.csv" : "private-local.xlsx");
-  const multiSheet = process.argv.includes("--named-worksheet");
-  const worksheet = "春季 & 新品";
-  assert.ok(!csv || !multiSheet);
-  writeFileSync(
-    workbook,
-    csv ? "\uFEFF商品名称,单价,成本\r\n\r\n\r\n" + title + ',29.90,"私有采购,禁止上传"\r\n' :
-    (multiSheet ? namedWorkbook : singleSheetXlsx)(
-      multiSheet ? worksheet : "商品",
-      '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>' +
-        title +
-        '</t></is></c><c r="B4"><v>29.90</v></c><c r="C4"><v>12.73</v></c></row></sheetData></worksheet>',
-    ),
-  );
-  const direct = process.argv.includes("--excel-direct");
-  const useForm = direct || process.argv.includes("--excel-form");
-  let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
   let responseLost = false;
   host.providers.presentOwnerAuthorization = async (request) => {
     presentations++;
@@ -1313,7 +1340,7 @@ async function run() {
   }
   // The trusted host owns stdout in this mode. The simulated person uses
   // the protected consent UI while one openStore call remains outstanding.
-  const launch = host.open().openStore({
+  const launch = reservation ? reservation.openReservedStore() : host.open().openStore({
     storeName: shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
   });
   let opened;
@@ -2403,6 +2430,7 @@ async function run() {
         switched_before_return: switchAtReturn, no_raw_identifiers: true,
         lost_first_receipt_recovered: lostFirstReceipt
       } : {}),
+      ...(reservation ? { preflight_before_reservation:true } : {}),
       ...(proofCheck ? {recovery_proof: proofCheck} : {}),
       ...(savedCheck ? {saved_endpoint: savedCheck} : {}),
       buyer_price_cny: "29.90",
