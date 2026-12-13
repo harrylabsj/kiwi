@@ -719,6 +719,7 @@ export function buildMerchantMcpTools(
     },
     kiwi_merchant_get_inventory: async (args, _scopes, actor) => {
       if (options.fileProducts) return readFileProducts(options.fileProducts, actor, "inventory", args);
+      if (Object.hasOwn(args,"verify_store")) throw new MerchantWorkbenchError("unavailable","请核对原店库存来源。");
       const snapshot = await service.getInventorySnapshot(
         typeof args.sku === "string" ? args.sku : "",
       );
@@ -1114,10 +1115,10 @@ export function buildMerchantMcpTools(
     },
     {
       name: "kiwi_merchant_get_inventory",
-      description: "读取一个商品的当前库存快照（含观察时间，不是永恒事实）。",
+      description: "读取一个商品的库存快照。读取时间不代表盘点时间，空库存表示未知。",
       inputSchema: {
         type: "object",
-        properties: { sku: skuParam },
+        properties: { sku: skuParam, ...(options.fileProducts?.boundInventory ? {verify_store:{type:"boolean",enum:[true]}} : {}) },
         required: ["sku"],
         additionalProperties: false,
       },

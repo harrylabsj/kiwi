@@ -26,7 +26,7 @@ try {
   mkdirSync(out, { recursive: true });
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.68",
+    version: "0.2.69",
     private: true,
     type: "module",
     license: "Apache-2.0",

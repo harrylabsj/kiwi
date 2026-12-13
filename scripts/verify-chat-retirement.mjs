@@ -1226,6 +1226,18 @@ async function rehearse() {
   assert.equal(plans.structuredContent.items.find(p=>p.plan_id===protectedPlan.plan_id).plan_access,"protected");
   assert.doesNotMatch(JSON.stringify(plans.structuredContent),/fixture-private|private_rules|publish_quote/);
   assert.equal(followups.structuredContent.items[0].task_id, todo.task_id);
+  const verifyInventory = async () => {
+    const sample=initial.products[1];
+    const report=await verifyDesktop(desktopAuth,bindingRef,{sku:sample.sku,quantity:sample.stock+1},["inventory"]);
+    assert.equal(report.status,"verified");
+    assert.equal(report.source,"file-product-table");
+    assert.equal(report.source_declaration,"different");
+    assert.equal(report.recorded_stock,sample.stock);
+    assert.equal(report.comparison,"below_requested");
+    assert.equal(report.record_updated_at,sample.updated_at);
+    assert.deepEqual(read(productFile).products[1],sample);
+  };
+  await verifyInventory();
   const floorCommand=async input=>{
     const reply=await verifyDesktop(desktopAuth,bindingRef,input,["floor"]);
     assert.doesNotMatch(JSON.stringify(reply).replace(/T\d\d:\d\d:\d\d\.\d{3}Z/g,""),/8\.73|25\.17|price_floors|private_floor|discount|digest|SKU-2/);
@@ -1693,6 +1705,7 @@ async function rehearse() {
   assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
   assert.deepEqual(await floorCommand(floorQuery),{status:"applied",changed_since:false});
   assert.equal(digest(floorFile),floorVersion);
+  await verifyInventory();
   const priorCorrection=await runOrder(receiptQuery);
   assert.equal(priorCorrection.status,"corrected");
   assert.equal(priorCorrection.revision,1);
@@ -1779,6 +1792,7 @@ async function rehearse() {
       product_rejection_trusted_login: true,
       rejected_approval_and_stale_revision: true,
       rollback_kept_product_decision: true,
+      inventory:{legacy_label_preserved:true,source:"file-product-table",shortfall_verified:true,rechecked_after_rollback:true},
       private_floor:{owner_only:true,explicit_confirmation:true,wrong_session_held:true,changed_input_held:true,
        scheduled_conflict_held:true,original_policy_preserved:true,masked_on_rollback:true,receipt_after_upgrade:true},
       manual_correction:{same_number_csv_unchanged:true,owner_only:true,preview_no_write:true,stale_session_held:true,

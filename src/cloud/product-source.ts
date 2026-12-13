@@ -189,7 +189,7 @@ function parseStoredProductTable(
     const stock = record["stock"];
     if (
       stock !== undefined &&
-      (typeof stock !== "number" || !Number.isInteger(stock) || stock < 0)
+      (typeof stock !== "number" || !Number.isSafeInteger(stock) || stock < 0)
     ) {
       throw new ProductTableError(
         "PRODUCT_TABLE_INVALID",
@@ -300,6 +300,8 @@ export interface FileProductSourceOptions {
   file: string;
   /** 运行实例的商家 id（租户边界；不一致即拒绝）。 */
   merchantId: string;
+  /** 已接入目录的会话店须在每次读取时核对当前归属，不能从缓存的商品表反推。 */
+  expectedCatalogMerchant?: () => string | undefined;
   /** 运营配置的交易平台规则；缺省使用内置 jd/taobao/tmall。 */
   platformRules?: readonly TradePlatformRule[];
   /** 读取当前规则快照（运营改平台后无需重启；优先于 platformRules）。 */
@@ -331,7 +333,7 @@ export function createFileProductSource(
   const currentRules = (): readonly TradePlatformRule[] | undefined =>
     options.platformRulesProvider?.() ?? options.platformRules;
 
-  const load = (): CloudProductTable => {
+  const readTable = (): CloudProductTable => {
     let raw: string;
     try {
       raw = readFileSync(options.file, "utf8");
@@ -362,30 +364,41 @@ export function createFileProductSource(
     return table;
   };
 
-  const findSku = (sku: string): CloudProductRecord | undefined =>
-    load().products.find((product) => product.sku === sku);
+  const load = (): CloudProductTable => {
+    const table = readTable();
+    if (options.expectedCatalogMerchant && table.products.length) {
+      const expected = options.expectedCatalogMerchant();
+      // Before first binding the authorized owner can still inspect local rows.
+      // lookup() independently refuses to quote those unbound products.
+      if (expected !== table.merchant_id || table.source !== "merchant_upload") {
+        throw new ProductTableError("PRODUCT_TABLE_BINDING_MISMATCH", "无法核实原店商品表归属。");
+      }
+    }
+    return table;
+  };
 
+  // Keep availability, quantities and provenance on one atomic table read.
+  const lookup = (sku: string) => {
+    const table = load();
+    if (table.products.length && table.merchant_id === undefined) {
+      return { code: "CATALOG_BINDING_REQUIRED" };
+    }
+    const matches = table.products.filter((product) => product.sku === sku);
+    const record = matches[0];
+    if (!record) return { code: table.products.length ? "PRODUCT_NOT_IN_TABLE" : "PRODUCTS_NOT_CONFIGURED" };
+    if (matches.length !== 1) return { code: "PRODUCT_SKU_AMBIGUOUS" };
+    if (options.expectedCatalogMerchant && record.test) return { code: "PRODUCT_TEST_ONLY" };
+    if (record.status !== "active") return { code: "PRODUCT_PAUSED" };
+    if (Date.parse(record.valid_until) <= now()) return { code: "PRODUCT_EXPIRED" };
+    return { record, table };
+  };
   const availability = (sku: string): { available: boolean; code?: string } => {
-    let table: CloudProductTable;
     try {
-      table = load();
+      const result = lookup(sku);
+      return result.record ? { available: true } : { available: false, code: result.code };
     } catch (err) {
-      return {
-        available: false,
-        code: err instanceof ProductTableError ? err.code : "PRODUCT_TABLE_ERROR",
-      };
+      return { available: false, code: err instanceof ProductTableError ? err.code : "PRODUCT_TABLE_ERROR" };
     }
-    if (table.products.length > 0 && table.merchant_id === undefined) {
-      return { available: false, code: "CATALOG_BINDING_REQUIRED" };
-    }
-    const record = table.products.find((product) => product.sku === sku);
-    if (record === undefined) {
-      if (load().products.length === 0) return { available: false, code: "PRODUCTS_NOT_CONFIGURED" };
-      return { available: false, code: "PRODUCT_NOT_IN_TABLE" };
-    }
-    if (record.status !== "active") return { available: false, code: "PRODUCT_PAUSED" };
-    if (Date.parse(record.valid_until) <= now()) return { available: false, code: "PRODUCT_EXPIRED" };
-    return { available: true };
   };
 
   return {
@@ -395,15 +408,8 @@ export function createFileProductSource(
       async getProduct(sku: string) {
         // 运营新增平台后无需重启：读取商品与生成成交链接前刷新规则快照。
         await options.refreshPlatformRules?.();
-        const check = availability(sku);
-        if (!check.available) {
-          // 抛错即 fail-closed：merchant handler 走 decline，不产生任何价格。
-          throw new ProductTableError(check.code ?? "PRODUCT_UNAVAILABLE", `SKU ${sku} 不可报价（${check.code}）`);
-        }
-        const record = findSku(sku);
-        if (record === undefined) {
-          throw new ProductTableError("PRODUCT_NOT_IN_TABLE", `SKU ${sku} 不在商品表中`);
-        }
+        const { record, table, code } = lookup(sku);
+        if (!record) throw new ProductTableError(code, `SKU ${sku} 不可报价（${code}）`);
         const handoffDestination = buildMarketplaceProductLink(
           record.trade_platform,
           record.platform_product_id,
@@ -414,10 +420,10 @@ export function createFileProductSource(
           unit: record.unit,
           source_evidence: {
             system: "file-product-table",
-            table_digest: productTableDigest(load()),
+            table_digest: productTableDigest(table),
             updated_at: record.updated_at,
             // Explicit content version of quote values, not a fabricated upstream revision.
-            source_version: `sha256:${createHash("sha256").update(JSON.stringify({ table_source: load().source, merchant_id: load().merchant_id, runtime_owner_id: load().runtime_owner_id ?? null, sku: record.sku, title: record.title, trade_platform: record.trade_platform ?? null, platform_product_id: record.platform_product_id ?? null, price: record.price, currency: record.currency, unit: record.unit, valid_until: record.valid_until, status: record.status, handoff_destination: handoffDestination ?? null })).digest("hex")}`,
+            source_version: `sha256:${createHash("sha256").update(JSON.stringify({ table_source: table.source, merchant_id: table.merchant_id, runtime_owner_id: table.runtime_owner_id ?? null, sku: record.sku, title: record.title, trade_platform: record.trade_platform ?? null, platform_product_id: record.platform_product_id ?? null, price: record.price, currency: record.currency, unit: record.unit, valid_until: record.valid_until, status: record.status, handoff_destination: handoffDestination ?? null })).digest("hex")}`,
           },
           price: record.price,
           currency: record.currency,

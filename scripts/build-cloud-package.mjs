@@ -110,7 +110,7 @@ writeFileSync(
     "merchant_policy:",
     "  min_unit_price_private: 80.00",
     "  max_auto_discount_percent: 10",
-    "  inventory_source: marketplace",
+    "  inventory_source: file-product-table",
     "  quote_ttl_seconds: 300",
     "  auto_negotiate: true",
     "",

@@ -9,6 +9,11 @@ export interface FileProductTools {
   merchantId: string;
   ownerPrincipalId: string;
   list: () => Promise<readonly CloudProductRecord[]>;
+  boundInventory?: () => Promise<{
+    rows: readonly CloudProductRecord[];
+    bindingRef: string;
+    declaration: "matches" | "different" | "unspecified";
+  }>;
   observe?:ReturnType<typeof import("../merchant/chat-observation.js").createChatObservation>;
   privateFloor?:ReturnType<typeof import("../cloud/private-floor.js").createPrivateFloor>["chat"];
   storeNames?: ReturnType<typeof import("../cloud/store-names.js").createStoreNames>;
@@ -101,7 +106,7 @@ export async function readFileProducts(
       ? ["cursor", "limit", "title","expires_within_days"]
       : action === "get"
         ? ["sku", "merchant_id"]
-        : ["sku"];
+        : ["sku", "verify_store"];
   if (
     Object.keys(args).some((key) => !allowed.includes(key)) ||
     (args.merchant_id !== undefined && args.merchant_id !== authority.merchantId)
@@ -121,8 +126,14 @@ export async function readFileProducts(
     throw new MerchantWorkbenchError("validation", "商品分页参数无效。");
   }
   let rows: readonly CloudProductRecord[];
+  let bound: Awaited<ReturnType<NonNullable<FileProductTools["boundInventory"]>>> | undefined;
+  if (Object.hasOwn(args, "verify_store") && (args.verify_store !== true || !authority.boundInventory))
+    throw new MerchantWorkbenchError("unavailable", "暂时无法核实原店库存。");
   try {
-    rows = await authority.list();
+    if (args.verify_store === true) {
+      bound = await authority.boundInventory!();
+      rows = bound.rows;
+    } else rows = await authority.list();
   } catch {
     throw new MerchantWorkbenchError("unavailable", "暂时无法核实本店商品表，请稍后重试。");
   }
@@ -172,12 +183,22 @@ export async function readFileProducts(
   if (typeof args.sku !== "string" || !args.sku.trim()) {
     throw new MerchantWorkbenchError("validation", "请提供商品编号。");
   }
-  const record = rows.find((row) => row.sku === args.sku);
+  const matches = rows.filter((row) => row.sku === args.sku);
+  if (matches.length > 1) throw new MerchantWorkbenchError("unavailable", "商品编号不唯一，请核对原表。");
+  const record = matches[0];
   if (!record) throw new MerchantWorkbenchError("not_found", "本店没有该编号的商品。");
   if (action === "inventory") {
+    if (bound && record.test) throw new MerchantWorkbenchError("unavailable", "请核对本店正式商品。");
     return {
       source,
+      ...(bound ? {binding_ref: bound.bindingRef, source_declaration: bound.declaration} : {}),
       snapshot: {
+        ...(bound ? {
+          revision: productRevision(authority.merchantId, record),
+          updated_at: new Date(record.updated_at).toISOString(),
+          valid_until: new Date(record.valid_until).toISOString(),
+          paused: record.status === "paused",
+        } : {}),
         sku: record.sku,
         unit: record.unit,
         stock: record.stock ?? null,
