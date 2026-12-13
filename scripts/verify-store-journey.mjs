@@ -2014,9 +2014,22 @@ async function run() {
     console.log(JSON.stringify({ result: "PASS", staff_check: report.checks, ...before }));
     return;
   }
-  if (process.argv.includes("--bulk")) {
+  if (process.argv.includes("--bulk")||process.argv.includes("--private-floor")) {
     const { verifyBulkRule } = await import("./fixtures/bulk-rule.mjs");
-    const bulk = await verifyBulkRule({ root, args, env, state, table, counts, stop, start, extendOwner, verifyBuyer });
+    const ownerApi=async fields=>{
+      const info=await local(base+"/merchant/api/session",{headers:{cookie:ownerCookie}});
+      assert.equal(info.status,200);
+      const session=await info.json();
+      const response=await local(base+"/merchant/api/v1/policy/private-floor",{method:"POST",headers:{
+        origin,cookie:ownerCookie,"content-type":"application/json","x-csrf-token":session.csrf_token},
+        body:JSON.stringify(fields)});
+      assert.equal(response.status,200,"floor "+fields.action);
+      const text=await response.text();
+      assert.doesNotMatch(text,/:"?(?:27\.77|2777)"?[,}]|price_floors|min_unit_price_private|policy_digest/);
+      return JSON.parse(text);
+    };
+    const bulk = await verifyBulkRule({ root, args, env, state, table, counts, stop, start, extendOwner, verifyBuyer,
+       privateFloor:process.argv.includes("--private-floor")?ownerApi:undefined });
     if (installedReport) {
       await stop();
       assert.equal(installedReport.starts, installedReport.shutdowns);

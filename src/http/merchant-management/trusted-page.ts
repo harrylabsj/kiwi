@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MERCHANT_THEME_CSS } from "../../merchant-ui/theme.js";
 
+import {floorPath} from "../../mcp/private-floor-input.js";
 import {isOrderReviewPath} from "../../mcp/store-order-query.js";
 import { channelPage, type ChannelPages } from "./channel-page.js";
 
@@ -30,6 +31,10 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (channels.backup && url.pathname === "/merchant/trusted/backup" && !url.search) {
       writePage(res, nonce, renderBackupPage(nonce));
+      return;
+    }
+    if (floorPath(url.pathname+url.search)) {
+      writePage(res, nonce, renderFloorReview(nonce));
       return;
     }
     if (isOrderReviewPath(url.pathname+url.search)) {
@@ -95,7 +100,7 @@ function shell(nonce: string, title: string, body: string, script: string): stri
   .trusted-shell .warn { background: #fcf2de; color: #795309; border: 1px solid #e8d6ac; border-radius: 8px; padding: 10px 14px; }
   .trusted-shell label { display: block; margin: 12px 0; color: #53665b; }
 </style></head>
-<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · ${title==="更正人工订单"?"申报核对":"设备确认"}</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
+<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · ${title==="更正人工订单"?"申报核对":title==="私有底价"?"报价规则":"设备确认"}</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
 if(window.top!==window.self){document.body.textContent='必须在顶层页面打开';throw new Error('embedded');}
 const status=document.getElementById('status');const show=(v)=>status.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const b64=(s)=>{const p=s.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(p+'='.repeat((4-p.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
@@ -108,11 +113,75 @@ if(r.status===401&&!document.getElementById('sign-in')){
     location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
     /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
  if(next){const a=document.createElement('a');a.id='sign-in';a.href='/admin/login?next='+encodeURIComponent(next);
- a.textContent=location.search.startsWith('?order=')?'登录原店，核对人工订单':'登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
+ a.textContent=location.search.startsWith('?floor=')?'登录原店，核对报价规则':location.search.startsWith('?order=')?'登录原店，核对人工订单':'登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
 }
 if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
 const post=async(path,value,csrf,extra={})=>{const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-csrf-token':csrf,...extra},body:JSON.stringify(value)});const j=await r.json();if(!r.ok)throw new Error(j.detail||j.message||'请求失败');return j;};
 ${script}</script></body></html>`;
+}
+
+function renderFloorReview(nonce:string):string {
+  return shell(nonce,"私有底价",
+    `<h1>核对私有底价</h1>
+    <p id="shop"></p>
+    <p class="warn">只有店主可以在本页填写。原金额不显示，新金额不会返回会话。修改不改变标价、库存、折扣和促销，不会自动重报已有磋商。</p>
+    <pre id="scope">正在核对原店与适用范围…</pre>
+    <section id="editor" hidden>
+      <label>新底价（人民币元）<br><input id="value" type="password" autocomplete="off" inputmode="decimal" maxlength="16" placeholder="最多两位小数"></label>
+      <label>再输入一次<br><input id="repeat" type="password" autocomplete="off" inputmode="decimal" maxlength="16"></label>
+      <label id="remove" hidden><input id="clear" type="checkbox"> 清除当前范围的底价</label>
+      <button id="review" type="button">核对影响</button>
+    </section>
+    <section id="decision" hidden>
+      <p class="warn" id="effect"></p>
+      <button id="save" type="button" disabled>确认保存</button>
+      <button id="back" type="button">返回修改</button>
+    </section>`,
+    String.raw`const el=id=>document.getElementById(id),request_id=new URLSearchParams(location.search).get('floor');
+const editor=el('editor'),decision=el('decision'),first=el('value'),repeat=el('repeat'),clear=el('clear'),save=el('save');
+const api=async(action,details={})=>post('/merchant/api/v1/policy/private-floor',{action,request_id,...details},(await session()).csrf_token);
+let current,confirmed,busy=false;
+const wipe=()=>{ first.value=''; repeat.value=''; };
+const scopeText=item=>item.scope==='product'?'仅此商品 '+item.sku+' · '+item.title:'全店默认 · 当前适用 '+item.affected+' 件，保留 '+item.overrides+' 件单品例外';
+el('shop').textContent='原店 '+location.origin;
+api('inspect').then(item=>{
+ if(item.status!=='review'||!item.snapshot)throw Error();
+ current=item;el('scope').textContent=[scopeText(item),item.configured?'已设置独立底价（不显示金额）':'未设置独立底价',
+  item.scope==='product'?(item.default_configured?'有全店默认底价':'未设全店默认底价'):'今后没有单品底价的商品也使用全店默认规则',
+  '有效至 '+new Date(item.expires_at).toLocaleString()].join('\n');
+ editor.hidden=false;el('remove').hidden=!item.configured;
+ show('尚未修改。单品设置优先于全店默认。');
+}).catch(()=>show('请登录原店，或回会话重新核对设置入口。'));
+clear.onchange=()=>{wipe();first.disabled=repeat.disabled=clear.checked;};
+el('review').onclick=async()=>{
+ if(!current||busy)return;
+ if(!clear.checked&&(!/^(0|[1-9][0-9]{0,12})(\.[0-9]{1,2})?$/.test(first.value)||first.value!==repeat.value))
+   return show('请两次输入相同的人民币单价，最多两位小数。');
+ const fields=clear.checked?{mode:'clear'}:{mode:'set',amount:first.value};
+ wipe();busy=true;el('review').disabled=true;
+ try{
+   const result=await api('preview',{...fields,snapshot:current.snapshot});
+   if(result.status!=='preview'||!result.snapshot||result.mode!==fields.mode||scopeText(result)!==scopeText(current))throw Error();
+   confirmed={...fields,snapshot:result.snapshot};
+   el('effect').textContent=scopeText(result)+'。'+(fields.mode==='set'?'将应用刚才两次输入的新底价。低于该规则的自动报价会被拦截或转为人工核对。':
+      result.scope==='product'&&result.default_configured?'清除后按全店默认底价处理。':'清除后，此范围将不再受这项底价限制。');
+   save.textContent=fields.mode==='clear'?'确认清除底价':'确认保存新底价';
+   editor.hidden=true;decision.hidden=false;save.disabled=false;show('尚未保存，请确认适用范围及影响。');
+ }catch(e){show(e.message||'无法核对本次设置。');}
+ finally{busy=false;el('review').disabled=false;}
+};
+el('back').onclick=()=>{if(!busy){confirmed=undefined;save.disabled=true;decision.hidden=true;editor.hidden=false;show('尚未保存。');}};
+save.onclick=async()=>{
+ if(!confirmed||busy)return;
+ busy=true;save.disabled=true;el('back').disabled=true;
+ try{
+  const result=await api('confirm',confirmed);
+  if(result.status!=='applied')throw Error();
+  show('原店已保存，请返回会话核对本次回执。');
+ }catch{show('未能确认保存结果，请回会话查询本次回执，不要重复提交。');}
+ finally{confirmed=undefined;wipe();}
+};`,
+  );
 }
 
 function renderOrderReview(nonce:string):string {

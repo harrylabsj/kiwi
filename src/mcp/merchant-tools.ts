@@ -38,6 +38,7 @@ import {QUESTIONS_READ,QUESTIONS_CHANGE,questionReadSchema,questionChangeSchema}
 import {AUTO_READ,AUTO_SET} from "../cloud/store-auto-quote.js";
 import {TERMS_READ,TERMS_WRITE,MAX_TTL_SECONDS} from "../cloud/store-quote-terms.js";
 import { EDIT_TOOL, editSchema,RENEW_TOOL,renewalSchema } from "../cloud/product-edit.js";
+import { FLOOR_TOOL, floorSchema, validFloorRequest } from "./private-floor-input.js";
 import { PLAN_BATCH,batchSchema } from "./plan-batch-input.js";
 import {MANAGE_TOOL,manageSchema} from "./manage-activity-input.js";
 import { RECORD_TOOL, recordSchema } from "./store-record-input.js";
@@ -604,6 +605,17 @@ export function buildMerchantMcpTools(
       if(Object.keys(args).sort().join()!=="review_id,sku")throw new MerchantWorkbenchError("validation","请核对商品与试算编号。");
       return store.bulk({action:"apply",sku:args.sku,review_id:args.review_id},owner.principal_id,owner.merchant_id,bulkCeiling(owner.scopes));
     },
+    [FLOOR_TOOL]:async(args,scopes,actor)=>{
+      const store=options.fileProducts;
+      if(!store?.privateFloor||!store.status||!scopes?.includes("merchant:read")||!validFloorRequest(args))
+        throw new MerchantWorkbenchError("validation","仅接受本人设置入口或本次回执查询。");
+      const owner=requireFileOwner(store,actor);
+      const status=await store.status();
+      if(!requestGrant(owner)||status.card_published!==true||status.connection!=="published"||
+         typeof status.binding_ref!=="string"||!/^bound_[0-9a-f]{64}$/.test(status.binding_ref))
+        throw new MerchantWorkbenchError("auth","请重新核对原店。");
+      return {...store.privateFloor(args,owner.principal_id,owner.merchant_id,status.binding_ref),binding_ref:status.binding_ref};
+    },
     [pricingRead]:async (args,_scopes,actor)=>{
       const store=options.fileProducts;
       if(!store?.pricing||!["read","preview"].includes(String(args.action)))throw new MerchantWorkbenchError("validation","仅支持查询或试算折扣。");
@@ -1010,6 +1022,10 @@ export function buildMerchantMcpTools(
       name:BULK_WRITE,description:"按本人明确指令，应用原商品、原版本和授权范围内的批量还价试算。",
       inputSchema:{type:"object",additionalProperties:false,required:["sku","review_id"],properties:{
         sku:skuParam,review_id:{type:"string"}}},
+    }]:[]),
+    ...(options.fileProducts?.privateFloor?[{
+      name:FLOOR_TOOL,description:"只核对原店私有底价设置入口或保存回执。不接受金额，不能查看或写入底价。",
+      inputSchema:floorSchema,
     }]:[]),
     ...(options.fileProducts?.pricing ? [{
       name:pricingRead,description:"核对或试算全店默认及指定 SKU 的自动折扣上限。试算仅为公开还价边界，不提供私有底价或真实报价。",
@@ -1461,6 +1477,7 @@ export function buildMerchantMcpTools(
       t.name===TERMS_WRITE ? termsAllowed(scopes) :
       t.name===BULK_READ ? Boolean(scopes?.includes("merchant:read")) :
       t.name===BULK_WRITE ? bulkAllowed(scopes) :
+      t.name===FLOOR_TOOL ? !!scopes?.includes("merchant:read") :
       t.name===pricingWrite ? pricingAllowed(scopes) :
       t.name===visibilityName ? visibilityAllowed(scopes) :
       t.name===RENEW_TOOL ? renewAllowed(scopes) :

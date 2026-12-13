@@ -1226,6 +1226,59 @@ async function rehearse() {
   assert.equal(plans.structuredContent.items.find(p=>p.plan_id===protectedPlan.plan_id).plan_access,"protected");
   assert.doesNotMatch(JSON.stringify(plans.structuredContent),/fixture-private|private_rules|publish_quote/);
   assert.equal(followups.structuredContent.items[0].task_id, todo.task_id);
+  const floorCommand=async input=>{
+    const reply=await verifyDesktop(desktopAuth,bindingRef,input,["floor"]);
+    assert.doesNotMatch(JSON.stringify(reply).replace(/T\d\d:\d\d:\d\d\.\d{3}Z/g,""),/8\.73|25\.17|price_floors|private_floor|discount|digest|SKU-2/);
+    return reply;
+  };
+  const floorLink=await floorCommand({action:"manage",scope:"product",sku:"SKU-2"});
+  assert.equal(floorLink.status,"awaiting_owner");
+  const floorPath="/merchant/trusted/review?floor="+floorLink.request_id;
+  assert.equal(floorLink.owner_url,origin+floorPath);
+  assert.equal((await login(floorPath)).headers.get("location"),floorPath);
+  assert.equal((await login(floorPath+"&next=external")).headers.get("location"),"/");
+  const floorShell=await request(floorPath);
+  assert.equal(floorShell.status,200);
+  assert.match(await floorShell.text(),/确认保存新底价/);
+  const floorPost=async(action,fields={},who=cookie,site=origin)=>{
+    const headers={origin:site,"content-type":"application/json"};
+    if(who){
+      headers.cookie=who;
+      headers["x-csrf-token"]=(await (await request("/merchant/api/session",{headers:{cookie:who}})).json()).csrf_token;
+    }
+    const response=await request("/merchant/api/v1/policy/private-floor",{method:"POST",headers,
+      body:JSON.stringify({action,request_id:floorLink.request_id,...fields})});
+    const text=await response.text();
+    assert.doesNotMatch(text,/8\.73(?:0+)?["，}]|25\.17["，}]|price_floors|min_unit_price_private|floor_receipt/);
+    return {status:response.status,data:JSON.parse(text)};
+  };
+  assert.equal((await floorPost("inspect",{},null)).status,401);
+  assert.equal((await floorPost("inspect",{},cookie,"https://different.example")).status,403);
+  const floorView=await floorPost("inspect");
+  assert.equal(floorView.status,200);
+  assert.equal(floorView.data.configured,false);
+  assert.equal(floorView.data.sku,"SKU-2");
+  const floorFile=join(data,"policy-overrides.json");
+  const floorInitial=existsSync(floorFile)?digest(floorFile):null;
+  const floorFields={mode:"set",amount:"8.73",snapshot:floorView.data.snapshot};
+  assert.equal((await floorPost("confirm",floorFields)).status,409);
+  assert.equal((await floorPost("preview",{...floorFields,amount:"25.17"})).status,409);
+  const floorPreview=await floorPost("preview",floorFields);
+  assert.equal(floorPreview.status,200);
+  const floorSave={...floorFields,snapshot:floorPreview.data.snapshot};
+  const otherOwner=(await login(floorPath)).headers.get("set-cookie").split(";")[0];
+  assert.equal((await floorPost("confirm",floorSave,otherOwner)).status,409);
+  assert.equal((await floorPost("confirm",{...floorSave,amount:"8.74"})).status,409);
+  assert.equal(existsSync(floorFile)?digest(floorFile):null,floorInitial);
+  const floorConfirmed=await floorPost("confirm",floorSave);
+  assert.deepEqual(floorConfirmed,{status:200,data:{status:"applied"}});
+  assert.equal((await floorPost("confirm",floorSave)).status,409);
+  const floorVersion=digest(floorFile);
+  assert.ok(read(floorFile).policy.price_floors["SKU-2"]===8.73);
+  const floorQuery={action:"receipt",request_id:floorLink.request_id};
+  assert.deepEqual(await floorCommand(floorQuery),{status:"applied",changed_since:false});
+  await check();
+  console.log("PASS scoped owner floor, scheduled promotion conflicts held, no amount in chat or HTTP result");
   const orderAuth = await authorizeAdapter(cookie, [
     "merchant:read",
     "merchant:activity-read",
@@ -1576,6 +1629,12 @@ async function rehearse() {
   assert.equal(historicalReceipt.receipts[0].status, "succeeded");
   assert.equal(historicalReceipt.receipts[0].listing_id, "lst_original");
   assert.equal(priorDispatch, 1);
+  const oldPolicy=await request("/merchant/api/v1/policy",{headers:{cookie}});
+  assert.equal(oldPolicy.status,200);
+  const oldRules=await oldPolicy.json();
+  assert.ok(oldRules.sku_floors_configured.includes("SKU-2"));
+  assert.doesNotMatch(JSON.stringify(oldRules),/8\.73|price_floors|min_unit_price_private|floor_receipt/);
+  assert.equal(digest(floorFile),floorVersion);
   const oldOrders = await request("/merchant/api/v1/orders", { headers: { cookie } });
   assert.equal(oldOrders.status, 200);
   const restoredOrders = (await oldOrders.json()).orders;
@@ -1632,6 +1691,8 @@ async function rehearse() {
   assert.equal(latestReceipt.receipt_id,paused.receipt_id);
   assert.ok(latestReceipt.items.every(p=>p.changed_since===false));
   assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
+  assert.deepEqual(await floorCommand(floorQuery),{status:"applied",changed_since:false});
+  assert.equal(digest(floorFile),floorVersion);
   const priorCorrection=await runOrder(receiptQuery);
   assert.equal(priorCorrection.status,"corrected");
   assert.equal(priorCorrection.revision,1);
@@ -1718,6 +1779,8 @@ async function rehearse() {
       product_rejection_trusted_login: true,
       rejected_approval_and_stale_revision: true,
       rollback_kept_product_decision: true,
+      private_floor:{owner_only:true,explicit_confirmation:true,wrong_session_held:true,changed_input_held:true,
+       scheduled_conflict_held:true,original_policy_preserved:true,masked_on_rollback:true,receipt_after_upgrade:true},
       manual_correction:{same_number_csv_unchanged:true,owner_only:true,preview_no_write:true,stale_session_held:true,
         altered_confirmation_held:true,record_count_unchanged:true,history_entries:1,original_line_id:true,
         fulfillment_preserved:true,rollback_readback:true,receipt_after_upgrade:true},

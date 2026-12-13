@@ -188,7 +188,7 @@ export interface MerchantRuntimeAssembly {
   policy: () => { version: number; digest: string };
   /** 当前完整生效策略（仅管理面用于 per-SKU 表单合并；不进入公开响应）。 */
   currentPolicy: () => MerchantPolicy | undefined;
-  pricingRuntime: Pick<MerchantPolicyRuntime,"reviewedSnapshot"|"applyReviewed">;
+  pricingRuntime: Pick<MerchantPolicyRuntime,"reviewedSnapshot"|"applyReviewed"|"matchesFloorReceipt">;
   /** Internal only: current private floor converted exactly for quote eligibility. */
   privateFloorMinor: (sku: string, currency: string) => string | undefined;
   merchantOperations: MerchantOperationsSurface | undefined;
