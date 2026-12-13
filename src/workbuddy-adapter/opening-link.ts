@@ -204,6 +204,13 @@ export async function readOpeningStatus(
     s.local_products >= 0
       ? s.local_products
       : null;
+  const originalOpening = expectedId?.startsWith("install_") && s.opening_id === expectedId &&
+    s.entry_source === "new_store" && s.card_published === false &&
+    typeof s.connection === "string" &&
+    ["idle", "awaiting_confirmation", "authorized", "bound", "expired", "canceled"].includes(s.connection);
+  if (s.opening_decision === "canceled" && (!originalOpening || s.activation_pending !== false))
+    throw Error("Inconsistent opening decision");
+  const canceled = originalOpening && s.opening_decision === "canceled";
   const ready = published && operating && excelAuthorized && count !== null;
   return {
     status: ready ? "ready_for_excel" : "connected",
@@ -285,7 +292,9 @@ export async function readOpeningStatus(
           },
         }
       : {}),
-    ...(s.activation_pending === true &&
+    ...(canceled ? {opening_decision:"canceled"} :
+      originalOpening && s.opening_decision === "pending" ? {opening_decision:"pending"} : {}),
+    ...(!canceled && s.activation_pending === true &&
     operating &&
     excelAuthorized &&
     !published &&
@@ -310,7 +319,7 @@ export async function readOpeningStatus(
     ...(ready
       ? {}
       : {
-          code: !operating
+          code: canceled ? "OPENING_CANCELED" : !operating
             ? "CHECK_SERVICE"
             : !published
               ? "CHECK_ACTIVATION"

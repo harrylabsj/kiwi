@@ -194,6 +194,8 @@ function grant() {
 let changePublicCardForTest = false;
 const cancelBeforePublish = process.argv.includes("--cancel-before-publish");
 let canceled = false;
+const loseDecision = process.argv.includes("--lost-opening-decision");
+let decisionLost = false, decisionRestored = false;
 async function checkCancellation(replay) {
   const { approval } = read(join(config.openingDir, device.id + ".json"));
   const now = Math.floor(Date.now() / 1000);
@@ -251,6 +253,15 @@ async function forward(input, init = {}) {
     body,
     Object.fromEntries(new Headers(init.headers)),
   );
+  if (url.pathname === "/v1/enrollments/device/opening-status") {
+    assert.deepEqual(Object.keys(body), ["enrollment_id"]);
+    assert.equal(body.enrollment_id, device.id);
+    if (canceled && loseDecision && !decisionRestored && result.status === 200) {
+      assert.equal(JSON.parse(result.text).opening_status, "canceled");
+      decisionLost = true;
+      return new Response(null, { status: 503 });
+    }
+  }
   if (cancelBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/card-publications")) {
     assert.equal(result.status, 200);
     await checkCancellation(false);
@@ -1380,19 +1391,46 @@ async function run() {
     await start();
     console.log("PASS restarted an unactivated store");
   }
+  const queryOriginal = async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [...args, "store"], {env, timeout:30000});
+    assertPrivateValuesAbsent(stdout);
+    const summary = JSON.parse(stdout);
+    assert.equal(summary.card_verified, false);
+    assert.equal(summary.publication, undefined);
+    return summary;
+  };
+  if (cancelBeforePublish) {
+    const pending = await queryOriginal();
+    assert.equal(pending.code, "CHECK_ACTIVATION");
+    assert.equal(pending.opening_decision, "pending");
+    assert.deepEqual(counts(), {device:1, binding:0, card:0, listing:0});
+  }
   grant();
   if (cancelBeforePublish) {
     await later(() => canceled && events.some((event) => event.route.endsWith("/publish") && event.status >= 400));
-    const checkHeld = async (outcome) => {
+    const checkHeld = async (outcome, lost = false) => {
+      if (lost && inline) {
+        assert.deepEqual(outcome, {status:"unverified", code:"CHECK_ORIGINAL_STORE"});
+        assert.equal((await closed)[0], 0);
+        return;
+      }
       assert.equal(outcome.status, "connected");
-      assert.equal(outcome.code, "CHECK_ACTIVATION");
+      assert.equal(outcome.code, lost ? "CHECK_ACTIVATION" : "OPENING_CANCELED");
+      assert.equal(outcome.opening_decision, lost ? undefined : "canceled");
       assert.equal(outcome.card_verified, false);
       assert.equal(outcome.publication, undefined);
       assert.equal((await closed)[0], 0);
     };
-    await checkHeld(await (inline ? launch : next()));
+    await checkHeld(await (inline ? launch : next()), loseDecision);
+    assert.equal(decisionLost, loseDecision);
     await stop();
+    decisionRestored = true;
     await start();
+    const beforeRead = counts();
+    const recovered = await queryOriginal();
+    assert.equal(recovered.code, "OPENING_CANCELED");
+    assert.equal(recovered.opening_decision, "canceled");
+    assert.deepEqual(counts(), beforeRead);
     const replay = await host.open().resumeStore();
     if (!inline) assert.deepEqual(replay, { status: "handed_off" });
     await checkHeld(inline ? replay : await next());
@@ -1405,7 +1443,8 @@ async function run() {
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
     console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
-      published:false, restarted:true, store_products:0, ...counts()}));
+      published:false, restarted:true, store_products:0, decision_lost:decisionLost,
+      original_decision_recovered:true, readonly_pending:true, readonly_canceled:true, ...counts()}));
     return;
   }
   await later(

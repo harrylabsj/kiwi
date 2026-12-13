@@ -22,6 +22,14 @@
 3. 商家应在本次授权页看到“同意授权并上架”。未提供首批发布说明、原店未核实或发布回执缺失时停止并核对原单。禁止重新创建应用或重发部署。本人授权后，系统仅在核验通过的新空店自动新增首批商品。按最终 publication 回执区分店内保存、上架和买家搜索。connected 自身不代表已上架。收到 publication 后严禁再调用 publish-excel 重发。
 4. 授权先于开通完成时，原任务会短时等待并核对原店。activation_pending 为 true 只表示尚待激活，不得重开店、重发部署或另起一笔发布。中断后先核对 store。使用可信宿主续办原任务。OWNER_CONTEXT_UNVERIFIED 或 PRIVATE_OWNER_REQUIRED 时先回到原账号和原应用，再由宿主核对原单。不得绕开宿主直接续发首批表格。尚未保存的桌面授权可能需要本人重新确认。店铺和商品状态分开报告。local_replay 表示原回执，不能宣称刚刚重新发布。已派发后没有回执时，resume-opening-excel 只核对历史结果，不会再次发送商品。若待开通，继续核对原开店请求。文件变化、过期、已有商品、拒绝或未知状态都应停止并说明，不能自动改发新文件或新开店。商家要撤回首批上架时按下节处理。
 
+## 查询首次开店的原申请
+
+只读使用 `node scripts/merchant.mjs store`。核对原账号和原应用，保留原申请及已选表格。此查询不办理授权，不提交部署或商品。
+
+- `OPENING_CANCELED` 且 `opening_decision=canceled` 表示本次开店许可已撤销，名片未公开，首批商品未上架。不要重新开店、补授权或重发。保留原申请和本机选单，另行核实托管应用状态。撤销开店许可不表示应用已经删除，也不表示首批选单已清除。
+- `opening_decision=pending` 表示目录确认仍在办理，继续核对原申请。仅有 `CHECK_ACTIVATION`、`CHECK_ORIGINAL_STORE` 或查询失败时，说明暂时无法核实。不要断言已撤销、仍在办理或已开通。
+- 仅撤回首批商品不等于撤销开店许可。已营业店的暂停、撤回名片和断开连接分别核对。
+
 ## 同一次开店的最终回执
 
 可信宿主可在一次开店请求中直接返回结果。等待本人授权时保持原请求，不让商家重复说“继续”。收到 ready_for_excel 且未要求首批发布时，按已核实名片和商品数量说明店铺状态。组合开店只按 publication 的 published、failed、pending、rows 和 visibility_counts 报告商品结果。只收到 handed_off 或 activation_pending 时仍待核实。

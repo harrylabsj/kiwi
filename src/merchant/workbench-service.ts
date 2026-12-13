@@ -341,7 +341,7 @@ export class MerchantWorkbenchService {
     }
   }
 
-  /** 读取一个商品的当前库存快照（含观察时间，不是永恒事实）。 */
+  /** 读取一个商品的库存快照。读取时间不代表盘点时间，空库存表示未知。 */
   async getInventorySnapshot(sku: string): Promise<InventorySnapshot> {
     try {
       const snapshot = await this.merchantClient.getInventorySnapshot(sku);

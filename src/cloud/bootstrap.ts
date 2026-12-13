@@ -2271,7 +2271,11 @@ export async function bootstrapCloudRuntime(
         const request=config.workbuddyOpening;
         const current=request?.runtime_owner===profile.owner_id&&request.origin===config.publicOrigin;
         const age=request?Date.now()-Date.parse(request.created_at):-1;
-        const waiting=current&&!!connection&&serviceState.state==="OPERATING"&&age>=0&&age<30*60000&&
+        const decision = signedStoreEnabled && current && request && connection &&
+          ["awaiting_confirmation","authorized","bound","expired","idle","canceled"].includes(connection.status) && !connection.published
+          ? await directConnection?.readOpeningDecision?.(request).catch(() => "unverified" as const)
+          : undefined;
+        const waiting=decision!=="canceled"&&current&&!!connection&&serviceState.state==="OPERATING"&&age>=0&&age<30*60000&&
           !connection.published&&["idle","awaiting_confirmation","authorized","bound"].includes(connection.status)&&
           (connection.code===null||connection.code==="CATALOG_RUNTIME_NOT_READY");
         return {
@@ -2281,6 +2285,7 @@ export async function bootstrapCloudRuntime(
             bindingVersion:activeBinding.bindingVersion,keyId:signingIdentity.keyid,publicKeyPem:signingIdentity.publicKeyPem,
           }}:{}),
           ...(current&&request?{opening_id:openingId(request),activation_pending:waiting}:{}),
+          ...(decision ? { opening_decision: decision } : {}),
           ...(verified&&activeBinding&&deviceAccess?deviceAccess.summary(storeBindingReference(activeBinding)):{}),
           ...(storeNames ? { display_name:merchantDisplayName?.current() ?? profile.name ?? null } : {}),
           store_name: publicMerchantName() ?? null,

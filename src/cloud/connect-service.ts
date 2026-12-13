@@ -56,6 +56,7 @@ import { isIP } from "node:net";
 
 import { loadOrCreateA2aSigningIdentity, toJwsSigningIdentity } from "../a2a/signing-key.js";
 import { withEnrollmentStoreLock, reserveEnrollmentCreation } from "./binding/store-lock.js";
+import { matchesOpeningAttempt, type NewStoreRequest } from "./store-opening.js";
 import { writeFileAtomic } from "../fs/atomic-write.js";
 import { ProductTableError } from "./product-source.js";
 import { LocalShareVault } from "./access/local-share-vault.js";
@@ -460,6 +461,7 @@ export interface MerchantConnectionService {
   reconcile(): Promise<ConnectionSummary>;
   /** 本地状态摘要（便宜、不触发 Catalog 写）；可用性码来自最近一次 reconcile。 */
   getSummary(): Promise<ConnectionSummary>;
+  readOpeningDecision?(request: NewStoreRequest): Promise<"pending" | "canceled" | "unverified">;
   /** 本人配对信息（preparing 阶段）；无会话或已过该阶段返回 null。 */
   getPairing(): ConnectionPairing | null;
   ownerProof?(enrollmentId: string, challenge: string): string | null;
@@ -1195,10 +1197,47 @@ class ConnectionServiceImpl implements MerchantConnectionService {
     });
   }
 
+  // A concurrent poll may renew its lease without changing any fact
+  // covered by the signed query. Compare the application and business state,
+  // excluding only local scheduling metadata.
+  private openingSnapshot(session: ConnectionSession): string {
+    const copy = { ...session };
+    delete copy.store_revision;
+    delete copy.operation_claim;
+    return sessionDigest({ ...copy, interval: 0 } as ConnectionSession);
+  }
+
+  // Terminal only for this exact enrollment. Restart rechecks the decision
+  // from Catalog, keeping local history and the original workbook intact.
+  private canceledOpening?: string;
+
+  async readOpeningDecision(request: NewStoreRequest): Promise<"pending" | "canceled" | "unverified"> {
+    if (request.origin !== this.origin || !matchesOpeningAttempt(this.dataDir, request)) return "unverified";
+    const { sessions } = readEnrollmentStore(this.dataDir);
+    if (sessions.length !== 1) return "unverified";
+    const session = sessions[0] as ConnectionSession;
+    if (session.runtime_origin !== this.origin || session.catalog_origin !== this.client.catalogOrigin ||
+        session.key_thumbprint !== this.keyThumbprint || session.generation !== this.generation ||
+        !["preparing", "authorized", "bound", "expired"].includes(session.status) ||
+        session.frozen_card?.name !== request.store_name || cardDigest(session.frozen_card) !== session.preview_digest)
+      return "unverified";
+    const decision = await this.client.readOpeningDecision(session.enrollment_id, session.device_code, {
+      runtimeOrigin: this.origin, a2aEndpoint: this.a2aEndpoint, generation: this.generation,
+      serviceEpoch: this.serviceEpoch, publicProfileRevision: 1, openingAppId: request.app_id,
+      publicPreview: session.frozen_card as unknown as Record<string, unknown>,
+    }, this.identity);
+    const fresh = readEnrollmentStore(this.dataDir).sessions;
+    if (fresh.length !== 1 || !fresh[0] || this.openingSnapshot(fresh[0] as ConnectionSession) !== this.openingSnapshot(session) ||
+        !matchesOpeningAttempt(this.dataDir, request)) return "unverified";
+    if (decision === "canceled") this.canceledOpening = session.enrollment_id;
+    return decision;
+  }
+
   async reconcile(): Promise<ConnectionSummary> {
     return await this.withLock(async () => {
       const store = readEnrollmentStore(this.dataDir);
       const session = this.selectSession(store);
+      if (session?.status === "canceled") return this.toSummary(session);
       if (session === undefined) {
         // 过期授权显式标记：不再轮询，下一次 begin() 为同 origin+key 新建。
         const stale = this.findStaleSession(store);
@@ -2465,6 +2504,10 @@ class ConnectionServiceImpl implements MerchantConnectionService {
       }
       if (session.catalog_origin !== this.client.catalogOrigin) continue;
       if (session.generation !== undefined && session.generation !== this.generation) continue;
+      // Suppress pairing, challenge identity and the old signed binding as
+      // soon as Catalog confirms cancellation, without rewriting local data.
+      if (session.enrollment_id === this.canceledOpening && session.status !== "published")
+        return { ...session, status: "canceled" };
       return session;
     }
     return undefined;

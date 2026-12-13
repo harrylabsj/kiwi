@@ -686,6 +686,34 @@ export class CatalogClient {
     return session;
   }
 
+  /** This endpoint cannot consume pending consent or return a device grant. */
+  async readOpeningDecision(
+    enrollmentId: string, deviceCode: string, input: DeviceEnrollmentInput, identity: RuntimeSigningIdentity,
+  ): Promise<"pending" | "canceled" | "unverified"> {
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(enrollmentId) || typeof deviceCode !== "string" || deviceCode.length < 32)
+      return "unverified";
+    const { keyThumbprint } = runtimePublicKey(identity);
+    const path = "/v1/enrollments/device/opening-status";
+    const nonce = this.nonceFactory();
+    const now = this.now();
+    const signed = {
+      method: "POST", path, audience: "kiwi-catalog", enrollment_id: enrollmentId,
+      device_code_hash: createHash("sha256").update(deviceCode).digest("hex"),
+      public_profile_revision: openingProfileRevision(input, input.runtimeOrigin, keyThumbprint),
+      key_id: identity.keyId, key_thumbprint: keyThumbprint, nonce,
+      issued_at: now.toISOString(), exp: new Date(now.getTime() + 30_000).toISOString(),
+    };
+    const { status, json } = await this.request("POST", path, {
+      body: { enrollment_id: enrollmentId },
+      jws: signCompactJws(signed, identity.signingIdentity, { extraHeader: { typ: "kiwi-runtime-request" } }),
+    });
+    const reply = recordOrEmpty(json);
+    if (status !== 200 || reply.request_nonce !== nonce ||
+        Object.keys(reply).sort().join(",") !== "opening_status,request_nonce") return "unverified";
+    return reply.opening_status === "pending" || reply.opening_status === "canceled"
+      ? reply.opening_status : "unverified";
+  }
+
   /** 以匹配设备私钥轮询；user_code 不是取回 grant 的凭据。 */
   async pollDeviceEnrollment(
     deviceCode: string,
