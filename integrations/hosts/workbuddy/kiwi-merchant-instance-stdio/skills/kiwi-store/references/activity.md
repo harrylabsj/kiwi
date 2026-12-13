@@ -87,6 +87,8 @@
 
 商家要求处理历史活动与关联的公开动态时，先用 `node scripts/merchant.mjs approval`，标准输入传 `{"action":"status","candidate_id":"原申请编号"}`。只查这一笔。不能把两次审批合并，不能接受收件人、修改原文或新建群发。多笔匹配先问清。编号由原店返回，不猜、不对外展示。
 
+操作员拟稿也由店主分别决定促销和广播。只在本人签名页面核对拟稿人。LINKED_DRAFT_AUTH_CHANGED 表示无法确认原拟稿权限、适用商品或授权版本，停止批准，不补授权、不重建也不自动拒绝。店主明确要求拒绝这一笔时，才提供对应阶段的本人拒绝入口。已批准促销不因拒绝广播而撤回。
+
 1. linked_stage 为 promotion 时，当前决定只针对促销。店主明确要求同意或拒绝该单后，分别用 review_linked_promotion_approval 或 review_linked_promotion_rejection。参数只有 action 和原 candidate_id。awaiting_owner 时仅把本次 owner_url 交给本人核对商品、价格和活动时间，停下等待本人签名。
 2. 签名后按原编号查 status。只有 operation_status 为 succeeded 才能报告该项执行成功。拒绝促销后不再办广播。批准后如有 linked_candidate_id，只用这个编号查询第二笔。linked_partial 表示活动与广播未全部完成。没有回执不能以列表消失推断发布，也不能重新提交。
 3. linked_stage 为 broadcast 时告知这是本店公开动态，所有能访问动态的人均可读取。必须由店主另行明确决定是否公开。批准用 review_linked_broadcast_approval，拒绝用 review_linked_broadcast_rejection。仅使用第二笔编号。交给本人在原店核对标题、正文、商品、截止时间和公开范围，再另行签名。批准活动、同意草稿、打开页面均不授权发布广播。不得代签或在会话转述原文。

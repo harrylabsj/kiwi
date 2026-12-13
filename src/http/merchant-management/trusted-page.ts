@@ -591,6 +591,7 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
   '活动时段 '+p.starts_at+' 至 '+p.ends_at,'公开范围 所有可读取本店动态的人','类型 '+JSON.stringify(b.kind),
   '涉及商品 '+(b.sku_refs?.length?b.sku_refs.map(v=>JSON.stringify(v)).join('、'):'未列出'),
   '广播截止 '+(b.effective_until||'未设置，活动结束不会自动删除广播'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'),
+  ...(a.authorization?.actor_role==='operator'?['原草稿操作员 '+JSON.stringify(a.authorization.actor_id)]:[]),
   '标题 '+JSON.stringify(b.title),'正文（仅供核对）',b.body];
  document.getElementById('snapshot').textContent=lines.join('\\n');
 }else if(Object.hasOwn(snapshot,'promotion_review')||Object.hasOwn(snapshot,'linked_review')){
@@ -612,6 +613,8 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
  };
  const lines=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,'促销编号 '+p.promotion_id+' · 版本 '+p.revision,
    '商品编号 '+p.sku_refs.map(s=>JSON.stringify(s)).join('、'),'开始 '+p.starts_at,'结束 '+p.ends_at];
+ if(snapshot.linked_stage==='promotion'&&a.broadcast_authorization?.actor_role==='operator')
+   lines.push('原草稿操作员 '+JSON.stringify(a.broadcast_authorization.actor_id));
  if(p.rule?.kind==='limited_price')lines.push('活动单价 '+yuan(p.rule.unit_price));
  else {
    check(p.rule?.kind==='quantity_tiers'&&Array.isArray(p.rule.tiers)&&p.rule.tiers.length);

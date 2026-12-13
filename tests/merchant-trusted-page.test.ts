@@ -178,7 +178,7 @@ describe("trusted Workbench top-level pages", () => {
   it("关联广播只展示冻结的公开内容与明确决定，不执行正文或展示权限记录",async()=>{
     const html=await (await fetch(base+"/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43))).text();
     const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
-    for(const mode of ["approve","reject","other","wrong_parent","wrong_audience","unpublished","occupied"]){
+    for(const mode of ["approve","operator","reject","other","wrong_parent","wrong_audience","unpublished","occupied"]){
       const decision=mode==="reject"?"reject":"approve";
       const nodes={go:{disabled:true,textContent:""},snapshot:{textContent:""},status:{textContent:""}};
       const warning={textContent:""};
@@ -187,7 +187,7 @@ describe("trusted Workbench top-level pages", () => {
         linked_promotion:{promotion_id:"prm_1",revision:2,status:mode==="unpublished"?"withdrawn":"published",
           starts_at:"2026-12-10T00:00:00Z",ends_at:"2026-12-30T00:00:00Z"},
         preconditions:{exists:mode==="occupied",broadcast_id:"bct_1"},
-        arguments:{broadcast_id:"bct_1",workflow_id:"pwf_1",authorization:{actor_id:"private-actor"},input:{
+        arguments:{broadcast_id:"bct_1",workflow_id:"pwf_1",authorization:{actor_id:"private-actor",...(mode==="operator"?{actor_role:"operator",matched_grant_ids:["hidden-id"]}:{})},input:{
           title:"原始标题",body:"<script>notExecuted()</script>",kind:"promotion_notice",sku_refs:["SKU-A"],
           promotion_ref:mode==="wrong_parent"?"prm_other":"prm_1",audience:mode==="wrong_audience"?"selected":"public"}}};
       script.runInNewContext({window:{},URLSearchParams,location:{search:"?ref=wcr_"+"x".repeat(43)},
@@ -197,12 +197,14 @@ describe("trusted Workbench top-level pages", () => {
         }),
       });
       await new Promise(resolve=>setImmediate(resolve));
-      if(mode==="approve"||mode==="reject"){
+      if(mode==="approve"||mode==="operator"||mode==="reject"){
         expect(nodes.go.disabled).toBe(false);
         expect(nodes.go.textContent).toContain(decision==="approve"?"批准发布公开广播":"拒绝发布公开广播");
         expect(warning.textContent).toContain(decision==="approve"?"发布不代表送达":"不会因此撤回");
         for(const text of ["原始标题","<script>notExecuted()</script>","公开范围","SKU-A","未设置"])expect(nodes.snapshot.textContent).toContain(text);
-        expect(nodes.snapshot.textContent).not.toContain("private-actor");
+        if(mode==="operator")expect(nodes.snapshot.textContent).toContain('原草稿操作员 "private-actor"');
+        else expect(nodes.snapshot.textContent).not.toContain("private-actor");
+        expect(nodes.snapshot.textContent).not.toContain("hidden-id");
       }else expect(nodes.go.disabled).toBe(true);
     }
   });
