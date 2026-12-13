@@ -342,13 +342,82 @@ export async function verifyChatPromotions(ctx) {
   };
 }
 
-// Legacy store and public feed are entirely local to the disposable database.
-export async function seedLinkedApprovals(ctx) {
+// All grants, sessions and notices are synthetic and confined to the old
+// runtime in the disposable rehearsal. Never use a real user or tenant.
+function operatorSession(ctx, legacy, subjectId) {
+  const db = new DatabaseSync(ctx.database);
+  const oauth = new DatabaseSync(legacy.oauth);
+  try {
+    const expiresAt = new Date(Date.now() + 86400000).toISOString();
+    const owner = legacy.createVerifiedActorContext({
+      merchantId: ctx.owner,
+      actorId: ctx.actor,
+      role: "owner",
+      authMethod: "service-identity",
+      generation: 1,
+      requestId: "local-rehearsal",
+      expiresAt,
+    });
+    const grants = new legacy.MerchantGrantStore({ db });
+    grants.createGrant(owner, {
+      subjectId,
+      action: "product.draft",
+      resourceType: "product",
+      resourceSelector: ["SKU-1"],
+      expiresAt,
+    });
+    const grant = grants.createGrant(owner, {
+      subjectId,
+      action: "broadcast.draft",
+      resourceType: "merchant",
+      resourceSelector: "merchant",
+      expiresAt,
+    });
+    const sessions = new legacy.sessions.MerchantAdminSessions({ db: oauth });
+    const { sessionId } = sessions.createSession({
+      merchantId: ctx.owner,
+      principalId: subjectId,
+      role: "operator",
+    });
+    const cookie = legacy.sessions.ADMIN_SESSION_COOKIE + "=" + sessionId;
+    return {
+      author: subjectId,
+      sessionContext: {
+        ...ctx,
+        cookie,
+        session: () => ctx.request("/merchant/api/session", { headers: { cookie } }),
+      },
+      revoke: () => {
+        const live = new DatabaseSync(ctx.database);
+        try {
+          new legacy.MerchantGrantStore({ db: live }).revokeGrant(owner, grant.grant_id);
+        } finally {
+          live.close();
+        }
+      },
+    };
+  } finally {
+    db.close();
+    oauth.close();
+  }
+}
+
+export async function seedLinkedApprovals(ctx, legacy) {
   const requests = [];
-  for (const intent of ["reject_promotion", "reject_notice", "approve_notice"]) {
+  for (const intent of [
+    "reject_promotion",
+    "reject_notice",
+    "approve_notice",
+    "operator_revoke",
+    "operator_approve",
+  ]) {
+    const operator = intent.startsWith("operator_")
+      ? operatorSession(ctx, legacy, "operator:" + intent)
+      : undefined;
+    const source = operator?.sessionContext ?? ctx;
     const start = Date.now() + 3600000 * (10 + requests.length * 3);
     const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
-    const draft = await post(ctx, "promotions/drafts", {
+    const draft = await post(source, "promotions/drafts", {
       sku_refs: ["SKU-1"],
       audience: "public",
       timezone: "UTC",
@@ -374,13 +443,24 @@ export async function seedLinkedApprovals(ctx) {
       effective_until: iso(start + 3600000),
       audience: "public",
     };
-    const prepared = await post(ctx, "promotions/" + promotion_id + "/publish-drafts", {
+    const prepared = await post(source, "promotions/" + promotion_id + "/publish-drafts", {
       expected_revision: 1,
       broadcast,
     });
     assert.equal(prepared.status, 201, "linked legacy candidate");
     const { candidate } = await prepared.json();
-    requests.push({ intent, candidate_id: candidate.candidate_id, promotion_id, broadcast });
+    if (operator) {
+      assert.equal(candidate.arguments.broadcast_authorization.actor_role, "operator");
+      assert.equal(candidate.arguments.broadcast_authorization.actor_id, operator.author);
+      assert.equal(candidate.principal_id, ctx.actor);
+    }
+    requests.push({
+      operator,
+      intent,
+      candidate_id: candidate.candidate_id,
+      promotion_id,
+      broadcast,
+    });
   }
   return requests;
 }
@@ -404,7 +484,9 @@ export async function verifyLinkedApprovals(ctx, requests) {
   const auth = await authorizeAdapter(cookie, ["merchant:read", "merchant:activity-read"]);
   const records = (db) =>
     db
-      .prepare("SELECT title,body,promotion_ref FROM merchant_broadcasts WHERE merchant_id=? AND promotion_ref IS NOT NULL")
+      .prepare(
+        "SELECT title,body,promotion_ref FROM merchant_broadcasts WHERE merchant_id=? AND promotion_ref IS NOT NULL",
+      )
       .all(owner);
   const checkpoint = (fn) => {
     const db = new DatabaseSync(database, { readOnly: true });
@@ -418,11 +500,12 @@ export async function verifyLinkedApprovals(ctx, requests) {
     const reply = await verifyDesktop(auth, bindingRef, { action, candidate_id }, ["approval"]);
     assert.doesNotMatch(
       JSON.stringify(reply),
-      /本机演练原文|历史活动通知|SKU-1|prm_|bct_|pwf_|broadcast_authorization|amount_minor|matched_grant_ids/,
+      /本机演练原文|历史活动通知|SKU-1|prm_|bct_|pwf_|broadcast_authorization|amount_minor|matched_grant_ids|operator:|mgr_/,
     );
     return reply;
   };
   const checks = [];
+  let published = 0;
   async function decide(entry, id, stage, decision) {
     sample(Clock, database, owner);
     const initial = await inspect(id);
@@ -455,6 +538,34 @@ export async function verifyLinkedApprovals(ctx, requests) {
     assert.equal(descriptor.snapshot.linked_promotion.promotion_id, entry.promotion_id);
     if (stage === "broadcast")
       assert.deepEqual(descriptor.snapshot.arguments.input, entry.broadcast);
+    if (entry.operator) {
+      const original =
+        stage === "promotion"
+          ? descriptor.snapshot.arguments.broadcast_authorization
+          : descriptor.snapshot.arguments.authorization;
+      assert.equal(original.actor_role, "operator");
+      assert.equal(original.actor_id, entry.operator.author);
+    }
+    if (stage === "broadcast" && decision === "approve" && entry.intent === "operator_revoke") {
+      entry.operator.revoke();
+      const held = await inspect(id);
+      assert.equal(held.linked_hold, "LINKED_DRAFT_AUTH_CHANGED");
+      await assert.rejects(inspect(id, action), (error) => {
+        assert.equal(error.code, 2);
+        assert.deepEqual(JSON.parse(error.stdout), {
+          status: "blocked",
+          code: "LINKED_DRAFT_AUTH_CHANGED",
+        });
+        return true;
+      });
+      assert.equal((await confirm("approve", revision)).status, 403);
+      await signOneDecision({ descriptor, cookie, session, device, credentialId, expected: 403 });
+      assert.equal(
+        checkpoint((db) => records(db).length),
+        published,
+      );
+      return decide(entry, id, stage, "reject");
+    }
     if (stage === "broadcast" && decision === "approve") {
       const db = new DatabaseSync(database);
       try {
@@ -464,7 +575,7 @@ export async function verifyLinkedApprovals(ctx, requests) {
         );
         assert.equal((await inspect(id)).linked_hold, "LINKED_CLOCK_UNVERIFIED");
         await signOneDecision({ descriptor, cookie, session, device, credentialId, expected: 403 });
-        assert.equal(records(db).length, 0);
+        assert.equal(records(db).length, published);
       } finally {
         db.close();
       }
@@ -496,14 +607,14 @@ export async function verifyLinkedApprovals(ctx, requests) {
     );
     assert.equal(
       checkpoint((db) => records(db).length),
-      0,
+      published,
     );
     if (rejected) {
       assert.equal(receipt.linked_candidate_id, undefined);
       continue;
     }
     assert.ok(receipt.linked_candidate_id && receipt.linked_candidate_id !== entry.candidate_id);
-    if (entry.intent === "approve_notice") {
+    if (entry.intent === "approve_notice" || entry.operator) {
       await restart();
       assert.equal(
         (await inspect(entry.candidate_id)).linked_candidate_id,
@@ -511,34 +622,48 @@ export async function verifyLinkedApprovals(ctx, requests) {
       );
       assert.equal(
         checkpoint((db) => records(db).length),
-        0,
+        published,
       );
     }
-    const publish = entry.intent === "approve_notice";
+    const publish = entry.intent === "approve_notice" || entry.intent === "operator_approve";
     const second = await decide(
       entry,
       receipt.linked_candidate_id,
       "broadcast",
-      publish ? "approve" : "reject",
+      publish || entry.intent === "operator_revoke" ? "approve" : "reject",
     );
     assert.equal(second.feed_recorded, publish ? true : undefined);
-    assert.equal((await inspect(entry.candidate_id)).linked_candidate_id,receipt.linked_candidate_id);
-    entry.notice=receipt.linked_candidate_id;
-    entry.decision=second.decision;
-    entry.operation=second.operation_id;
+    if (publish) published++;
+    assert.equal(
+      (await inspect(entry.candidate_id)).linked_candidate_id,
+      receipt.linked_candidate_id,
+    );
+    entry.notice = receipt.linked_candidate_id;
+    entry.decision = second.decision;
+    entry.operation = second.operation_id;
     assert.equal(
       checkpoint((db) => records(db).length),
-      publish ? 1 : 0,
+      published,
     );
   }
   const verify = (db) => {
     const rows = records(db);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].body, requests[2].broadcast.body);
-    assert.equal(rows[0].promotion_ref, requests[2].promotion_id);
+    assert.equal(rows.length, 2);
+    for (const entry of requests.filter((r) => r.decision === "approve")) {
+      assert.equal(
+        rows.filter(
+          (r) => r.body === entry.broadcast.body && r.promotion_ref === entry.promotion_id,
+        ).length,
+        1,
+      );
+    }
     assert.equal(
-      db.prepare("SELECT count(*) n FROM merchant_feed_events e WHERE merchant_id=? AND EXISTS (SELECT 1 FROM merchant_broadcasts b WHERE b.merchant_id=e.merchant_id AND b.broadcast_id=e.broadcast_id AND b.promotion_ref IS NOT NULL)").get(owner).n,
-      1,
+      db
+        .prepare(
+          "SELECT count(*) n FROM merchant_feed_events e WHERE merchant_id=? AND EXISTS (SELECT 1 FROM merchant_broadcasts b WHERE b.merchant_id=e.merchant_id AND b.broadcast_id=e.broadcast_id AND b.promotion_ref IS NOT NULL)",
+        )
+        .get(owner).n,
+      2,
     );
     for (const [id, op] of checks)
       assert.deepEqual(
@@ -558,9 +683,13 @@ export async function verifyLinkedApprovals(ctx, requests) {
         .get(owner, promotion_id);
       assert.equal(
         w.status,
-        { reject_promotion: "failed", reject_notice: "partial", approve_notice: "completed" }[
-          intent
-        ],
+        {
+          reject_promotion: "failed",
+          reject_notice: "partial",
+          approve_notice: "completed",
+          operator_revoke: "partial",
+          operator_approve: "completed",
+        }[intent],
       );
       assert.equal(
         db
@@ -571,8 +700,10 @@ export async function verifyLinkedApprovals(ctx, requests) {
     }
     return true;
   };
-  assert.equal(checks.length, 5);
+  assert.equal(checks.length, 9);
   checkpoint(verify);
-  console.log("PASS three linked promotions, five individual signatures, one local feed event");
+  console.log(
+    "PASS five linked promotions, two operators, stale authority held, nine individual decisions and two local feed events",
+  );
   return verify;
 }

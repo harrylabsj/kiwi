@@ -1315,7 +1315,7 @@ export async function bootstrapCloudRuntime(
       const candidate=adminOptions.surface.getCandidate?.(id);
       if(!candidate || candidate.candidate_id!==id)return;
       return linkedReview(candidate,{
-        resumingApproval,actor:profile.agent_id,merchant:profile.owner_id,workflows:promotionWorkflowStore,
+        resumingApproval,actor:profile.agent_id,merchant:profile.owner_id,workflows:promotionWorkflowStore,grants:grantStore,
         clock:clockSafety,promotions:promotionStore,feed:feedStore,
         approvedPromotion:(parent,operation)=>{
           const prior=adminOptions.surface.getCandidate?.(parent);
