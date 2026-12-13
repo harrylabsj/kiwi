@@ -15,10 +15,10 @@
 
 ## 一句话开店并上架
 
-商家指定某张工作表时，由可信宿主在同一次 openStore 输入中使用 worksheet 传原表名。WORKSHEET_REQUIRED 时只补问表名，原文件无需重选。商家没有指定时不猜测。WORKSHEET_SELECTION 时停止。提交前更改目标表按换表处理，提交后只能续办原选择。
+CSV 不传 worksheet，直接沿用商家指定的文件。Excel 指定某张工作表时，由可信宿主在同一次 openStore 输入中使用 worksheet 传原表名。WORKSHEET_REQUIRED 时只补问表名，原文件无需重选。商家没有指定时不猜测。WORKSHEET_SELECTION 时停止。提交前更改目标表按换表处理，提交后只能续办原选择。
 
 1. 核实没有原店、宿主能在本机私下关联开店和商品任务，且商家明确要求开店并发布这份表。只有检查意图时仅执行 check-excel。只给出附件或路径不等于要求开店或发布。
-2. 在支持一键开店的宿主里，把店名和商家明确指定的一份本机 .xlsx 交给可信开店入口一次。宿主在本机校验文件，自动完成 prepare-opening-excel 对应的选单准备，核实费用与本人授权后提交。invalid 按原行号说明。opening_in_progress 表示原任务仍在运行，awaiting_deployment 表示等待原部署或应用启动，只核对原单。空店可继续连接，尚不能报价。RUNTIME_NOT_READY、RUNTIME_NOT_VERIFIED 和 UNSUPPORTED_RUNTIME 时停止，按原店排查，不重建、不添加虚假商品。handed_off 仅表示已交给桌面端。三者都不能当作开店或上架成功。继续原任务时由宿主核对原单，不重选文件、不新建、不再次提交。没有可信入口时停在本地检查，不自行构造交接，不手动调用宿主模块。
+2. 在支持一键开店的宿主里，把店名和商家明确指定的一份本机 .xlsx 或 UTF-8 .csv 交给可信开店入口一次。宿主在本机校验文件，自动完成 prepare-opening-excel 对应的选单准备，核实费用与本人授权后提交。invalid 按原行号说明。opening_in_progress 表示原任务仍在运行，awaiting_deployment 表示等待原部署或应用启动，只核对原单。空店可继续连接，尚不能报价。RUNTIME_NOT_READY、RUNTIME_NOT_VERIFIED 和 UNSUPPORTED_RUNTIME 时停止，按原店排查，不重建、不添加虚假商品。handed_off 仅表示已交给桌面端。三者都不能当作开店或上架成功。继续原任务时由宿主核对原单，不重选文件、不新建、不再次提交。没有可信入口时停在本地检查，不自行构造交接，不手动调用宿主模块。
 3. 商家应在本次授权页看到“同意授权并上架”。未提供首批发布说明、原店未核实或发布回执缺失时停止并核对原单。禁止重新创建应用或重发部署。本人授权后，系统仅在核验通过的新空店自动新增首批商品。按最终 publication 回执区分店内保存、上架和买家搜索。connected 自身不代表已上架。收到 publication 后严禁再调用 publish-excel 重发。
 4. 授权先于开通完成时，原任务会短时等待并核对原店。activation_pending 为 true 只表示尚待激活，不得重开店、重发部署或另起一笔发布。中断后先核对 store。使用可信宿主续办原任务。OWNER_CONTEXT_UNVERIFIED 或 PRIVATE_OWNER_REQUIRED 时先回到原账号和原应用，再由宿主核对原单。不得绕开宿主直接续发首批表格。尚未保存的桌面授权可能需要本人重新确认。店铺和商品状态分开报告。local_replay 表示原回执，不能宣称刚刚重新发布。已派发后没有回执时，resume-opening-excel 只核对历史结果，不会再次发送商品。若待开通，继续核对原开店请求。文件变化、过期、已有商品、拒绝或未知状态都应停止并说明，不能自动改发新文件或新开店。商家要撤回首批上架时按下节处理。
 

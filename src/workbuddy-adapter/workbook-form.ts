@@ -49,7 +49,7 @@ export async function workbookForm(input: Result, ctx: Context): Promise<Result>
           : "仅新增，不覆盖店内已有商品。") +
         "提交即按此意图上架。只发送映射后的商品字段。"
       : "仅在本机检查商品表，不连接店铺、不上传。";
-    const selected = await ctx.requestText(message, "本机 .xlsx 文件的完整路径", 4096);
+    const selected = await ctx.requestText(message, "本机 .xlsx 或 .csv 文件的完整路径", 4096);
     if (ctx.signal?.aborted) return { status: "cancelled", uploaded: false };
     if (selected === undefined) return { status: "blocked", code: "FORM_UNAVAILABLE" };
     if (selected === null) return { status: "cancelled", uploaded: false };
@@ -57,7 +57,7 @@ export async function workbookForm(input: Result, ctx: Context): Promise<Result>
       !isAbsolute(selected) ||
       selected.length > 4096 ||
       /[\p{Cc}]/u.test(selected) ||
-      !selected.toLowerCase().endsWith(".xlsx")
+      !/\.(xlsx|csv)$/i.test(selected)
     )
       return { status: "invalid", code: "EXPECTED_XLSX" };
     const initial = inspectOpeningWorkbook(selected);
