@@ -25,6 +25,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
         k !== "excel_selection" &&
         k !== "private_owner" &&
         k !== "expected_runtime" &&
+        k !== "expected_artifact" &&
         k !== "owner_checks",
     )
   )
@@ -44,6 +45,9 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
   if (Object.hasOwn(data,"expected_runtime") && (typeof data.expected_runtime!=="string" ||
       !/^(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/.test(data.expected_runtime)))
     throw Error("Invalid expected runtime");
+  if (Object.hasOwn(data,"expected_artifact") && (typeof data.expected_runtime !== "string" ||
+      typeof data.expected_artifact !== "string" || !/^sha256:[0-9a-f]{64}$/.test(data.expected_artifact)))
+    throw Error("Invalid expected artifact");
   const opening = parseNewStoreRequest(data.opening);
   const created = Date.parse(opening.created_at);
   if (
@@ -67,6 +71,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
     ...(typeof data.excel_selection === "string" ? { excelSelection: data.excel_selection } : {}),
     ...(data.private_owner === true ? { privateOwner: true as const } : {}),
     ...(typeof data.expected_runtime==="string"?{expectedRuntime:data.expected_runtime}:{}),
+    ...(typeof data.expected_artifact==="string"?{expectedArtifact:data.expected_artifact}:{}),
     id: openingId(opening),
     binding: createFixedInstanceBinding({ instanceUrl: opening.origin + "/mcp" }),
     expiresAt: Math.min(created + 30 * 60000, now + 5 * 60000),
@@ -172,6 +177,7 @@ export async function readOpeningStatus(
   priorInstall?: string,
   onPublished?: (status: Record<string, unknown>) => Promise<void>,
   expectedRuntime?: string,
+  expectedArtifact?: string,
 ) {
   const tools = await client.listTools();
   if (!tools.some((t) => t.name === statusTool)) throw Error("Store status unavailable");
@@ -191,7 +197,8 @@ export async function readOpeningStatus(
     throw Error("Wrong installation");
   // A deployment receipt and an HTTP liveness response do not establish
   // which Kiwi version is serving this authenticated store right now.
-  if(expectedRuntime!==undefined && s.runtime_version!==expectedRuntime)
+  if ((expectedRuntime !== undefined && s.runtime_version !== expectedRuntime) ||
+      (expectedArtifact !== undefined && s.runtime_artifact !== expectedArtifact))
     throw new OpeningRuntimeMismatch();
   const excelAuthorized =
     s.excel_authorized === true && tools.some((t) => t.name === "kiwi_merchant_publish_excel");

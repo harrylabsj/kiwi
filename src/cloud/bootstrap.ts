@@ -53,6 +53,7 @@ import {createActivityManager} from "../mcp/manage-activity.js";
 import { createStoreRecorder,createOrderReceiptCheck } from "../mcp/store-records.js";
 import {storeBindingReference} from "./store-binding-reference.js";
 import {openingId} from "./opening-request.js";
+import { openingArtifact } from "./opening-artifact.js";
 import {conversationInstall} from "./conversation-install.js";
 import {desktopReadback} from "./desktop-readback.js";
 import { createStoreOpening } from "./store-opening.js";
@@ -513,6 +514,9 @@ export async function bootstrapCloudRuntime(
   }catch{
     throw new CloudStartupError("CHAT_INSTALL_STATE_INVALID","新店会话入口与原应用或店铺状态不符，已停止初始化。");
   }
+  // Read once per process. A later replacement on disk does not change
+  // which program this process started with.
+  const installedArtifact = installed ? openingArtifact(config.artifactRoot, PRODUCT_VERSION) : undefined;
   // Never run first-install initialization in a targeted upgrade with missing state.
   let pilotPrincipal:string|undefined;
   if(requestedPilot&&!installed){
@@ -2290,6 +2294,7 @@ export async function bootstrapCloudRuntime(
           ...(storeNames ? { display_name:merchantDisplayName?.current() ?? profile.name ?? null } : {}),
           store_name: publicMerchantName() ?? null,
           runtime_version: PRODUCT_VERSION,
+          ...(installedArtifact && current ? {runtime_artifact: installedArtifact} : {}),
           managed_upgrade_available:!!(upgradeIdentity&&merchantApiHandler),
           entry_mode:chatPilot?"conversation":"legacy",
           entry_source:installed?"new_store":chatPilot?"pilot":"legacy",

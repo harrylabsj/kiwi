@@ -19,7 +19,7 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { A2AClient } from "../dist/a2a/client/client.js";
 import { OpenInquirySessionSigner } from "../dist/a2a/open-inquiry-session.js";
 import { createOpenInquiryTransport } from "../dist/a2a/client/open-inquiry-transport.js";
@@ -35,7 +35,7 @@ import { tmpdir } from "node:os";
 import { developmentProgram, installCloud, startCloud } from "./fixtures/installed-cloud.mjs";
 import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
 import { hostFixture } from "./fixtures/opening-host.mjs";
-import { bootstrapCloudRuntime } from "../dist/cloud/bootstrap.js";
+import { aggregate, sha256 } from "./lib/npm-shipping.mjs";
 import { namedWorkbook } from "./fixtures/worksheet-selection.mjs";
 import { singleSheetXlsx } from "../dist/fs/office-xml.js";
 import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
@@ -340,6 +340,7 @@ async function start() {
     await assertConversationEntry();
     return;
   }
+  const { bootstrapCloudRuntime } = await import(pathToFileURL(join(artifact, "app/cloud/bootstrap.js")).href);
   instance = await bootstrapCloudRuntime({
     artifactRoot: artifact,
     env: {
@@ -985,8 +986,9 @@ async function run() {
   );
   save(configFile, config);
   ownerAccount = await account();
-  const host = await hostFixture(root, origin, installedRuntime ? developmentProgram : undefined);
-  const staleRuntime=process.argv.includes("--stale-runtime");
+  const host = await hostFixture(root, origin, developmentProgram);
+  const staleArtifact = process.argv.includes("--stale-artifact");
+  const staleRuntime = staleArtifact || process.argv.includes("--stale-runtime");
   let simulateOldVersion=staleRuntime;
   const inline = process.argv.includes("--inline-receipt");
   const switchAtReturn = process.argv.includes("--switch-at-return");
@@ -1089,6 +1091,21 @@ async function run() {
           installedReport.installed,
         );
       }
+      if (staleArtifact) {
+        // Install a coherent second build with the same version in the
+        // disposable runtime only. The host retains the original digest.
+        const manifest = read(join(artifact, "build-manifest.json"));
+        const main = join(artifact, "app/cloud/main.js");
+        const bytes = Buffer.concat([readFileSync(main), Buffer.from("\n// isolated alternate build\n")]);
+        writeFileSync(main, bytes);
+        const entry = manifest.files.find(item => item.path === "app/cloud/main.js");
+        manifest.total_bytes += bytes.length - entry.size;
+        Object.assign(entry, {size:bytes.length, sha256:sha256(bytes)});
+        manifest.artifact_sha256 = aggregate(manifest.files);
+        assert.notEqual(manifest.artifact_sha256, host.release.artifactSha256);
+        assert.equal(manifest.runtime_version, host.release.version);
+        save(join(artifact, "build-manifest.json"), manifest);
+      }
       const preparedConfig = read(join(artifact, "cloud.config.json"));
       assert.equal(preparedConfig.workbuddy_entry, "conversation");
       opening = preparedConfig.workbuddy_opening;
@@ -1123,7 +1140,7 @@ async function run() {
     assert.equal(desktopDir, desktop);
     adapter = spawn(process.execPath, [...args, "finish-opening"], {
       env: { ...env, KIWI_OPENING_LINK_FD: "3",
-        ...(simulateOldVersion?{KIWI_FIXTURE_STALE_RUNTIME:"1"}:{}),
+        ...(simulateOldVersion&&!staleArtifact?{KIWI_FIXTURE_STALE_RUNTIME:"1"}:{}),
         ...(lostFirstReceipt ? {KIWI_FIXTURE_LOSE_FIRST_RECEIPT:"1"} : {}) },
       stdio: ["ignore", "pipe", "ignore", "pipe", "ipc"],
       timeout: 125000,
@@ -1298,12 +1315,19 @@ async function run() {
     assert.equal(existsSync(join(desktop,"first-excel.enc")),true);
     assert.equal(counts().listing,0);
     assert.equal(host.publications.length,1);
+    if (staleArtifact) {
+      await stop();
+      for (const entry of ["app/cloud/main.js", "build-manifest.json"])
+        cpSync(join(host.target, entry), join(artifact, entry));
+      await start();
+    }
     simulateOldVersion=false;
     assert.deepEqual(await host.open().resumeStore(),{status:"handed_off"});
     assert.equal(presentations,2);
     assert.deepEqual(ownerRequest.target,prior.target);
     assert.notEqual(ownerRequest.authorizationUrl,prior.authorizationUrl);
-    console.log("PASS stale running version held, original workbook retained, no resubmission");
+    console.log(staleArtifact ? "PASS same-version alternative build held, original workbook retained" :
+      "PASS stale running version held, original workbook retained, no resubmission");
   }
   if (recheckOwner) {
     assert.equal(onlyStore, false);
@@ -2251,7 +2275,9 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       one_call: !correctBeforeDeployment && !recheckOwner && !staleRuntime,
-      ...(staleRuntime?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
+      ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
+        alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
+      ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
       ...(recheckOwner
         ? {
             owner_checks: ownerChecks,
