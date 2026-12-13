@@ -62,6 +62,8 @@ export interface ApplyPolicyResult {
 
 /** 覆盖层文件格式（完整生效策略，非 patch）。 */
 interface PolicyOverridesFile {
+  // Opaque store/request reference, never a price or a hash of an amount.
+  floor_receipt?: string;
   version: number;
   updated_at: string;
   policy: MerchantPolicy;
@@ -79,6 +81,10 @@ function stableStringify(value: unknown): string {
 
 function digestOf(policy: MerchantPolicy | undefined): string {
   return createHash("sha256").update(stableStringify(policy ?? {})).digest("hex");
+}
+
+function floorProof(key:string,current:Pick<RunningPolicy,"version"|"digest">) {
+  return createHash("sha256").update(JSON.stringify(["private-floor-v1",key,current.version,current.digest])).digest("hex");
 }
 
 export interface MerchantPolicyRuntimeOptions {
@@ -100,6 +106,11 @@ export class MerchantPolicyRuntime {
   private state: RunningPolicy;
   /** 上次成功加载/写入的文件签名（mtimeMs+size）；与缓存一致则不重读。 */
   private lastSig: string | undefined;
+  private floorReceipt?:string;
+  matchesFloorReceipt(key:string):boolean {
+    const current=this.reviewedSnapshot();
+    return this.floorReceipt===floorProof(key,current);
+  }
   /** 已告警过的坏文件签名（同一坏文件只告警一次）。 */
   private warnedSig: string | undefined;
 
@@ -130,8 +141,9 @@ export class MerchantPolicyRuntime {
     return state;
   }
 
-  applyReviewed(patch:Record<string,unknown>,expected:Pick<RunningPolicy,"version"|"digest">):ApplyPolicyResult{
-    return this.apply(patch,expected);
+  applyReviewed(patch:Record<string,unknown>,expected:Pick<RunningPolicy,"version"|"digest">,floorReceipt?:string):ApplyPolicyResult{
+    if(floorReceipt!==undefined&&!/^sha256:[0-9a-f]{64}$/.test(floorReceipt))throw Error("invalid floor receipt");
+    return this.apply(patch,expected,floorReceipt);
   }
 
   /** 仅取生效策略（A2A handler provider 用）。 */
@@ -143,7 +155,7 @@ export class MerchantPolicyRuntime {
    * 应用策略 patch（写端）：合并 → 校验 → 原子写完整生效策略 → 更新内存。
    * 校验失败抛错（ProfileError）：不落盘、不改内存、版本不前进。
    */
-  apply(patch: Record<string, unknown>, expected?:Pick<RunningPolicy,"version"|"digest">): ApplyPolicyResult {
+  apply(patch: Record<string, unknown>, expected?:Pick<RunningPolicy,"version"|"digest">,floorReceipt?:string): ApplyPolicyResult {
     if (Object.keys(patch).length === 0) {
       throw new Error("策略 patch 为空：至少提供一个待变更字段");
     }
@@ -163,17 +175,19 @@ export class MerchantPolicyRuntime {
     // 原子写完整生效策略（tmp + rename，0600）：读者要么看到旧文件要么看到
     // 新文件，绝不读到半截 JSON。
     mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const proof=floorReceipt?floorProof(floorReceipt,next):undefined;
     const tmp = `${this.file}.tmp-${process.pid}-${Date.now()}`;
     writeFileSync(
       tmp,
       `${JSON.stringify(
-        { version, updated_at, policy } satisfies PolicyOverridesFile,
+        { version, updated_at, policy, ...(proof ? {floor_receipt:proof}:{} ) } satisfies PolicyOverridesFile,
         null,
         2,
       )}\n`,
       { mode: 0o600 },
     );
     renameSync(tmp, this.file);
+    this.floorReceipt=proof;
     this.state = next;
     this.lastSig = this.statSig();
     this.warnedSig = undefined;
@@ -239,6 +253,7 @@ export class MerchantPolicyRuntime {
             ? raw.updated_at
             : this.now(),
       };
+      this.floorReceipt=raw.floor_receipt;
       this.lastSig = sig;
       this.warnedSig = undefined;
     } catch (error) {

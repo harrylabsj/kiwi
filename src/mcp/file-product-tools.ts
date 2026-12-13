@@ -10,6 +10,7 @@ export interface FileProductTools {
   ownerPrincipalId: string;
   list: () => Promise<readonly CloudProductRecord[]>;
   observe?:ReturnType<typeof import("../merchant/chat-observation.js").createChatObservation>;
+  privateFloor?:ReturnType<typeof import("../cloud/private-floor.js").createPrivateFloor>["chat"];
   storeNames?: ReturnType<typeof import("../cloud/store-names.js").createStoreNames>;
   promotions?: ReturnType<typeof import("../merchant/chat-promotions.js").createChatPromotions>["call"];
   buyerTrial?: ReturnType<typeof import("../cloud/buyer-trial.js").createBuyerTrial>;

@@ -44,6 +44,7 @@ import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-r
 import { createStoreBulk } from "./store-bulk.js";
 import { createStorePricing } from "./store-pricing.js";
 import { createProductPublisher } from "./merchant-excel.js";
+import {createPrivateFloor} from "./private-floor.js";
 import {createManualCorrections} from "../merchant-core/orders/manual-corrections.js";
 import {createPlanBatch} from "../mcp/plan-batch.js";
 import {createActivityManager} from "../mcp/manage-activity.js";
@@ -522,6 +523,7 @@ export async function bootstrapCloudRuntime(
   profile = loadOrCreateMerchantIdentity(config.dataDir, profile, {
     merchantNameNeedsUpdate: config.merchantNameNeedsUpdate,
   });
+  let privateFloor:ReturnType<typeof createPrivateFloor>|undefined;
   let storeNames: ReturnType<typeof createStoreNames> | undefined;
   let merchantDisplayName: MerchantDisplayNameStore | undefined;
   let httpReady = false;
@@ -1262,6 +1264,7 @@ export async function bootstrapCloudRuntime(
       });
     }
     const workbenchConfirmations = new WorkbenchConfirmationStore({ db: managementDb });
+    let verifiedStore: (()=>Promise<string|undefined>)|undefined;
     let orderCorrection:import("../http/merchant-management/order-correction.js").OrderCorrectionAccess|undefined;
     if(signedStoreEnabled&&directConnection&&productsFilePath){
       const connection=directConnection;
@@ -1274,6 +1277,7 @@ export async function bootstrapCloudRuntime(
             return;
           return storeBindingReference(active);
       };
+      verifiedStore=currentBinding;
       deviceAccess=firstDevice({
         file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
         dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
@@ -1370,6 +1374,13 @@ export async function bootstrapCloudRuntime(
     }
     const promotionStore = new MerchantPromotionStore({ db: managementDb, clockSafety });
     const promotionWorkflowStore = new PromotionBroadcastWorkflowStore({ db: managementDb });
+    if(verifiedStore&&governanceRuntime&&fileProductSource&&signedStoreEnabled&&counterContext){
+      const products=fileProductSource;
+      privateFloor=createPrivateFloor({db:managementDb,merchant:profile.owner_id,actor:profile.agent_id,
+        origin:config.publicOrigin,runtime:assembly.pricingRuntime,products:()=>products.list(),
+        governance:governanceRuntime,promotions:promotionStore,clock:clockSafety,binding:verifiedStore,
+        counters:()=>counterContext.queue.list(undefined,true)});
+    }
     const eventProjectionStore = new WorkbenchEventProjectionStore({
       db: managementDb,
       cursorKey: workbenchCursorKey,
@@ -1568,7 +1579,7 @@ export async function bootstrapCloudRuntime(
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,
       dialogTools: fileProductSource !== undefined,
-      orderCorrection,
+      orderCorrection,privateFloor,
       ...(storeNames ? { displayReview: {owner:profile.agent_id, run:storeNames.ownerReview} } : {}),
       merchantDisplayName: {
         current: () => displayNames.current(),
@@ -2098,6 +2109,7 @@ export async function bootstrapCloudRuntime(
       ownerPrincipalId: profile.agent_id,
       ...(signedStoreEnabled && directConnection ? {observe:createChatObservation(config.dataDir)} : {}),
       ...(storeNames ? { storeNames } : {}),
+      ...(privateFloor?{privateFloor:privateFloor.chat}:{}),
       ...(chatPromotions ? { promotions: chatPromotions.call } : {}),
       ...(signedStoreEnabled && filePublication?.buyerTrial ? { buyerTrial: filePublication.buyerTrial } : {}),
       ...(signedStoreEnabled && promotionStoreForExecutors ? {
