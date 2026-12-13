@@ -92,8 +92,9 @@ export function openingExcel(options: Options) {
       options.hasToken()
     );
   };
-  async function prepare(path: string, worksheet?: string): Promise<Result> {
+  async function prepare(path: string, worksheet?: string, expectedDigest?: string): Promise<Result> {
     const { report, digest } = inspectOpeningWorkbook(path, worksheet);
+    if (expectedDigest !== undefined && digest !== expectedDigest) return blocked("FILE_CHANGED");
     if (!digest || report.status !== "checked") return report;
     return lock(() => {
       if (options.binding() || options.hasToken()) return blocked("CHECK_ORIGINAL_STORE");

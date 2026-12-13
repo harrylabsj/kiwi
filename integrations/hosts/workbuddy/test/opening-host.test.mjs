@@ -1083,3 +1083,112 @@ test("a second catalog account, history or missing evidence during consent canno
     assert.doesNotMatch(readFileSync(join(f.privateDir,"opening","prepared.json"),"utf8"),/mkt_original|mkt_replacement/);
   }
 });
+
+function beforeReservation(f) {
+  const {accountScope} = f.app;
+  const catalog = {accountScope, account:{email_verified:true,merchant_id:"mkt_previous"},
+    catalog_store_state:"no_catalog_record"};
+  const storeInventory = {scope:"account",complete:true,accountScope,existingStores:0,catalog};
+  f.providers.verifiedAccountStores = async () => ({accountScope,storeInventory});
+  f.providers.presentOwnerAuthorization = async () => false;
+  f.app.storeInventory = structuredClone(storeInventory);
+  return storeInventory;
+}
+
+test("preflight discovers the original store before opening the workbook or requesting an app", async () => {
+  const f = await fixture(), inventory = beforeReservation(f);
+  let requested = 0;
+  f.providers.verifiedApplication = () => { requested++; throw Error("not reserved"); };
+  const host = f.open(), workbook = exampleWorkbook(f);
+  inventory.existingStores = 1;
+  assert.equal((await host.preflightStore({storeName:shop,workbook:workbook+".missing"})).code,"EXISTING_STORE");
+  inventory.existingStores = 0;
+  assert.equal((await host.preflightStore({storeName:shop,workbook:workbook+".missing"})).status,"invalid");
+  assert.equal((await host.preflightStore({storeName:shop,workbook,storeInventory:inventory})).code,"INVALID_OPENING_REQUEST");
+  const ready = await host.preflightStore({storeName:shop,workbook});
+  assert.deepEqual(JSON.parse(JSON.stringify(ready)),{status:"ready_for_reservation",uploaded:false});
+  assert.equal(typeof ready.openReservedStore,"function");
+  assert.equal(requested,0);
+  assert.equal(existsSync(join(f.privateDir,"opening-session.sqlite")),false);
+  assert.equal(existsSync(join(f.providers.desktopDir,"first-excel.enc")),false);
+  assert.equal(f.custody.length,0);
+  assert.equal(f.publications.length,0);
+});
+
+test("a reservation must be for the account and catalog checked before allocation", async () => {
+  for(const change of ["platform","catalog","dropped","history","new_original","application","later"]){
+    const f = await fixture(), inventory = beforeReservation(f);
+    const ready = await f.open().preflightStore({storeName:shop,workbook:exampleWorkbook(f)});
+    assert.equal(ready.status,"ready_for_reservation");
+    const next = "sha256:"+"f".repeat(64);
+    if(change==="platform"){
+      f.providers.verifiedAccountStores=async()=>({accountScope:next,
+        storeInventory:{...inventory,accountScope:next,catalog:{...inventory.catalog,accountScope:next}}});
+    }
+    if(change==="catalog") inventory.catalog.account.merchant_id="mkt_different";
+    if(change==="dropped") delete inventory.catalog;
+    if(change==="history") inventory.catalog.catalog_store_state="history";
+    if(change==="new_original") inventory.existingStores=1;
+    if(change==="application") f.app.storeInventory.catalog.account.merchant_id="mkt_other";
+    if(change==="later"){
+      const read=f.providers.verifiedApplication;
+      let calls=0;
+      f.providers.verifiedApplication=async()=>{
+        if(++calls===3)delete f.app.storeInventory.catalog;
+        return read();
+      };
+    }
+    const result=await ready.openReservedStore();
+    assert.equal(result.code,change==="history"?"ORIGINAL_STORE_HISTORY":
+      change==="new_original"?"EXISTING_STORE":"ACCOUNT_STORES_UNVERIFIED",change);
+    assert.equal(f.custody.length,0);
+    assert.equal(f.publications.length,0);
+    assert.equal(existsSync(join(f.privateDir,"opening")),false);
+  }
+});
+
+test("preflight pins the original bytes and one attempt across application allocation",async()=>{
+  const f=await fixture();
+  beforeReservation(f);
+  const workbook=exampleWorkbook(f);
+  const input={storeName:shop,workbook};
+  const ready=await f.open().preflightStore(input);
+  input.workbook=join(f.privateDir,"different.xlsx");
+  const first=readFileSync(workbook);
+  writeFileSync(input.workbook, first);
+  writeFileSync(workbook, singleSheetXlsx("商品",
+    '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>替代表</t></is></c><c r="B2"><v>8</v></c></row></sheetData></worksheet>'));
+  assert.equal((await ready.openReservedStore(input)).code,"INVALID_OPENING_REQUEST");
+  assert.equal((await ready.openReservedStore()).code,"FILE_CHANGED");
+  assert.equal((await ready.openReservedStore()).code,"CHECK_ORIGINAL_OPENING");
+  assert.equal(existsSync(join(f.providers.desktopDir,"first-excel.enc")),false);
+  assert.equal(f.custody.length,0);
+  assert.equal(f.publications.length,0);
+});
+
+test("a store-only reservation needs owner consent, is one-shot and must not overwrite a prior attempt", async()=>{
+  const f=await fixture();
+  beforeReservation(f);
+  f.providers.authorizePublication=async()=>false;
+  const ready=await f.open().preflightStore({storeName:shop});
+  const first=ready.openReservedStore();
+  assert.equal((await ready.openReservedStore()).code,"CHECK_ORIGINAL_OPENING");
+  assert.equal((await first).code,"PUBLICATION_NOT_AUTHORIZED");
+  const again=await f.open().preflightStore({storeName:shop});
+  assert.equal((await again.openReservedStore()).code,"CHECK_ORIGINAL_OPENING");
+  assert.equal(f.custody.length,1);
+  assert.equal(f.publications.length,0);
+  assert.doesNotMatch(readFileSync(join(f.privateDir,"opening","prepared.json"),"utf8"), /mkt_previous|openReservedStore/);
+});
+test("an expired preflight cannot start preparation or fetch application details", async (t) => {
+  const f = await fixture();
+  beforeReservation(f);
+  let reads = 0;
+  f.providers.verifiedApplication = () => { reads++; throw Error("unexpected"); };
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const ready = await f.open().preflightStore({ storeName: shop });
+  t.mock.timers.tick(30 * 60 * 1000);
+  assert.equal((await ready.openReservedStore()).code, "OPENING_EXPIRED");
+  assert.equal(reads, 0);
+  assert.equal(f.custody.length, 0);
+});

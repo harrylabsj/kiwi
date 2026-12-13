@@ -4,6 +4,8 @@
 
 ## 技能入口
 
+0.2.84 增加分配应用前的只读检查。宿主可以在尚无应用时核对账号和指定表，分配后仍沿用同一份开店请求。换账号、换表、已有店或缺少本人授权入口时停止。真实 WorkBuddy 的账号清单、占位分配、应用控制权和签发服务仍须由平台提供。
+
 0.2.83 同步 Catalog 原店状态。可信宿主可在 `storeInventory.catalog` 提供当前授权目录账号的 `account`、`catalog_store_state` 及已绑定的 WorkBuddy `accountScope`。这些字段必须由可信宿主直接取得，不能使用模型回填。目录证据只能阻止重复开店，不能替代 WorkBuddy 完整查店。若已提供，须在准备和提交时核对同一账号。主动查店失败时返回未核实，不能将失败转成没有记录。找回原店时对照独立签名的现行绑定以及名片版本。旧响应缺少全部新字段时沿用原店签名和设备证明，不能当作新店依据。
 
 0.2.82 增加原店切换前的公开名片核对。桌面核对及受控启动均需通过原申请全文、当前目录名片、版本和签名绑定检查。缺少原始资料或证据不匹配时保留原入口，待恢复后重新查验。内部改名和目录账号资料均不能更新已获批名片。
@@ -174,9 +176,17 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 0.2.19 增加本地集成库 `./opening-host`，仅在桌面适配器发行候选包中提供。它没有命令行入口，不包含平台账号、发布工具、签发密钥或真实部署实现。下列回调是 Kiwi 宿主适配层的内部约定。真实宿主的能力名称和回执仍须独立验证。不能把聊天中的 JSON、平台链接或本地标记当作有效授权。
 
-分配应用前先通过私有库 `createOpeningHost({verifiedAccountStores}).checkAccount()` 只读核对。回调只返回当前账号范围摘要 `accountScope` 和下述 `storeInventory`。该入口不接收聊天参数，不需要应用、工作区或凭据。仅 `no_existing_store` 表示本次查店未发现原店，不能代替开店授权。后续每次开店仍须重新验证。宿主无法提供完整清单时不要分配占位应用。对已核实的原账号和相同应用，原单续办与本地撤表不要求清单为空。
+### 宿主在分配应用前核对开店请求
 
-1. 只在本人发起新店、确认原账号没有店铺、平台已分配首次发布占位应用后，由可信启动器构造 `createOpeningHost(host)`。每次开店独占一个位于发布工作区以外的私有目录 `privateDir`，权限 0700。重启和续办沿用同一目录。传入 `workspace`，只读原生标记并核对 appId 与 localDir。
+对明确要求新开店的请求，可信宿主首先调用 `createOpeningHost(providers).preflightStore({storeName, workbook, worksheet})`。只开店省略表格参数。此时只需提供下述 `verifiedAccountStores`，不需要应用、工作区、私有目录或店主凭据。先查原店，确认无店后才在本机检查指定文件。工作表不明确、文件有误或发现原店均停止，不能分配占位应用。仅查表继续使用 `check-excel`。
+
+- 返回 `ready_for_reservation` 仅表示本次检查通过。宿主仍须独立取得本人要求的权限、核对费用和资源、确认没有其他开店申请，再通过平台保留唯一的首次应用。库不会分配应用。
+- 在原进程补齐同一组 providers，调用检查结果的 `openReservedStore()` 一次，不接受新参数。原请求、账号范围和文件摘要只保留在进程内。继续方法不随 JSON 传输。开店前再次查账号、比对原目录账号与应用归属，并核实同一文件及工作表。超过 30 分钟或重复调用均停止。未提交前仍要经过独立的应用发布授权和本人确认。
+- 检查通过后如进程退出、已分配应用或发现原申请，先查回原应用。不得仅凭本地检查结果重新分配。已提交的申请使用 `resumeStore()` 查询原回执。只有先前已由平台完成分配和证明的申请才走原有 `openStore` 流程，不要用它跳过失败的检查。
+
+只查询账号、不启动开店时通过私有库 `createOpeningHost({verifiedAccountStores}).checkAccount()` 只读核对。回调只返回当前账号范围摘要 `accountScope` 和下述 `storeInventory`。该入口不接收聊天参数，不需要应用、工作区或凭据。仅 `no_existing_store` 表示本次查店未发现原店，不能代替开店授权。后续每次开店仍须重新验证。宿主无法提供完整清单时不要分配占位应用。对已核实的原账号和相同应用，原单续办与本地撤表不要求清单为空。
+
+1. 本人已发起新店、确认原账号没有店铺、平台已分配首次发布占位应用后，由可信启动器提供其余宿主回调。每次开店独占一个位于发布工作区以外的私有目录 `privateDir`，权限 0700。重启和续办沿用同一目录。传入 `workspace`，只读原生标记并核对 appId 与 localDir。
 2. `verifiedApplication()` 由平台独立核验，返回原应用的 `appId`、`origin`、账号及组织范围摘要 `accountScope`、`newStore`、`a2a` 和 `persistentStorage`。后面三项必须明确为真。新店标记指本次保留的应用。首次准备、提交前及本人同意后重查 `storeInventory`。该对象由可信提供方返回，`scope` 必须是 `account`，`complete` 必须为 true，`accountScope` 与当前账号及组织范围摘要一致，`existingStores` 为当前范围已存在的 Kiwi 商家店铺数，不含本次占位程序。不能计入不相关的网站。只有完整查店并确认零家才继续新建。旧提供方缺少该证据时暂停首次开店，已提交的原单仍须按原账号和原应用核对，不能重新发布。此对象只描述宿主已核实的结果，不能用于签发 Catalog 许可。任一未知即停止。账号摘要和制品摘要均用带 sha256 前缀的小写十六进制值。
 3. `verifiedRelease()` 必须先执行现有发行来源和版本验证。返回私有解包目录 `directory`、经验证的 `artifactSha256`、`version` 和首次占位程序的 `placeholderSha256`。占位目录和部署目录均按相对路径、零字节、文件 SHA-256 的组合排序，换行连接后取 SHA-256。不能用待验证目录自报的值充当可信摘要。
 4. `prepare(storeName)` 先校验轻量包和占位程序，只在私有目录生成部署文件。调用受保护的 `storeCredential(identity, buffer)`，宿主完成保管后返回 true，缓冲随即清零。禁止输出口令。首次授权需要由桌面系统在原应用的安全界面向本人提供。准备成功的目录只交给平台启动器，不能向商家展示为上线回执。
@@ -278,7 +288,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 ## 在会话里发布商品
 
-构建候选会生成本机适配器和独立的 `kiwi-store-0.2.83.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
+构建候选会生成本机适配器和独立的 `kiwi-store-0.2.84.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
 
 店主通过本机授权页选择 Excel 发布后，技能用 `kiwi-workbuddy-adapter publish-excel --file /绝对路径/商品.xlsx` 处理商家指定的单个工作簿。更新现有编号需明确要求并传 `--update-existing`。店铺来自原有绑定，命令不接受店铺地址、令牌或其他数据目录。云端只接收映射后的商品列。新店缺少已验证绑定会停止，不能当成空店发布。已接入本机开店交接流程，线上部署渠道仍待核实。
 
@@ -318,7 +328,7 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 从 Kiwi 源码执行 `node integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/package-candidate.mjs --out-dir /path/to/output` 可构建离线 npm 包。
 推荐将 TGZ 安装到专用工具目录，避免桌面登录 shell 重置 PATH。执行
-`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.83.tgz`。
+`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.84.tgz`。
 开发者也可将经过验证的专家插件目录用作安装前缀。随包技能先识别插件目录内独立安装的配套命令，
 再识别用户的专用工具目录，最后尝试 PATH 中的常规适配器。技能只定位可执行文件。
 适配器沿用自己的既有固定商家授权，运行需要 Node.js 22.19 或更新版本。
