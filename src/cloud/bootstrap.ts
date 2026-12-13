@@ -31,6 +31,7 @@
  */
 
 import { createServer, type Server } from "node:http";
+import { parseStaffCheck, runStaffCheck } from "../http/merchant-management/staff-check.js";
 import {createAutoQuoteControl,effectiveQuotePolicy,storeFollowupMode} from "./store-auto-quote.js";
 import {createStoreQuoteTerms} from "./store-quote-terms.js";
 import {createPublicInquiryControl} from "../merchant/public-inquiry.js";
@@ -2038,6 +2039,17 @@ export async function bootstrapCloudRuntime(
     ...(fileProductSource ? { fileProducts: {
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
+      ...(signedStoreEnabled && promotionStoreForExecutors ? {
+        staffCheck: (input: { sku: string; quantity: number }) => runStaffCheck({
+          ...parseStaffCheck(input),
+          merchantId: profile.owner_id,
+          checkedAt: new Date().toISOString(),
+          accepting: serviceState.gateCheck().accepting,
+          source: fileProductSource,
+          policy: assembly.pricingRuntime.reviewedSnapshot().policy,
+          promotions: promotionStoreForExecutors!,
+        }),
+      } : {}),
       ...(signedStoreEnabled&&filePublication ? {reviewPublications:filePublication.reviewPublications} : {}),
       ...(!chatPilot&&requestedPilot===profile.owner_id&&signedStoreEnabled&&recordsEnabled&&filePublication?{
         migrationPage:desktop.page,
