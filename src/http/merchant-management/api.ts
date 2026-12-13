@@ -512,6 +512,10 @@ export interface MerchantManagementApiOptions {
     expectedRevision: number;
     reason?: string;
   }) => Promise<unknown> | unknown;
+  webauthnRecovery?:{
+    actorId:string; origin:string; currentBinding:()=>Promise<string|undefined>;
+    authorize:(reference:string,binding:string,code:string)=>{grantId:string;issuedAt:string;expiresAt:string}|undefined;
+  };
   webauthnBackup?: {
     actorId: string;
     origin: string;
@@ -2879,12 +2883,9 @@ export function createMerchantManagementApiHandler(
       return;
     }
 
-    if (
-      rest === "/webauthn/backup/options" ||
-      rest === "/webauthn/backup/stage" ||
-      rest === "/webauthn/backup/confirm"
-    ) {
-      const feature = options.webauthnBackup;
+    if (/^\/webauthn\/(backup|recovery)\/(options|stage|confirm)$/.test(rest)) {
+      const recovery=rest.startsWith("/webauthn/recovery/");
+      const feature = recovery ? options.webauthnRecovery : options.webauthnBackup;
       if (!feature || singleHeader(req, "origin") !== feature.origin)
         throw new ManagementError("forbidden", "请在原店独立确认页办理。");
       const auth = requireActor(req);
@@ -2901,7 +2902,7 @@ export function createMerchantManagementApiHandler(
           latest.ctx.authMethod === "admin-session"
         );
       };
-      if (!current()) throw new ManagementError("forbidden", "仅原店店主可登记备用凭据。");
+      if (!current()) throw new ManagementError("forbidden", "仅原店店主可办理审批设备。");
       const store = requireWorkbenchConfirmations();
       const body = await readJsonBody(req, 65536);
       const binding = await feature.currentBinding().catch(() => undefined);
@@ -2912,27 +2913,24 @@ export function createMerchantManagementApiHandler(
         origin: feature.origin,
         binding,
         login: createHmac("sha256", csrfKey)
-          .update(JSON.stringify(["backup", auth.sessionId, auth.ctx.generation]))
+          .update(JSON.stringify([recovery?"recovery":"backup", auth.sessionId, auth.ctx.generation]))
           .digest("hex"),
         current,
       };
       if (rest.endsWith("/options")) {
         objectFields(body, []);
-        writeJson(res, 200, await store.beginBackup(ctx), { "x-request-id": requestId });
+        writeJson(res, 200, recovery ? await store.beginRecovery(ctx) : await store.beginBackup(ctx), { "x-request-id": requestId });
       } else if (rest.endsWith("/stage")) {
         const fields = objectFields(body, ["request_id", "response"]);
         const response = requireObject(
           fields["response"],
           "response",
         ) as unknown as RegistrationResponseJSON;
-        const result = await store.stageBackup(
-          ctx,
-          requireString(fields["request_id"], "request_id"),
-          response,
-        );
+        const id=requireString(fields.request_id,"request_id");
+        const result = recovery ? await store.stageRecovery(ctx,id,response) : await store.stageBackup(ctx,id,response);
         writeJson(res, 200, result, { "x-request-id": requestId });
       } else {
-        const fields = objectFields(body, ["request_id", "assertion"]);
+        const fields = objectFields(body, recovery ? ["request_id","assertion","replace_all","retire_count"] : ["request_id", "assertion"]);
         const proof = objectFields(fields["assertion"], [
           "credential_id",
           "client_data_json",
@@ -2945,11 +2943,12 @@ export function createMerchantManagementApiHandler(
           authenticatorData: requireString(proof["authenticator_data"], "authenticator_data"),
           signature: requireString(proof["signature"], "signature"),
         };
-        const result = store.confirmBackup(
-          ctx,
-          requireString(fields["request_id"], "request_id"),
-          assertion,
-        );
+        const id=requireString(fields.request_id,"request_id");
+        if(recovery && fields.replace_all!==true)throw new ManagementError("forbidden","请本人核对本次替换范围。");
+        const result = recovery
+          ? store.confirmRecovery(ctx,id,requireInteger(fields.retire_count,"retire_count"),assertion,
+              reference=>options.webauthnRecovery?.authorize(reference,binding,singleHeader(req,"x-recovery-authorization")??""))
+          : store.confirmBackup(ctx,id,assertion);
         writeJson(res, 201, result, { "x-request-id": requestId });
       }
       return;

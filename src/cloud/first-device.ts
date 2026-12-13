@@ -16,13 +16,14 @@ import type { WorkbenchConfirmationStore } from "../http/merchant-management/web
 
 type Options = {
   file?: string;
+  recoveryFile?: string;
   dataDir: string;
   artifactRoot: string;
   origin: string;
   merchantId: string;
   actorId: string;
   currentBinding: () => Promise<string | undefined>;
-  confirmations: Pick<WorkbenchConfirmationStore, "firstDeviceStatus" | "backupCount">;
+  confirmations: Pick<WorkbenchConfirmationStore, "firstDeviceStatus" | "backupCount" | "recoveryStatus">;
   now?: () => number;
 };
 type Registration = NonNullable<MerchantManagementApiOptions["webauthnRegistration"]>;
@@ -151,10 +152,38 @@ export function firstDevice(options: Options) {
   // An active original credential is the independent authority for an addition.
   // No supplement can issue or replace a first-device grant.
   const backup = trustedOrigin ? { actorId, origin, currentBinding:options.currentBinding } : undefined;
+  // A recovery approval must name the exact staged key and historical roster.
+  // It cannot double as first registration or be issued by the merchant UI.
+  const recoveryPath=options.recoveryFile;
+  const recovery = trustedOrigin && recoveryPath && isAbsolute(recoveryPath) && recoveryPath!==file ? {
+    actorId,origin,currentBinding:options.currentBinding,
+    authorize: (reference:string,binding:string,code:string) => {
+      try {
+        if(!/^recover_[a-f0-9]{64}$/.test(reference)||!/^bound_[a-f0-9]{64}$/.test(binding)||
+           !/^[A-Za-z0-9_-]{43}$/.test(code))return;
+        const data=privateDocument(recoveryPath,options);
+        if(Object.keys(data).sort().join()!=="actor_id,binding_ref,code_sha256,expires_at,issued_at,merchant_id,origin,purpose,request_ref"||
+           data.purpose!=="kiwi.owner-device-recovery.v1"||data.origin!==origin||data.actor_id!==actorId||
+           data.merchant_id!==merchantId||data.binding_ref!==binding||data.request_ref!==reference||
+           typeof data.code_sha256!=="string"||!/^[a-f0-9]{64}$/.test(data.code_sha256)||
+           !timingSafeEqual(Buffer.from(data.code_sha256,"hex"),Buffer.from(digest(code),"hex"))||
+           typeof data.issued_at!=="string"||typeof data.expires_at!=="string")return;
+        const start=Date.parse(data.issued_at),end=Date.parse(data.expires_at),stamp=now();
+        if(!(start<=stamp&&stamp<end&&end-start<=300000)||new Date(start).toISOString()!==data.issued_at||
+           new Date(end).toISOString()!==data.expires_at)return;
+        return {issuedAt:data.issued_at,expiresAt:data.expires_at,
+          grantId:digest("kiwi.owner-device-recovery.v1\0"+data.code_sha256)};
+      }catch{return;}
+    },
+  }:undefined;
   const summary = (binding:string) => {
     const device_state=status(binding);
     const count=backup && device_state==="registered" ? confirmations.backupCount(merchantId,actorId,origin) : 0;
-    return { device_state, ...(count>0 ? {backup_available:true, credential_count:count} : {}) };
+    const history=confirmations.recoveryStatus(merchantId,actorId,origin);
+    return { device_state,
+      ...(recovery && history.eligible && (device_state==="registered" || device_state==="recovery_required") ? {recovery_available:true}:{}),
+      ...(history.completedAt ? {last_recovery_at:history.completedAt}:{}),
+      ...(count>0 ? {backup_available:true, credential_count:count} : {}) };
   };
-  return { registration, status, backup, summary };
+  return { registration, status, backup, recovery, summary };
 }

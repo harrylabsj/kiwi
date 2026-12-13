@@ -157,3 +157,59 @@ it("并发只发一份挑战，重启后不能重发，已撤销设备不会重�
   expect(gate.status(binding)).toBe("recovery_required");
   await expect(reopened.beginCredentialRegistration(request)).rejects.toThrow();
 });
+
+it("设备恢复只接受针对此次原店新凭据的独立授权，首次登记文件和宽权限文件不可复用",()=>{
+ const {options,code,binding,stamp,save}=fixture();
+ const reference="recover_"+"1".repeat(64);
+ expect(firstDevice(options).recovery).toBeUndefined();
+ expect(firstDevice({...options,recoveryFile:options.file}).recovery).toBeUndefined();
+ const access=firstDevice({...options,file:undefined,recoveryFile:options.file});
+ expect(access.registration).toBeUndefined();
+ expect(access.summary(binding)).not.toHaveProperty("recovery_available");
+ const check=()=>access.recovery!.authorize(reference,binding,code);
+ expect(check()).toBeUndefined();
+ const grant={purpose:"kiwi.owner-device-recovery.v1",request_ref:reference};
+ save(grant);
+ expect(check()?.grantId).toMatch(/^[a-f0-9]{64}$/);
+ expect(JSON.stringify(check())).not.toContain(code);
+ expect(access.recovery!.authorize(reference,"bound_"+"b".repeat(64),code)).toBeUndefined();
+ expect(access.recovery!.authorize("recover_"+"2".repeat(64),binding,code)).toBeUndefined();
+ for(const patch of [{extra:true},{purpose:"kiwi.first-owner-device.v1"},{issued_at:new Date(stamp+1000).toISOString()},
+   {expires_at:new Date(stamp+300001).toISOString()},{expires_at:new Date(stamp).toISOString()},{actor_id:"other"},{merchant_id:"other"}]){
+  save({...grant,...patch});expect(check()).toBeUndefined();
+ }
+ save(grant);chmodSync(options.file,0o644);expect(check()).toBeUndefined();
+});
+
+it("没有旧登记不能走恢复，原凭据变动、换登录或换绑定都会中止已经打开的申请",async()=>{
+ const {confirmations,options,binding}=fixture();
+ const {merchantId,actorId,origin}=options;
+ const ctx={merchantId,actorId,origin,binding,login:"first",current:()=>true};
+ await expect(confirmations.beginRecovery(ctx)).rejects.toThrow();
+ confirmations.persistVerifiedCredential({registrationVerified:true,merchantId,actorId,origin,
+  credentialId:"old",publicKeyPem:"placeholder",rpId:new URL(origin).hostname});
+ const request=await confirmations.beginRecovery(ctx);
+ expect(request.retire_count).toBe(1);
+ const approve=()=>{throw Error("unexpected grant request");};
+ for(const change of [{login:"another"},{binding:"bound_"+"f".repeat(64)},{current:()=>false}])
+  expect(()=>confirmations.confirmRecovery({...ctx,...change},request.request_id,1,{} as never,approve)).toThrow(/原店/);
+ expect(confirmations.revokeCredential("old",merchantId,actorId)).toBe(true);
+ expect(()=>confirmations.confirmRecovery(ctx,request.request_id,1,{} as never,approve)).toThrow(/原店/);
+ expect((await confirmations.beginRecovery(ctx)).retire_count).toBe(0);
+ expect(confirmations.firstDeviceStatus(merchantId,actorId,origin)).toBe("recovery_required");
+});
+
+it("仅核对原店本人完成的独立恢复记录，普通登记不能当作恢复",()=>{
+ const {options,confirmations,db}=fixture();
+ const {origin,merchantId,actorId}=options;
+ const receipt=()=>confirmations.recoveryStatus(merchantId,actorId,origin);
+ const done="2026-12-13T08:30:00.000Z",id="wrg_recovered_"+"a".repeat(64);
+ const add=(ref:string,who:string,at:string|null)=>db.prepare("INSERT INTO workbench_webauthn_registrations VALUES(?,?,?,?,?,?,?,?,?)")
+  .run(ref,merchantId,who,"test",new URL(origin).hostname,origin,done,done,at);
+ add("wrg_first_"+"b".repeat(64),actorId,done);
+ add("wrg_recovered_"+"c".repeat(64),"other",done);
+ add("wrg_recovered_"+"d".repeat(64),actorId,null);
+ expect(receipt()).toEqual({eligible:false,completedAt:undefined});
+ add(id,actorId,done);
+ expect(receipt().completedAt).toBe(done);
+});

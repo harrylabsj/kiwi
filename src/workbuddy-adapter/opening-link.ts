@@ -218,6 +218,10 @@ export async function readOpeningStatus(
       "authorization_required",
     ].includes(s.device_state)
       ? { device_state: s.device_state,
+          ...((s.device_state==="registered" || s.device_state==="recovery_required") &&
+               typeof s.last_recovery_at==="string" && Number.isFinite(Date.parse(s.last_recovery_at)) &&
+               new Date(s.last_recovery_at).toISOString()===s.last_recovery_at ? {last_recovery_at:s.last_recovery_at}:{}),
+          ...(s.recovery_available===true && (s.device_state==="registered" || s.device_state==="recovery_required") ? {recovery_available:true}:{}),
           ...(s.device_state==="registered" && s.backup_available===true &&
               typeof s.credential_count==="number" && Number.isSafeInteger(s.credential_count) && s.credential_count>0
             ? { backup_available:true, credential_count:s.credential_count } : {}) }
@@ -246,6 +250,8 @@ export async function readOpeningStatus(
       "protected_channel_in_use",
       "pending_approval",
       "pending_reconciliation",
+      "approval_recovery_required",
+      "approval_in_progress",
       "pending_publication",
       "publication_check_unavailable",
       "desktop_authorization_required",

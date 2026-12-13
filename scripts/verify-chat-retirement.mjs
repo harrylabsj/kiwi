@@ -2,6 +2,7 @@
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
+import {verifyApprovalRecovery} from "./fixtures/approval-recovery.mjs";
 import { verifyResumeDecision } from "./fixtures/resume-decision.mjs";
 import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
 import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
@@ -1752,6 +1753,13 @@ async function rehearse() {
   assert.equal(replay.revision, 2);
   await boot(root, pilot);
   assert.equal((await mode(granted)).entry_mode, "conversation");
+  const grantFile=join(scratch,"test-device-recovery.json");
+  const approvalRecovery=await verifyApprovalRecovery({
+    owner,actor,origin,cookie,session,request,login,verifyDesktop,bindingRef,auth:desktopAuth,signChallenge,
+    testCredential,signOneDecision,save,grantFile,stop,check,checkRead,mode:()=>mode(granted),
+    database:join(data,"state.sqlite"),Store:(await load(root,"http/merchant-management/webauthn-confirmation")).WorkbenchConfirmationStore,
+    boot:()=>boot(root,{...pilot,KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE:grantFile}),rollback:()=>boot(old),
+  });
   const renew = await request("/oauth/token", {
     method: "POST",
     body: new URLSearchParams({
@@ -1809,6 +1817,7 @@ async function rehearse() {
       blocked_unverified_binding: true,
       held_pending_approval: true,
       first_device_from_empty: true,
+      approval_recovery:approvalRecovery,
       backup_device:{active:2,old_signature_required:true,staged_not_active:true,cross_session_denied:true,
         replay_denied:true,backup_signed_product_rejection:true,both_retained_on_rollback:true,rechecked_after_upgrade:true,conversation_login:true},
       registration_independent_grant: true,
