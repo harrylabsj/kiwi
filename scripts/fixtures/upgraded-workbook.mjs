@@ -1,6 +1,9 @@
 // Isolated historical merchant. Only the simulated owner consents. Catalog
 // registration, binding, publication, OAuth, desktop and buyer search are real local code.
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { checkPublicationRollback } from "../../dist/cloud/publication-review.js";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,7 +91,7 @@ export async function verifyUpgradedWorkbook({
   try {
     mkdirSync(old);
     mkdirSync(state, { mode: 0o700 });
-    const baseline = installHistoricalCloud({ archive, root: program, artifact: old });
+    const baseline = installHistoricalCloud({ archive, root: program, artifact: old, workbookTrial: true });
     const { writeAdminCredentials } = await load("auth/merchant-sessions");
     writeAdminCredentials(state, { principalId: actor, merchantId: owner, password });
     const original = prepareLegacyShop({
@@ -148,7 +151,10 @@ export async function verifyUpgradedWorkbook({
     assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 0 });
     // Publish both original rows on the historical program, before upgrading.
     const { createFileListingPublicationService } = await load("cloud/file-listing-publication");
+    // Mirror the actual bootstrap options of each pinned historical package.
+    const discoveryOnly = baseline.version !== "0.12.40";
     const publisher = createFileListingPublicationService({
+      discoveryOnly,
       dataDir: state,
       productsFile: productFile,
       profile: { owner_id: owner },
@@ -159,6 +165,9 @@ export async function verifyUpgradedWorkbook({
     const preview = await publisher.preview(
       original.products.map(({ sku }) => ({ sku, category: "五金" })),
     );
+    for (const item of preview.items) {
+      assert.equal(Object.hasOwn(item.listing, "fresh_until"), !discoveryOnly);
+    }
     const published = await publisher.commit(preview.draft_id, preview.digest);
     assert.equal(published.succeeded, 2);
     const oldListings = async () => {
@@ -189,6 +198,7 @@ export async function verifyUpgradedWorkbook({
     assert.deepEqual(pending(id), approval);
     assert.deepEqual(table().products, original.products);
     let endpoint;
+    assert.equal(checkPublicationRollback(state), "clear");
     const proof = await verifyOriginalEndpoint(2, (value) => {
       endpoint = value;
     });
@@ -206,6 +216,28 @@ export async function verifyUpgradedWorkbook({
       cookie: await login(),
       upgraded: { endpoint, bindingRef: status.card.binding_ref, restart: () => boot() },
     });
+    // Both the owner's authenticated CLI and the stopped-store reader must
+    // recognize the old and new receipts without replaying a publication.
+    const audit = async () => {
+      const { stdout } = await promisify(execFile)(process.execPath, [...args, "review-publications"], {
+        env: { ...env, KIWI_WORKBUDDY_ADAPTER_DIR: join(root, "second-desktop") }, timeout: 45000,
+      });
+      const summary = JSON.parse(stdout);
+      assert.deepEqual(summary, {
+        status: "clear", pending_batches: 0, uncertain_items: 0, unsent_items: 0,
+        open_previews: 0, recovered_items: 0, examples: [],
+      });
+      assert.equal(counts().listing, 3);
+      assert.deepEqual(pending(id), approval);
+      return summary;
+    };
+    const history = await audit();
+    await instance.close();
+    instance = undefined;
+    assert.equal(checkPublicationRollback(state), "clear");
+    await boot();
+    assert.deepEqual(await audit(), history);
+    console.log("PASS mixed receipts verified online and offline without a new publication");
     const current = await ownerAccount.lookup();
     assert.equal(current.catalog_store_state, "recoverable");
     assert.deepEqual(current.card, status.card);
@@ -248,6 +280,9 @@ export async function verifyUpgradedWorkbook({
     assert.deepEqual(pending(id), approval);
     assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 3 });
     return {
+      history,
+      original_projection: discoveryOnly ? "discovery" : "full",
+      offline_publication_check: "clear",
       public_price_replies_cny_minor: prices,
       baseline,
       proof,

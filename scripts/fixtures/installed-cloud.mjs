@@ -134,6 +134,13 @@ function installDependencies({ artifact, root, file, lock, pkg, before, ignoreSc
 // Neither a filename nor a version in the archive can select the baseline.
 const historicalPackages = [
   {
+    version: "0.12.40",
+    size: 3647305,
+    integrity: "sha512-q/UN2/+6EzCEDJyPe6iDj5egK1UnNQ2ZGdiNgPRfn9kCT0tyAZzINXGCIVSUBYxvSFwKUQUUkxn+NH7t6mTnhw==",
+    digest: "sha256:9cee046ce098141e109ce7387600bb7903b628a200af0f0906a8597629fd2c9e",
+    commit: "33b94e4227028c9ab0ea0bc8ead668264b754018",
+  },
+  {
     version: "0.12.43",
     size: 3661973,
     integrity: "sha512-1tqoPQKmkIaPszft/OCl9w2HQzy7LgNKH8bz3M2OwCtazIfD5Szsk279v9gxrE4AEfmfh109y6tDol4Fz8ZMUw==",
@@ -151,15 +158,16 @@ const historicalPackages = [
 
 // Keep each historical program with its own locked dependencies.
 // Never execute modules from a merchant workspace or use its configuration.
-export function installHistoricalCloud({ archive, root, artifact }) {
+export function installHistoricalCloud({ archive, root, artifact, workbookTrial = false }) {
   const info = lstatSync(archive);
   assert.ok(info.isFile() && historicalPackages.some(pkg => pkg.size === info.size),
-    "Expected an original 0.12.43 or 0.12.48 npm tarball");
+    "Expected an original historical npm tarball");
   const bytes = readFileSync(archive);
   const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
   const pinned = historicalPackages.find(pkg => pkg.integrity === integrity && pkg.size === bytes.length);
   assert.ok(pinned, "Historical npm archive mismatch");
   const { version, digest, commit } = pinned;
+  assert.ok(version !== "0.12.40" || workbookTrial, "Use --upgrade-excel for the historical full listing format");
   const source = join(root, "package");
   execFileSync("tar", ["-xzf", "-", "-C", root], { input: bytes });
   const plan = deploymentPlan(source, artifact, version, digest);

@@ -270,6 +270,34 @@ function computeFreshUntil(nowMs: number, validUntil: string, freshDays: number)
   return new Date(Math.floor(freshMs / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "+00:00");
 }
 
+// Older cloud stores (including 0.12.40) froze a fuller projection.
+// It can prove a past operation but is never input to a fresh publish or retry.
+const historicalFields = new Set([
+  "listing_type", "owner_agent_id", "merchant_id", "source_product_ref", "source_revision",
+  "title", "category", "summary", "attributes", "handoff_destination_types",
+  "handoff_destination_ref", "fresh_until",
+]);
+function historicalListing(draft: StoredDraft, item: FileListingPreviewItem): boolean {
+  if (draft.scope_id !== undefined || item.create_only !== undefined ||
+      item.repair_quarantine !== undefined || item.status !== "ready") return false;
+  const { fresh_until, ...body } = item.listing;
+  if (typeof fresh_until !== "string" || body.listing_type !== "product" ||
+      typeof body.source_revision !== "string" || !body.source_revision.startsWith("file:") ||
+      body.category !== item.category || Object.keys(body).some(key => !historicalFields.has(key)) ||
+      (body.attributes === undefined) !== (body.summary === undefined) ||
+      (body.handoff_destination_ref === undefined) !== (body.handoff_destination_types === undefined) ||
+      (body.handoff_destination_types !== undefined &&
+        JSON.stringify(body.handoff_destination_types) !== '["external_checkout_url"]')) return false;
+  // Expiry constrains the historical snapshot, not when the owner may inspect it.
+  const created = Date.parse(draft.created_at);
+  const expiry = Date.parse(fresh_until);
+  if (!Number.isFinite(created) || !Number.isFinite(expiry) || expiry <= created ||
+      expiry - created > MAX_FRESH_DAYS * 86_400_000 ||
+      computeFreshUntil(created, fresh_until, MAX_FRESH_DAYS) !== fresh_until) return false;
+  const expected = canonicalizeCatalogListing(body, draft.binding.agent_id, draft.binding.merchant_id);
+  return canonicalize(expected) === canonicalize(body);
+}
+
 /** A repair may not replay a previous normal publish, even when its public content is identical. */
 function listingIdempotencyKey(bindingId: string, listingDigest: string, intent?: string): string {
   return `kiwi-listing:${sha256Hex(`${bindingId}:${listingDigest}${intent ? ":" + intent : ""}`)}`;
@@ -644,7 +672,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     }
     // 逐项核对：payload 摘要、身份归属、幂等键派生链都必须与冻结绑定自洽。
     for (const item of draft.items) {
-      if (options.discoveryOnly) {
+      if (options.discoveryOnly && !(reviewHistory && historicalListing(draft, item))) {
         const keys = new Set(["listing_type", "owner_agent_id", "merchant_id", "source_product_ref", "source_revision", "title", "category", "attributes"]);
         const attributes = item.listing["attributes"] as Record<string, unknown> | undefined;
         if (Object.keys(item.listing).some((key) => !keys.has(key)) || !attributes ||
