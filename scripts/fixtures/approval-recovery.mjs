@@ -80,6 +80,10 @@ export async function verifyApprovalRecovery(c) {
   const link = await device("recover");
   assert.equal(link.owner_url, origin + path);
   assert.equal(link.status, "awaiting_owner");
+  assert.equal(link.entry_only,true);
+  assert.equal(link.recovery_started,false);
+  assert.equal(link.credentials_changed,false);
+  assert.equal(link.recovery_history,"unverified");
   const page = await request(path);
   assert.equal(page.status, 200);
   const html = await page.text();
@@ -232,6 +236,10 @@ export async function verifyApprovalRecovery(c) {
   assert.equal(held.entry_mode, "legacy");
   assert.equal((await device("register")).device_state, "recovery_required");
   assert.equal((await device("backup")).owner_url, undefined);
+  const secondEntry = await device("recover");
+  assert.equal(secondEntry.recovery_history,"latest_receipt_returned");
+  assert.equal(secondEntry.last_recovery_at,restored.last_recovery_at);
+  assert.equal(secondEntry.recovery_started,false);
   const second = await stage();
   second.write();
   const done = await second.attempt();
