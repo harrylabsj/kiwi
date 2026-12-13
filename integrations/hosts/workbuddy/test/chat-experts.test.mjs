@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,8 @@ import {
   supersededSkills,
 } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
 import { buildMarketCandidate } from "../kiwi-merchant-buddy/platform/chat-experts.mjs";
-import { buildChatExperts } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
+import { singleSheetXlsx } from "../../../../dist/fs/office-xml.js";
+import { buildChatExperts, validateChatCard } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
 const root = fileURLToPath(new URL("../kiwi-merchant-buddy/platform/", import.meta.url));
 const read = (p) => JSON.parse(readFileSync(p, "utf8"));
 const local = read(join(root, "out/industry-config.json"));
@@ -82,6 +83,54 @@ test("平台变更、技能冲突或专家路由缺失时拒绝生成", () => {
   broken.experts[0].sceneIds.pop();
   assert.throws(() => buildMarketCandidate(broken, app), /不匹配/);
 });
+test("会话专家打包前拒绝不完整的市场资料、旧连接前置条件与冲突的团队名称", () => {
+  const bilingual = (text) => ({zh:text,en:"EN " + text});
+  const valid = {
+    name:"test-agent",plugin:"test-agent",expertType:"team",
+    displayName:bilingual("开通"),profession:bilingual("开通"),
+    displayDescription:bilingual("测".repeat(40)),
+    tags:["开店","查询","核价"].map(bilingual),
+    quickPrompts:["查店","试算","查表"].map(bilingual),defaultInitPrompt:bilingual("查店"),
+  };
+  for (const n of [40,50]) validateChatCard({...valid,displayDescription:bilingual("测".repeat(n))});
+  for (const change of [
+    {tags:[bilingual("开店")]},
+    {tags:[...valid.tags.slice(0,2), valid.tags[0]]},
+    {quickPrompts:[...valid.quickPrompts,bilingual("第四条")]},
+    {defaultInitPrompt:valid.quickPrompts[2]},
+    {profession:bilingual("另一团队")},
+    {displayDescription:bilingual("测".repeat(39))},
+    {displayDescription:bilingual("测".repeat(51))},
+    {dependencies:{connectors:["kiwi-merchant"]}},
+  ]) assert.throws(()=>validateChatCard({...valid,...change}));
+});
+
+function offlineCheck(cli,dir) {
+  const file=join(dir,"本地商品表.xlsx");
+  const data=singleSheetXlsx("商品", '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="7"><c r="A7" t="inlineStr"><is><t>隐私商品名</t></is></c><c r="B7"><v>31.61</v></c><c r="C7"><v>12.73</v></c></row></sheetData></worksheet>');
+  writeFileSync(file,data);
+  const adapterDir=join(dir,"no-merchant-credentials");
+  const run=(args,status)=>{
+    const result=spawnSync(process.execPath,["--no-global-search-paths",cli,...args],{
+      cwd:dir,env:{HOME:dir,PATH:process.env.PATH,KIWI_WORKBUDDY_ADAPTER_DIR:adapterDir},encoding:"utf8",timeout:10000
+    });
+    assert.equal(result.status,status);
+    assert.doesNotMatch(result.stdout,/隐私商品名|本地商品表|12\.73|31\.61/);
+    return JSON.parse(result.stdout);
+  };
+  const report=run(["check-excel","--file",file],0);
+  assert.equal(report.status,"checked");
+  assert.equal(report.local_only,true);
+  assert.equal(report.store_checked,false);
+  assert.equal(report.uploaded,false);
+  assert.equal(report.ignored_columns,1);
+  assert.deepEqual(report.rows,[{row:7,stock:"unspecified",errors:[]}]);
+  assert.equal(existsSync(adapterDir),false);
+  assert.deepEqual(run(["store"],2),{status:"unverified",code:"NO_LOCAL_AUTHORIZATION"});
+  assert.deepEqual(run(["publish-excel","--file",file],2),{status:"blocked",code:"STORE_NOT_CONNECTED"});
+  assert.deepEqual(readFileSync(file),Buffer.from(data));
+}
+
 test("六个专家候选独立解压运行，团队共享相同指令和脚本，客服不附带写工具", () => {
   const tmp = mkdtempSync(join(tmpdir(), "kiwi-experts-"));
   try {
@@ -102,6 +151,17 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
       execFileSync("unzip", ["-q", archive, "-d", dir]);
       const manifest = read(join(dir, ".codebuddy-plugin/plugin.json"));
       assert.equal(manifest.version, summary.version);
+      validateChatCard(manifest);
+      assert.equal(manifest.dependencies,undefined);
+      assert.equal(existsSync(join(dir,".mcp.json")),false);
+      assert.deepEqual(manifest.defaultInitPrompt,manifest.quickPrompts[0]);
+      for (const img of [manifest.avatar,...(manifest.members??[]).map(m=>m.avatar)]) {
+        const bytes=readFileSync(join(dir,img));
+        assert.equal(bytes.subarray(0,8).toString("hex"),"89504e470d0a1a0a");
+        assert.equal(bytes.readUInt32BE(16),512);
+        assert.equal(bytes.readUInt32BE(20),512);
+        assert.ok(bytes.length<=500_000);
+      }
       assert.equal(manifest.expertType === "team" ? 6 : 1, manifest.agents.length);
       assert.equal(
         manifest.skills.includes("./skills/kiwi-store"),
@@ -111,6 +171,9 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
       for (const path of manifest.agents) {
         const agent = readFileSync(join(dir, path), "utf8");
         assert.doesNotMatch(agent, old);
+        assert.doesNotMatch(agent,/^tools:/m);
+        if (path.endsWith("/kiwi-cs-coach.md")) assert.doesNotMatch(agent,/kiwi-store|device recover|find_pending/);
+        else assert.match(agent,/无需登录或连接目录/);
         const prompt = agent.split("\n---\n")[1].split("\n\n").slice(1).join("\n\n");
         if (prompts.has(path)) assert.equal(prompt, prompts.get(path));
         else prompts.set(path, prompt);
@@ -123,7 +186,7 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         if (skill.endsWith("/kiwi-store")) {
           const cli = join(dir, skill, "scripts/merchant.mjs");
           assert.equal(sha(readFileSync(cli)), summary.cli_sha256);
-          execFileSync(process.execPath, ["--check", cli]);
+          offlineCheck(cli,dir);
           assert.match(guide, /check-excel/);
           assert.ok(Buffer.byteLength(guide) < 5000);
           assert.ok(guide.indexOf("check-excel") < guide.indexOf("publish-excel"));
