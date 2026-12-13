@@ -325,6 +325,8 @@ export function createOpeningHost(host) {
             !result.allow_insecure_catalog,
           "RELEASE_NOT_VERIFIED",
         );
+        requireMatch(document(join(out, "build-manifest.json")).artifact_sha256 === release.artifactSha256,
+          "RELEASE_NOT_VERIFIED");
         const opening = preparedConfig(out, app, storeName);
         checkBootstrap(out, opening, password);
         const digest = tree(out);
@@ -349,6 +351,7 @@ export function createOpeningHost(host) {
             target: app.target,
             digest,
             version: release.version,
+            artifact: release.artifactSha256,
             storeName,
             placeholder: release.placeholderSha256,
             ...(session ? { intent: session.intent } : {}),
@@ -499,6 +502,11 @@ export function createOpeningHost(host) {
         "INSTALLATION_MISMATCH",
       );
       const opening = preparedConfig(app.local_dir, app, record.storeName);
+      // This file belongs to the exact deployment tree checked above. The
+      // full tree also contains private configuration, so never forward it.
+      const artifact = document(join(app.local_dir, "build-manifest.json")).artifact_sha256;
+      requireMatch(validHash(artifact) && (!Object.hasOwn(record, "artifact") || record.artifact === artifact),
+        "RELEASE_NOT_VERIFIED");
       if (session && excelSelection) {
         const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
         const local = openingDesktop(session.desktop);
@@ -600,7 +608,7 @@ export function createOpeningHost(host) {
       const packet = Buffer.from(
         JSON.stringify({
           opening,
-          ...(session ? { expected_runtime: record.version } : {}),
+          ...(session ? { expected_runtime: record.version, expected_artifact: artifact } : {}),
           ...(privateOwner ? { private_owner: true, owner_checks: "v1" } : {}),
           ...(share ? { share_link: share } : {}),
           ...(excelSelection ? { excel_selection: excelSelection } : {}),

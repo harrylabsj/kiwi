@@ -252,6 +252,7 @@ class BoundInstance {
     private readonly privateOpening=false,
     justVerified?: { endpoint: StoreEndpoint; at: number },
     private readonly expectedRuntime?: string,
+    private readonly expectedArtifact?: string,
   ) {
     if(justVerified && justVerified.endpoint.installation===binding.openingId && justVerified.endpoint.origin===binding.issuer)
       this.lastProof={key:JSON.stringify(justVerified.endpoint),at:justVerified.at};
@@ -446,7 +447,7 @@ class BoundInstance {
                 latest?.access_token!==current.access_token || latest.endpoint)throw new EndpointUnverified();
             store.save({...latest,endpoint});
           });
-        },this.expectedRuntime));
+        },this.expectedRuntime,this.expectedArtifact));
         return client;
       }),
     };
@@ -1275,7 +1276,7 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
             recovery&&original?.openingId?.startsWith("install_")?original.openingId:undefined,async status=>{
               if(endpoint && status.binding_ref!==endpoint.reference)throw new EndpointUnverified();
               if(opening?.privateOwner)endpoint=await installedEndpoint(status,opening.id,item.binding.instanceOrigin);
-            },opening.expectedRuntime);
+            },opening.expectedRuntime,opening.expectedArtifact);
           if(recovery){
             if(!verified.card_verified||typeof verified.local_products!=="number")throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
             await recovery.verify(opening.id,verified.local_products);
@@ -1540,11 +1541,11 @@ async function logout(dataDir: string): Promise<number> {
   return 0;
 }
 
-async function checkStore(paths:AdapterPaths,expectedId?:string,privateOpening=false,expectedRuntime?:string):Promise<Record<string,unknown>>{
+async function checkStore(paths:AdapterPaths,expectedId?:string,privateOpening=false,expectedRuntime?:string,expectedArtifact?:string):Promise<Record<string,unknown>>{
   const stored=loadBinding(paths);
   if(!stored)return {status:"unverified",code:"NO_LOCAL_AUTHORIZATION"};
   if(expectedId && stored.openingId!==expectedId)return {status:"blocked",code:"EXISTING_STORE"};
-  const instance=new BoundInstance(paths,stored,privateOpening,undefined,expectedRuntime);
+  const instance=new BoundInstance(paths,stored,privateOpening,undefined,expectedRuntime,expectedArtifact);
   try{return await instance.storeSnapshot();}
   catch(error){if(error instanceof OpeningRuntimeMismatch)return {status:"blocked",code:"OPENING_RUNTIME_MISMATCH"};if(error instanceof EndpointUnverified)return {status:"blocked",code:"ORIGINAL_ENDPOINT_UNVERIFIED"}; throw error;}
 }
@@ -1624,10 +1625,10 @@ export function openingDesktop(directory: string) {
       batch.originalSelection(id,openingId(parseNewStoreRequest(opening)),withdraw === true,beforeDeployment===true),
   };
 }
-async function resumeFirstBatch(paths:AdapterPaths,id:string,privateOwner=false,expectedRuntime?:string):Promise<Record<string,unknown>>{
+async function resumeFirstBatch(paths:AdapterPaths,id:string,privateOwner=false,expectedRuntime?:string,expectedArtifact?:string):Promise<Record<string,unknown>>{
   const binding=loadBinding(paths);
   if(!binding?.openingId||binding.excelSelection!==id)return {status:"blocked",code:"SELECTION_NOT_ACTIVE"};
-  return firstBatch(paths).resume(id,binding,new BoundInstance(paths,binding,privateOwner,undefined,expectedRuntime),
+  return firstBatch(paths).resume(id,binding,new BoundInstance(paths,binding,privateOwner,undefined,expectedRuntime,expectedArtifact),
     privateOwner?()=>checkOpeningOwner("dispatch"):undefined);
 }
 async function finishOpening(paths:AdapterPaths):Promise<Record<string,unknown>>{
@@ -1642,18 +1643,18 @@ async function finishOpening(paths:AdapterPaths):Promise<Record<string,unknown>>
   if (opening.privateOwner && !process.connected) return {status:"blocked",code:"PRIVATE_OWNER_REQUIRED"};
   if(original && opening.privateOwner && !await checkOpeningOwner("resume"))
     return {status:"blocked",code:"OWNER_CONTEXT_UNVERIFIED"};
-  const initial=original?await checkStore(paths,opening.id,opening.privateOwner,opening.expectedRuntime):await completeInBrowser(paths,opening);
+  const initial=original?await checkStore(paths,opening.id,opening.privateOwner,opening.expectedRuntime,opening.expectedArtifact):await completeInBrowser(paths,opening);
   const pinned=loadBinding(paths);
   const result=await waitForActivation(initial,async()=>{
     if(!pinned||pinned.openingId!==opening.id||pinned.excelSelection!==(id??original?.excelSelection)||
         bindingSignature(loadBinding(paths))!==bindingSignature(pinned))
       return {status:"blocked",code:"CHECK_ORIGINAL_STORE"};
-    return new BoundInstance(paths,pinned,opening.privateOwner,undefined,opening.expectedRuntime).storeSnapshot();
+    return new BoundInstance(paths,pinned,opening.privateOwner,undefined,opening.expectedRuntime,opening.expectedArtifact).storeSnapshot();
   });
   if(!id)return result;
   if(result.code==="AUTHORIZATION_DENIED")await firstBatch(paths).cancel(id);
   if(result.status!=="ready_for_excel")return result;
-  const publication=await resumeFirstBatch(paths,id,opening.privateOwner,opening.expectedRuntime).catch(()=>({status:"unknown",code:"CHECK_ORIGINAL_RECEIPT"}));
+  const publication=await resumeFirstBatch(paths,id,opening.privateOwner,opening.expectedRuntime,opening.expectedArtifact).catch(()=>({status:"unknown",code:"CHECK_ORIGINAL_RECEIPT"}));
   // The store snapshot predates publication. Never reuse its product count as the final result.
   return {status:"connected",card_verified:true,excel_authorized:true,publication};
 }

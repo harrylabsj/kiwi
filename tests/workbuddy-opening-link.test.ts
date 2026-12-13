@@ -404,3 +404,31 @@ it("只有原安装的明确撤销记录能终止等待，未核实、冲突及�
   expect(await get({opening_decision:"pending", activation_pending:true})).toMatchObject({
     code:"CHECK_ACTIVATION", opening_decision:"pending", activation_pending:true});
 });
+
+it("版本相同时仍逐次核对准备的制品，缺失或内容不同都在保存身份前停止", async () => {
+  const opening = seed(), digest = "sha256:"+"a".repeat(64);
+  const link = parseOpeningLink({opening,expected_runtime:"0.12.48",expected_artifact:digest});
+  expect(link.expectedArtifact).toBe(digest);
+  for (const value of ["latest",null,"sha256:abc",false,digest+"\n"]) {
+    expect(()=>parseOpeningLink({opening,expected_runtime:"0.12.48",expected_artifact:value})).toThrow();
+  }
+  expect(()=>parseOpeningLink({opening,expected_artifact:digest})).toThrow();
+  const observed:Record<string, unknown> = {source:"file-product-table",opening_id:link.id,
+    runtime_version:"0.12.48",service_state:"OPERATING",connection:"published",card_published:true,
+    excel_authorized:true,local_products:0};
+  const onPublished = vi.fn();
+  const read = () => readOpeningStatus({
+    listTools:async()=>[{name:"kiwi_merchant_store_status"},{name:"kiwi_merchant_publish_excel"}],
+    callTool:async()=>({text:"",structuredContent:observed,isError:false}),
+  },link.id,undefined,onPublished,link.expectedRuntime,link.expectedArtifact);
+  for (const wrong of [undefined, null, "sha256:"+"b".repeat(64)]) {
+    observed.runtime_artifact = wrong;
+    await expect(read()).rejects.toThrow("Original runtime version is not confirmed");
+  }
+  expect(onPublished).not.toHaveBeenCalled();
+  observed.runtime_artifact=digest;
+  const result = await read();
+  expect(result.status).toBe("ready_for_excel");
+  expect(JSON.stringify(result)).not.toContain(digest);
+  expect(onPublished).toHaveBeenCalledTimes(1);
+});
