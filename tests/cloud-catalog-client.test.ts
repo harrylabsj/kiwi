@@ -804,3 +804,21 @@ it("首次开店签名绑定应用、原店和名片版本，普通接入仍使�
   }
   expect(mock.calls).toHaveLength(before);
 });
+
+it("公开名称核对只读指定名片，完整内容与原授权不一致时不采信", async () => {
+  const card=validCard();
+  const expected="sha256:"+createHash("sha256").update(canonicalize(card as unknown as Record<string,unknown>)).digest("hex");
+  let result:unknown=card;
+  const client=new CatalogClient({baseUrl:CATALOG,fetchImpl:async(url,init)=>{
+    expect(String(url)).toBe(CATALOG+"/v1/agents/"+AGENT+"/agent-card.json");
+    expect(init?.method).toBe("GET");
+    const headers=new Headers(init?.headers);
+    for(const key of ["authorization","x-share-code","cookie","x-kiwi-binding-jws"])expect(headers.get(key)).toBeNull();
+    return Response.json(result);
+  }});
+  expect((await client.readPublishedCard(AGENT,expected))?.name).toBe(card.name);
+  result={...card,name:"replacement"};
+  expect(await client.readPublishedCard(AGENT,expected)).toBeNull();
+  result={...card,unknown_field:"no"};
+  expect(await client.readPublishedCard(AGENT,expected)).toBeNull();
+});

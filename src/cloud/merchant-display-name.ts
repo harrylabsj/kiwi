@@ -11,6 +11,11 @@ export function normalizeMerchantDisplayName(value: unknown): string | undefined
 
 /** 工作台显示名可随时修改；进入授权后独立保留原名片预览的名称。 */
 export class MerchantDisplayNameStore {
+  // Local reviews are never valid across restart. Invalidate them even if
+  // the owner changes a label and later changes it back in the same process.
+  private writes = 0;
+  generation(): number { return this.writes; }
+
   private readonly read: StatementSync;
   private readonly write: StatementSync;
 
@@ -40,5 +45,6 @@ export class MerchantDisplayNameStore {
 
   save(name: string, updatePublicPreview: boolean): void {
     this.write.run(this.merchantId, name, updatePublicPreview ? name : null);
+    this.writes++;
   }
 }

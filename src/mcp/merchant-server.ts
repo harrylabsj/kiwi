@@ -698,6 +698,7 @@ export function createMerchantHttpHandler(
             const url=new URL(target,"https://merchant.invalid");
             if(url.pathname==="/oauth/authorize"&&url.search)return url.pathname+url.search;
             if(target==="/merchant/trusted/collection"||target==="/merchant/trusted/weixin"||target==="/merchant/trusted/upgrade")return target;
+            if(/^\/merchant\/trusted\/review\?display=name_[0-9a-f]{48}$/.test(target))return target;
             if(url.pathname==="/merchant/trusted/register")return url.pathname;
             if(/^\/merchant\/trusted\/review\?(?:reject|promotion_approve|promotion_reject)=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(target))return target;
             const ref=url.searchParams.get("ref");

@@ -191,6 +191,7 @@ function grant() {
   );
   save(join(config.openingDir, device.id + ".json"), { approval, signature });
 }
+let changePublicCardForTest = false;
 async function forward(input, init = {}) {
   const url = new URL(String(input)),
     method = init.method ?? "GET";
@@ -235,6 +236,9 @@ async function forward(input, init = {}) {
     body,
     Object.fromEntries(new Headers(init.headers)),
   );
+  if (changePublicCardForTest && method === "GET" && url.pathname.endsWith("/agent-card.json")) {
+    return Response.json({ ...JSON.parse(result.text), name:"unrelated-shop" });
+  }
   if (url.pathname === "/v1/enrollments/device" && result.status < 300) {
     assert.ok(!device, "duplicate enrollment");
     device = { id: JSON.parse(result.text).enrollment_id, body };
@@ -1741,6 +1745,121 @@ async function run() {
   assert.equal(ready.status, 200);
   assert.equal((await ready.json()).ready, true);
   if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+  if (process.argv.includes("--store-name")) {
+    const before = counts();
+    const publication = read(join(state, "merchant-enrollments.json")).sessions.find(s => s.status==="published");
+    const cardPath="/v1/agents/"+publication.catalog_agent_id+"/agent-card.json";
+    const publicCard=async()=>{
+      const response=await bridge("GET",cardPath);
+      assert.equal(response.status,200);
+      return JSON.parse(response.text);
+    };
+    const original=await publicCard();
+    const runtime=async()=>await (await local(base+"/.well-known/agent-card.json")).json();
+    const originalRuntime=await runtime();
+    assert.equal(originalRuntime.name,shop);
+    assert.equal(original.name,shop);
+    async function invoke(input,code=0){
+      const child=spawn(process.execPath,[...args,"store-name"],{env,stdio:["pipe","pipe","ignore"],timeout:45000});
+      const done=once(child,"close");
+      child.stdin.end(JSON.stringify(input));
+      let text="";
+      for await (const part of child.stdout)text+=part;
+      assertPrivateValuesAbsent(text);
+      const output=JSON.parse(text);
+      const {owner_url,...rest}=output;
+      if (owner_url!==undefined) {
+        assert.equal(output.status,"awaiting_owner");
+        assert.equal(owner_url,origin+"/merchant/trusted/review?display="+output.review_id);
+      }
+      assert.doesNotMatch(JSON.stringify(rest),/https?:|binding_id|key_thumbprint|publicKeyPem|approved_card_digest|private-key|snapshot/);
+      console.log("name",input.action,output.status,output.code??"",output.can_edit,output.replay);
+      assert.equal((await done)[0],code,output.code??"invalid name response");
+      return output;
+    }
+    const readName=()=>invoke({action:"read"});
+    const rename={action:"preview",display_name:"店主自用 · 北区一店"};
+    const readOnly=await readName();
+    assert.equal(readOnly.can_edit,false);
+    assert.equal(readOnly.card_name,shop);
+    assert.equal(readOnly.display_name,shop);
+    assert.equal((await invoke(rename)).review_id,undefined);
+    assert.equal((await invoke({action:"receipt",review_id:"name_"+"a".repeat(48)},2)).code,"STORE_NAME_AUTHORIZATION_REQUIRED");
+    await extendOwner("name","merchant:display-name",/修改本店内部显示名需店主另行确认/);
+    const passive = await invoke(rename);
+    assert.equal(passive.scope_required,true);
+    assert.equal(passive.review_id,undefined);
+    const reviewInput = { action:"review_internal", current_display_name:shop, current_card_name:shop,
+      card_revision:readOnly.card_revision, display_name:rename.display_name };
+    assert.equal((await invoke({...reviewInput,current_display_name:"旧名称"},2)).code,"STORE_NAME_CHANGED");
+    const review=await invoke(reviewInput);
+    assert.equal(review.status,"awaiting_owner");
+    assert.equal(review.display_name,shop);
+    assert.equal(review.public_change,false);
+    const update={action:"receipt",review_id:review.review_id};
+    assert.equal((await invoke({...update,action:"apply"},2)).code,"INVALID_DISPLAY_NAME");
+    assert.equal((await invoke(update,2)).code,"STORE_NAME_OWNER_REQUIRED");
+    const target=new URL(review.owner_url);
+    const confirmPage=await local(base+target.pathname+target.search);
+    assert.equal(confirmPage.status,200);
+    assert.match(await confirmPage.text(),/确认只改店内显示名/);
+    const session=await (await local(base+"/merchant/api/session",{headers:{cookie:ownerCookie}})).json();
+    assert.ok(session.csrf_token);
+    const page=async(action,snapshot,headers={cookie:ownerCookie,"x-csrf-token":session.csrf_token})=>{
+      return local(base+"/merchant/api/v1/runtime/display-name/review",{method:"POST",
+        headers:{"content-type":"application/json",origin,...headers},
+        body:JSON.stringify({action,review_id:review.review_id,snapshot})});
+    };
+    assert.equal((await page("inspect",undefined,{})).status,401);
+    assert.equal((await page("confirm",undefined,{cookie:ownerCookie})).status,403);
+    assert.equal((await page("confirm")).status,403);
+    const inspected=await page("inspect");
+    assert.equal(inspected.status,200);
+    const view=await inspected.json();
+    assert.equal(view.proposed_display_name,rename.display_name);
+    assert.equal(view.card_name,shop);
+    assert.ok(view.snapshot);
+    assert.equal((await page("confirm","foreign")).status,403);
+    assert.equal((await readName()).display_name,shop);
+    changePublicCardForTest = true;
+    try {
+      assert.equal((await page("confirm",view.snapshot)).status,409);
+      const mismatch = await invoke(update, 2);
+      assert.equal(mismatch.code, "CHECK_ORIGINAL_STORE");
+      assert.doesNotMatch(JSON.stringify(mismatch), /unrelated-shop/);
+    } finally { changePublicCardForTest = false; }
+    assert.equal((await readName()).display_name, shop);
+    const saved=await page("confirm",view.snapshot);
+    assert.equal(saved.status,200);
+    assert.equal((await saved.json()).replay,false);
+    assert.equal((await page("confirm",view.snapshot)).status,409);
+    const changed=await invoke(update);
+    assert.equal(changed.display_name,rename.display_name);
+    assert.equal(changed.card_name,shop);
+    assert.equal(changed.runtime_name,shop);
+    assert.equal(changed.card_revision,readOnly.card_revision);
+    assert.equal(changed.replay,true);
+    await stop();
+    await start();
+    const after=await readName();
+    assert.equal(after.display_name,rename.display_name);
+    assert.equal(after.card_name,shop);
+    assert.equal(after.card_revision,readOnly.card_revision);
+    const replayed=await invoke(update);
+    assert.equal(replayed.replay,true);
+    assert.equal(replayed.changed_since,false);
+    const statusAfter=JSON.parse((await promisify(execFile)(process.execPath,[...args,"store"],{env,timeout:30000})).stdout);
+    assert.equal(statusAfter.display_name,rename.display_name);
+    assert.equal(statusAfter.store_name,shop);
+    assert.equal(statusAfter.card_verified,true);
+    assert.deepEqual(await publicCard(),original);
+    assert.deepEqual(await runtime(),originalRuntime);
+    assert.deepEqual(table,read(join(state,"products.json")));
+    assert.deepEqual(counts(),before);
+    console.log(JSON.stringify({result:"PASS",local_rename:true,chat_cannot_save:true,owner_session_required:true,stale_snapshot_denied:true,card_mismatch_held:true,public_card_unchanged:true,runtime_card_unchanged:true,
+      products_unchanged:true,read_only_denied:true,restart_replay:true,card_revision:after.card_revision,...counts()}));
+    return;
+  }
   if (process.argv.includes("--buyer-trial")) {
     const sku = table.products[0].sku;
     const requests = () => events.filter(e => e.method === "POST" && e.route.endsWith("/public-inquiry")).length;

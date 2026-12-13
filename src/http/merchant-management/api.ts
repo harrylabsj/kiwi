@@ -256,6 +256,10 @@ export interface MerchantManagementApiOptions {
   merchantId: string;
   merchantName?: string;
   merchantNameNeedsUpdate?: boolean;
+  displayReview?: {
+    owner: string;
+    run: (id:string,mode:"inspect"|"confirm",stillOwner:()=>boolean)=>Promise<Record<string,unknown>>;
+  };
   merchantDisplayName?: {
     current: () => string | undefined;
     needsPublicName: () => boolean;
@@ -1941,6 +1945,37 @@ export function createMerchantManagementApiHandler(
         if (error instanceof ManagementError) throw error;
         throw new ManagementError("unavailable", "本店商品资料或规则暂不可读取。");
       }
+      return;
+    }
+    if (rest === "/runtime/display-name/review") {
+      const review = options.displayReview;
+      if (!review) throw new ManagementError("unavailable", "本店暂不支持会话改名。");
+      const checkOwner = () => {
+        const auth = requireActor(req);
+        assertWriteGuards(req, auth.sessionId);
+        authorizeOrThrow(auth.ctx, "onboarding:manage");
+        if (auth.ctx.role !== "owner" || auth.ctx.merchantId !== options.merchantId || auth.ctx.actorId !== review.owner)
+          throw new ManagementError("forbidden", "请由原店店主核对显示名。");
+        return auth;
+      };
+      const initial = checkOwner();
+      const fields = objectFields(await readJsonBody(req, 1024), ["review_id","action","snapshot"]);
+      const id = fields["review_id"], action = fields["action"];
+      if (typeof id !== "string" || !/^name_[a-f0-9]{48}$/.test(id) || (action !== "inspect" && action !== "confirm"))
+        throw new ManagementError("invalid_input", "请从原会话重新打开改名请求。");
+      // Bind the displayed review to this login and generation, outside the chat channel.
+      const snapshot = createHmac("sha256", csrfKey)
+        .update(JSON.stringify(["display-review", initial.sessionId, initial.ctx.generation, id]))
+        .digest("base64url");
+      if (action === "confirm" ? fields["snapshot"] !== snapshot : fields["snapshot"] !== undefined)
+        throw new ManagementError("forbidden", "请先在原店核对本次改名。");
+      const result = await review.run(id,action,()=>{
+        const latest = checkOwner();
+        return latest.sessionId === initial.sessionId && latest.ctx.generation === initial.ctx.generation;
+      });
+      if (result.status !== "awaiting_owner" && result.status !== "applied")
+        throw new ManagementError("conflict", "请回原会话核对当前名称及请求有效期。");
+      writeJson(res, 200, action === "inspect" ? {...result,snapshot} : result, { "x-request-id": requestId });
       return;
     }
     if (rest === "/runtime/display-name") {

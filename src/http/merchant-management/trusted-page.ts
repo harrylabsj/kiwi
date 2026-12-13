@@ -23,6 +23,10 @@ export function createTrustedWorkbenchPageHandler(
         return;
       }
     }
+    if (url.pathname === "/merchant/trusted/review" && /^\?display=name_[a-f0-9]{48}$/.test(url.search)) {
+      writePage(res, nonce, renderDisplayNameReview(nonce));
+      return;
+    }
     if (url.pathname === "/merchant/trusted/register") {
       writePage(res, nonce, renderRegistrationPage(nonce));
       return;
@@ -99,6 +103,36 @@ if(r.status===401&&!document.getElementById('sign-in')){
 if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
 const post=async(path,value,csrf,extra={})=>{const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-csrf-token':csrf,...extra},body:JSON.stringify(value)});const j=await r.json();if(!r.ok)throw new Error(j.detail||j.message||'请求失败');return j;};
 ${script}</script></body></html>`;
+}
+
+function renderDisplayNameReview(nonce: string): string {
+  return shell(
+    nonce,
+    "核对店内显示名",
+    `<h1>仅修改店内显示名</h1>
+    <p class="warn">买家看到的公开名片、接待服务和商品都保持不变。请核对下方名称。如有疑问，直接关闭本页。</p>
+    <pre id="snapshot">正在核对原店…</pre>
+    <button id="go" disabled>确认只改店内显示名</button>`,
+    `const id=new URLSearchParams(location.search).get('display');
+const go=document.getElementById('go'),snapshot=document.getElementById('snapshot');
+const request=async (action,snapshot)=>post('/merchant/api/v1/runtime/display-name/review',{review_id:id,action,snapshot},(await session()).csrf_token);
+request('inspect').then(item=>{
+ if(item.status!=='awaiting_owner'||!item.snapshot)throw Error();
+ snapshot.textContent=['原店 '+location.origin,'当前店内显示名 '+item.display_name,'改为 '+item.proposed_display_name,
+ '公开名片保持 '+item.card_name,'接待服务保持 '+item.runtime_name,'有效至 '+new Date(item.expires_at).toLocaleString()].join('\\n');
+ show('尚未修改。只有点击确认才会保存。');
+ go.onclick=async()=>{
+  go.disabled=true;
+  try{
+   const result=await request('confirm',item.snapshot);
+   if(result.status!=='applied'||result.changed_since!==false||result.public_change!==false||
+     result.display_name!==item.proposed_display_name||result.card_name!==item.card_name||result.runtime_name!==item.runtime_name)throw Error();
+   show('已保存店内显示名。请返回会话核对回执。');
+  }catch{show('未能核实保存结果。请回原会话查询回执。');}
+ };
+ go.disabled=false;
+}).catch(()=>{snapshot.textContent='未能核对改名请求';show('请登录原店或回原会话核对有效期和名称。');});`,
+  );
 }
 
 function renderRegistrationPage(nonce: string): string {

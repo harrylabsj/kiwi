@@ -44,9 +44,10 @@ import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.
 import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
 import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
 import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { STORE_NAME_READ, STORE_NAME_REVIEW, validStoreName } from "./store-name-input.js";
 import { PROMO_READ, PROMO_DRAFT, validPromo, promotionReadSchema, promotionDraftSchema } from "./promotion-input.js";
 import { TRIAL_READ, TRIAL_SEND, trialSchema, validTrial } from "./buyer-trial-input.js";
-import { PROMOTION_DRAFT_SCOPE, TRIAL_SCOPE } from "../auth/merchant-scopes.js";
+import { DISPLAY_SCOPE, PROMOTION_DRAFT_SCOPE, TRIAL_SCOPE } from "../auth/merchant-scopes.js";
 import { STAFF_CHECK, staffCheckSchema, validStaffInput } from "./staff-check-input.js";
 import { STORE_STATUS_TOOL,EXTERNAL_PRODUCT_WRITES, readFileProducts, requireFileOwner, type FileProductTools } from "./file-product-tools.js";
 import {
@@ -361,6 +362,19 @@ export function buildMerchantMcpTools(
     scopes?.includes("merchant:read") && scopes.includes(ACTIVITY_READ_SCOPE));
   const managementAllowed=(scopes?:string[])=>Boolean(options.storeActivity?.manage &&
     activityAllowed(scopes)&&scopes?.includes(ACTIVITY_MANAGE_SCOPE));
+  const displayAllowed = (scopes?: string[]) => !!scopes?.includes("merchant:read") && scopes.includes(DISPLAY_SCOPE);
+  const storeNameHandler = (apply: boolean) => async (
+    input: Record<string,unknown>, scopes?: string[], actor?: MerchantAuthorization,
+  ) => {
+    const store=options.fileProducts;
+    if (!store?.storeNames || !scopes?.includes("merchant:read") || !validStoreName(input) || apply !== (input.action === "receipt" || input.action === "review_internal"))
+      throw new MerchantWorkbenchError("validation","请核对本店显示名操作。");
+    const owner=requireFileOwner(store,actor);
+    const grant=requestGrant(owner);
+    const allowed=displayAllowed(scopes)&&displayAllowed(owner.scopes);
+    if (!grant || (apply&&!allowed)) throw new MerchantWorkbenchError("auth","请核对本店内部显示名授权。");
+    return store.storeNames(input,owner.principal_id,store.merchantId,grant,allowed);
+  };
   const promoAllowed = (scopes?: string[]) => !!activityAllowed(scopes) && !!scopes?.includes(PROMOTION_DRAFT_SCOPE);
   const promotionHandler = (prepare: boolean) => async (
     input: Record<string,unknown>, scopes?: string[], actor?: MerchantAuthorization,
@@ -426,6 +440,9 @@ export function buildMerchantMcpTools(
       authorization?: MerchantAuthorization,
     ) => Promise<Record<string, unknown>>
   > = {
+    ...(options.fileProducts?.storeNames ? {
+      [STORE_NAME_READ]: storeNameHandler(false), [STORE_NAME_REVIEW]: storeNameHandler(true),
+    } : {}),
     ...(options.fileProducts?.promotions ? {
       [PROMO_READ]: promotionHandler(false), [PROMO_DRAFT]: promotionHandler(true),
     } : {}),
@@ -854,6 +871,18 @@ export function buildMerchantMcpTools(
       description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
       inputSchema: {type:"object",properties:{},additionalProperties:false},
     }] : []),
+    ...(options.fileProducts?.storeNames ? [{
+      name:STORE_NAME_READ, description:"核对本店内部显示名、运行时名称和当前目录名片，或只预览内部改名。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["read","preview"]}, display_name:{type:"string",maxLength:80}}},
+    },{
+      name:STORE_NAME_REVIEW,description:"只发起店内改名复核或查询回执。仅店主能在原店确认页保存，不改变公开名片。",
+      inputSchema:{type:"object",required:["action"],additionalProperties:false,properties:{
+        action:{type:"string",enum:["review_internal","receipt"]},
+        display_name:{type:"string",maxLength:80},current_display_name:{type:"string",maxLength:80},
+        current_card_name:{type:"string",maxLength:80},card_revision:{type:"integer",minimum:1},
+        review_id:{type:"string",pattern:"^name_[a-f0-9]{48}$"}}},
+    }]:[]),
     ...(options.fileProducts?.promotions ? [{
       name:PROMO_READ, inputSchema:promotionReadSchema,
       description:"查看本店促销或预览限时价、数量阶梯价、撤回。不会建立待办或变更报价。",
@@ -1371,6 +1400,8 @@ export function buildMerchantMcpTools(
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
     tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name === STORE_NAME_READ ? !!scopes?.includes("merchant:read") :
+      t.name === STORE_NAME_REVIEW ? displayAllowed(scopes) :
       t.name === PROMO_READ || t.name === PROMO_DRAFT ? promoAllowed(scopes) :
       t.name === TRIAL_READ ? !!scopes?.includes("merchant:read") :
       t.name === TRIAL_SEND ? trialAllowed(scopes) :
