@@ -95,10 +95,10 @@ describe("trusted Workbench top-level pages", () => {
     });
     expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43));
   });
-  it("促销核对页仅接受单笔固定决定，查看页面不会发起审批", async () => {
+  it("促销和原店申请核对页仅接受单笔固定决定，查看页面不会发起审批", async () => {
     const id = "act_11111111-2222-3333-4444-555555555555";
     const revision = "a".repeat(64);
-    for (const prefix of ["promotion_","linked_promotion_","linked_broadcast_"]) for (const decision of ["approve","reject"]) {
+    for (const prefix of ["promotion_","linked_promotion_","linked_broadcast_","owner_"]) for (const decision of ["approve","reject"]) {
       const path = "/merchant/trusted/review?" + prefix + decision + "=" + id + "&revision=" + revision;
       for(const invalid of [path+"&next=foo",path+"&reject="+id,path.replace(prefix, "product_"),path.slice(0,-1)])
         expect((await fetch(base+invalid)).status).toBe(404);
@@ -126,8 +126,52 @@ describe("trusted Workbench top-level pages", () => {
       await go.onclick!();
       expect(go.disabled).toBe(true);
       expect(calls.at(-1)?.url).toBe("/merchant/api/v1/confirmations");
-      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({candidate_id:id,decision,[prefix==="promotion_"?"promotion_review":"linked_review"]:revision});
+      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({candidate_id:id,decision,[prefix==="promotion_"?"promotion_review":prefix==="owner_"?"owner_review":"linked_review"]:revision});
       expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43));
+    }
+  });
+
+  it("独立广播对照原文与修订内容，授权与撤权都列明操作员、权限、范围与截止时间",async()=>{
+    const html=await (await fetch(base+"/merchant/trusted/confirm?ref=wcr_"+"x".repeat(43))).text();
+    const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    for(const kind of ["broadcast_publish","broadcast_revise","broadcast_withdraw","grant_create","grant_revoke"]){
+      for(const mode of ["approve","reject","other","wrong_scope"]){
+        const decision=mode==="reject"?"reject":"approve",grant=kind.startsWith("grant_");
+        const nodes={go:{disabled:true,textContent:""},snapshot:{textContent:""},status:{textContent:""}};
+        const warning={textContent:""};
+        const note={audience:"public",kind:"notice",title:"通知",body:"原文",sku_refs:["SKU-1"]};
+        const fresh={...note,body:"<script>newText()</script>"};
+        const user={subject_id:"operator:one",grant_action:"product.read",resource_type:"product",resource_selector:["SKU-1"],expires_at:"2099-01-01T00:00:00Z"};
+        const target=grant?{...user,grant_id:"mgr_x",grant_version:1}:{author:"owner"};
+        const prev=grant?{subject_id:user.subject_id,grant_id:"mgr_x",grant_version:1}:
+          kind==="broadcast_publish"?{broadcast_id:"bct_x",exists:false}:{...note,broadcast_id:"bct_x",status:"published",revision:1};
+        const args=grant?kind==="grant_create"?user:{grant_id:"mgr_x"}:{
+          authorization:{actor_id:"owner",hidden:"private-authorization"},broadcast_id:"bct_x",
+          ...(kind==="broadcast_withdraw"?{}:{input:fresh}),expected_revision:1};
+        const snapshot={owner_review:"a".repeat(64),owner_kind:kind,merchant_id:"test",candidate_id:"one",decision,
+          tool:"kiwi_workbench_"+kind,arguments:args,preconditions:prev,owner_target:mode==="wrong_scope"?{}:target};
+        script.runInNewContext({window:{},URLSearchParams,location:{search:"?ref=wcr_"+"x".repeat(43)},
+          document:{getElementById:(k:keyof typeof nodes)=>nodes[k],querySelector:()=>warning},
+          fetch:async(url:string)=>Response.json(url.endsWith("/session")?{}:{
+            candidate_id:mode==="other"?"two":"one",decision,expires_at:"2099-01-01T00:00:00Z",snapshot,
+          }),
+        });
+        await new Promise(resolve=>setImmediate(resolve));
+        if(mode==="wrong_scope"||mode==="other"){expect(nodes.go.disabled).toBe(true);continue;}
+        expect(nodes.go.disabled).toBe(false);
+        expect(nodes.go.textContent).toContain(mode==="reject"?"拒绝":"批准");
+        const value=nodes.snapshot.textContent;
+        expect(value).not.toContain("private-authorization");
+        if(grant){
+          for(const field of ["operator:one","读取商品","SKU-1","2099-01-01"])expect(value).toContain(field);
+          if(kind==="grant_revoke"&&mode==="approve")expect(warning.textContent).toContain("其他授权仍可能有效");
+        }else{
+          expect(value).toContain("公开范围");
+          if(kind!=="broadcast_publish")expect(value).toContain("原文");
+          if(kind!=="broadcast_withdraw")expect(value).toContain("<script>newText()</script>");
+          else expect(value).not.toContain("新内容");
+        }
+      }
     }
   });
 

@@ -283,6 +283,7 @@ export interface MerchantManagementApiOptions {
   /** 待审批候选（core 命令日志 pending 列表）。 */
   listPending: () => WriteApprovalCandidate[];
   /** Optional read-only check for the owner’s single-product rejection flow. */
+  reviewOwner?: (id:string,actor:string)=>ReturnType<typeof import("../../merchant/owner-approval.js").ownerReview>;
   reviewLinked?: (id:string,actor:string)=>ReturnType<typeof import("../../merchant/linked-review.js").linkedReview>;
   reviewPromotion?: (id: string, actor: string, decision: "approve" | "reject") => unknown;
   reviewProductRejection?: (id: string, actor: string) => unknown;
@@ -3006,13 +3007,19 @@ export function createMerchantManagementApiHandler(
           "actor has no verified WebAuthn credential",
         );
       }
-      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision", "rejection_review", "promotion_review", "linked_review"]);
+      const fields = objectFields(await readJsonBody(req), ["candidate_id", "decision", "rejection_review", "promotion_review", "linked_review", "owner_review"]);
       const candidateId = requireString(fields["candidate_id"], "candidate_id");
       const decision = requireDecision(fields["decision"]);
       const candidate = options.listPending().find((item) => item.candidate_id === candidateId);
       if (candidate === undefined || candidate.status !== "pending_approval") {
         throw new ManagementError("not_found", `unknown pending candidate: ${candidateId}`);
       }
+      const owned=Object.hasOwn(fields,"owner_review")?options.reviewOwner?.(candidateId,auth.ctx.actorId):undefined;
+      if(Object.hasOwn(fields,"owner_review") && (!owned || Object.keys(fields).length!==3 ||
+        auth.ctx.role!=="owner" || auth.ctx.authMethod!=="admin-session" || candidate.principal_id!==auth.ctx.actorId ||
+        candidate.tool!=="kiwi_workbench_"+owned.kind || typeof fields.owner_review!=="string" ||
+        !/^[a-f0-9]{64}$/.test(fields.owner_review) || owned[decision]!==fields.owner_review))
+        throw new ManagementError("forbidden","请重新核对原店申请、范围与决定。");
       const linked=Object.hasOwn(fields,"linked_review")?options.reviewLinked?.(candidateId,auth.ctx.actorId):undefined;
       if(Object.hasOwn(fields,"linked_review") && (!linked || Object.hasOwn(fields,"promotion_review") ||
         Object.hasOwn(fields,"rejection_review") || auth.ctx.role!=="owner" || auth.ctx.authMethod!=="admin-session" ||
@@ -3071,6 +3078,7 @@ export function createMerchantManagementApiHandler(
           risk: candidate.risk,
           candidate_expires_at: candidate.expires_at,
           ...(promotionReview !== undefined ? { promotion_review: promotionReview } : {}),
+          ...(owned ? {owner_review:fields.owner_review,owner_kind:owned.kind,owner_target:owned.target} : {}),
           ...(linked ? {linked_review:fields.linked_review,linked_stage:linked.stage,linked_promotion:linked.promotion} : {}),
           ...(decisionAuthorization !== undefined
             ? { decision_authorization: decisionAuthorization }
@@ -3153,6 +3161,11 @@ export function createMerchantManagementApiHandler(
           merchantId: auth.ctx.merchantId,
           actorId: auth.ctx.actorId,
         }).snapshot;
+        if (Object.hasOwn(snapshot,"owner_review") && (auth.ctx.role!=="owner" ||
+            auth.ctx.authMethod!=="admin-session" || candidate.principal_id!==auth.ctx.actorId ||
+            typeof snapshot.owner_review!=="string" || snapshot.tool!==candidate.tool ||
+            options.reviewOwner?.(candidateId,auth.ctx.actorId)?.[requireDecision(fields.decision)]!==snapshot.owner_review))
+          throw new ManagementError("forbidden","原店申请或适用范围已变化，请重新核对。");
         if (Object.hasOwn(snapshot,"linked_review") && (auth.ctx.role!=="owner" ||
             auth.ctx.authMethod!=="admin-session" || candidate.principal_id!==auth.ctx.actorId ||
             typeof snapshot.linked_review!=="string" ||

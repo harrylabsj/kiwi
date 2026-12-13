@@ -9,6 +9,9 @@ type Store = {
 };
 // All actions here only read. Only the original authenticated owner page may
 // create a confirmation, and only a signed decision can reach the worker.
+const ownerKind = /^(broadcast_(?:publish|revise|withdraw)|grant_(?:create|revoke))$/;
+const ownerAction =
+  /^review_(broadcast_(?:publish|revise|withdraw)|grant_(?:create|revoke))_(approval|rejection)$/;
 export async function runApproval(
   store: Store,
   binding: FixedInstanceBinding,
@@ -23,6 +26,7 @@ export async function runApproval(
       input.action !== "review_rejection" &&
       input.action !== "review_promotion_approval" &&
       input.action !== "review_promotion_rejection" &&
+      !(typeof input.action === "string" && ownerAction.test(input.action)) &&
       !(
         typeof input.action === "string" &&
         /^review_linked_(promotion|broadcast)_(approval|rejection)$/.test(input.action)
@@ -82,6 +86,9 @@ export async function runApproval(
     const result = { candidate_id, tool, risk, expires_at, candidate_status };
     if (operation_status !== undefined || operation_id !== undefined || decision !== undefined) {
       if (
+        ["owner_kind", "owner_approve", "owner_reject", "owner_hold"].some(
+          (k) => item[k] !== undefined,
+        ) ||
         item.linked_stage !== undefined ||
         item.linked_approve !== undefined ||
         item.linked_reject !== undefined ||
@@ -103,6 +110,30 @@ export async function runApproval(
         partial = item.linked_partial,
         recorded = item.feed_recorded;
       const proof = operation_status === "succeeded" && decision === "approve";
+      if (item.owner_recorded !== undefined || item.changed_since !== undefined) {
+        const kind = item.owner_recorded;
+        if (
+          !proof ||
+          typeof kind !== "string" ||
+          !ownerKind.test(kind) ||
+          tool !== "kiwi_workbench_" + kind ||
+          risk !== (kind.startsWith("grant_") ? "authorization_change" : "broadcast_publish") ||
+          typeof item.changed_since !== "boolean" ||
+          recorded !== undefined ||
+          next !== undefined ||
+          partial !== undefined
+        )
+          return unknown;
+        return {
+          status: "verified",
+          ...result,
+          operation_id,
+          operation_status,
+          decision,
+          owner_recorded: kind,
+          changed_since: item.changed_since,
+        };
+      }
       const first = tool === "kiwi_workbench_promotion_publish" && risk === "promotion_publish";
       const second = tool === "kiwi_workbench_broadcast_publish" && risk === "broadcast_publish";
       if (
@@ -134,6 +165,65 @@ export async function runApproval(
       item.feed_recorded !== undefined
     )
       return unknown;
+    const wanted = ownerAction.exec(String(input.action));
+    if (item.owner_recorded !== undefined || item.changed_since !== undefined) return unknown;
+    const kind = item.owner_kind;
+    if (kind !== undefined) {
+      const yes = item.owner_approve,
+        no = item.owner_reject,
+        hold = item.owner_hold;
+      const key = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+      if (
+        typeof kind !== "string" ||
+        !ownerKind.test(kind) ||
+        tool !== "kiwi_workbench_" + kind ||
+        risk !== (kind.startsWith("grant_") ? "authorization_change" : "broadcast_publish") ||
+        candidate_status !== "pending_approval" ||
+        reject_review !== undefined ||
+        Object.keys(item).some((k) => k.startsWith("linked_") || k.startsWith("promotion_")) ||
+        !key(no) ||
+        (hold === undefined
+          ? !key(yes) || yes === no
+          : yes !== undefined ||
+            typeof hold !== "string" ||
+            ![
+              "OWNER_TARGET_CHANGED",
+              "OWNER_TARGET_EXPIRED",
+              "OWNER_DRAFT_AUTH_CHANGED",
+              "OWNER_TIME_UNVERIFIED",
+            ].includes(hold))
+      )
+        return unknown;
+      if (input.action === "status")
+        return {
+          status: "verified",
+          ...result,
+          owner_kind: kind,
+          ...(hold ? { owner_hold: hold } : {}),
+        };
+      if (wanted?.[1] !== kind || Date.parse(expires_at) <= Date.now())
+        return { status: "blocked", code: "OWNER_REVIEW_REQUIRED" };
+      const decision = wanted[2] === "approval" ? "approve" : "reject";
+      const revision = decision === "approve" ? yes : no;
+      if (!key(revision)) return { status: "blocked", code: hold };
+      const url = new URL("/merchant/trusted/review", binding.instanceOrigin);
+      url.searchParams.set("owner_" + decision, input.candidate_id);
+      url.searchParams.set("revision", revision);
+      return {
+        status: "awaiting_owner",
+        ...result,
+        owner_kind: kind,
+        decision,
+        owner_url: url.href,
+      };
+    }
+    if (
+      item.owner_approve !== undefined ||
+      item.owner_reject !== undefined ||
+      item.owner_hold !== undefined
+    )
+      return unknown;
+    if (wanted) return { status: "blocked", code: "OWNER_REVIEW_UNAVAILABLE" };
     const stage = item.linked_stage;
     const wantsLinked = String(input.action).startsWith("review_linked_");
     if (stage !== undefined) {

@@ -1,6 +1,7 @@
 // Local rehearsal. Extract pinned historical sources, never run git checkout,
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
+import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import { verifyResumeDecision } from "./fixtures/resume-decision.mjs";
 import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
 import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
@@ -855,6 +856,11 @@ async function rehearse() {
   };
   const promotions = await seedPromotions(promotionContext);
   const linkedRequests = await seedLinkedApprovals(promotionContext);
+  const ownerRequests=await seedOwnerDecisions(promotionContext,{
+    MerchantFeedStore:(await load(old,"merchant/feed-store")).MerchantFeedStore,
+    MerchantGrantStore:(await load(old,"merchant/grant-store")).MerchantGrantStore,
+    createVerifiedActorContext:(await load(old,"merchant/application/actor")).createVerifiedActorContext,
+  });
   const existing = token(await load(old, "auth/merchant-oauth"), "merchant:read");
   await adapter(existing);
   await stop();
@@ -1080,6 +1086,10 @@ async function rehearse() {
   await check();
   await boot(root,pilot);
   assert.equal((await mode(existing)).pilot_status,"pending_approval");
+  const ownerDecisions=await verifyOwnerDecisions({
+    ...promotionContext, device, credentialId, bindingRef, authorizeAdapter, verifyDesktop, signOneDecision,
+    restart: () => boot(root,pilot),
+  },ownerRequests);
   const checkPromotionRollback = await verifyPromotionDecisions({
     ...promotionContext, device, credentialId, bindingRef, authorizeAdapter, verifyDesktop, signOneDecision,
     restart: () => boot(root,pilot),
@@ -1614,6 +1624,7 @@ async function rehearse() {
     assert.equal(checkRollback(reverted),true);
     assert.equal(checkPromotionRollback(reverted),true);
     assert.equal(checkLinkedRollback(reverted),true);
+    assert.equal(ownerDecisions.verify(reverted),true);
     assert.equal(checkChatPromotions(reverted),true);
     for (const receipt of oldChangeReceipts) {
       const decisions = reverted.prepare("SELECT operation_id FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=? AND decision='reject'").all(owner,receipt.candidate_id);
@@ -1712,6 +1723,7 @@ async function rehearse() {
   assert.deepEqual(await floorCommand(floorQuery),{status:"applied",changed_since:false});
   assert.equal(digest(floorFile),floorVersion);
   await verifyInventory();
+  await ownerDecisions.readback(desktopAuth);
   for(const entry of linkedRequests.filter(r=>r.notice)){
     const parent=await verifyDesktop(desktopAuth,bindingRef,{candidate_id:entry.candidate_id,action:"status"},["approval"]);
     assert.equal(parent.linked_candidate_id,entry.notice);
@@ -1778,6 +1790,7 @@ async function rehearse() {
         replay_verified:true,rollback_verified:true,old_receipt_changed:true,latest_receipt_current:true,products_preserved:true,todo_preserved:true},
       retained_old_product_decisions: oldChangeReceipts.length + 1,
       chat_promotions: {skus:2, min_quantities:[3,5], prices_minor:[1029,975], replay_after_restart:true, withdrawal_verified:true, rollback_verified:true},
+      owner_approvals:{legacy_requests:8,approved_feed:3,approved_grants:2,rejected:3,stale_decisions_held:2,rollback_verified:true,receipts_after_upgrade:8},
       linked_approvals:{original_requests:3,signatures:5,feed_events:1,receipt_after_upgrade:true,restart_verified:true,rollback_verified:true,clock_held:true},
       promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},
       resume_decision: {...resumeDecision,rollback_verified:true},
