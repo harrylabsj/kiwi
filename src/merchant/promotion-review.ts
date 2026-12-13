@@ -2,12 +2,13 @@ import { contentHash, type WriteApprovalCandidate } from "../agent/merchant/acti
 import type { ClockSafetyStore } from "./clock-safety.js";
 import type { MerchantPromotionStore } from "./promotion-store.js";
 import type { PromotionBroadcastWorkflowStore } from "./promotion-broadcast-workflow.js";
-import { PROMOTION_TOOLS } from "./promotion-executors.js";
+import { PROMOTION_TOOLS, promotionSnapshot } from "./promotion-executors.js";
 
 type Source = {
   promotions: Pick<MerchantPromotionStore, "getPromotion">;
   workflows: Pick<PromotionBroadcastWorkflowStore, "get" | "listForRecovery">;
   clock: Pick<ClockSafetyStore, "assertTimeSensitiveWritesAllowed">;
+  currentProducts?: (row: import("./promotion-store.js").PromotionProjection) => string | undefined;
   now?: () => number;
 };
 
@@ -36,7 +37,7 @@ export function promotionReviews(
     !Number.isSafeInteger(args.expected_revision) ||
     (args.reason !== undefined && typeof args.reason !== "string") ||
     Object.keys(args).some(
-      (k) => !["promotion_id", "expected_revision", "reason", "workflow_id"].includes(k),
+      (k) => !["promotion_id", "expected_revision", "reason", "workflow_id", "chat_products"].includes(k),
     ) ||
     contentHash(args) !== c.arguments_hash ||
     contentHash(c.preconditions) !== c.preconditions_hash
@@ -57,9 +58,12 @@ export function promotionReviews(
     !(Date.parse(row.starts_at) < Date.parse(row.ends_at))
   )
     return {};
-  const { promotion_id, revision, status, sku_refs, starts_at, ends_at, rule } = row;
+  const { ends_at } = row;
+  const stamp = args.chat_products;
+  if (stamp !== undefined && (!publish || args.workflow_id !== undefined ||
+     typeof stamp !== "string" || !/^sha256:[a-f0-9]{64}$/.test(stamp))) return {};
   if (
-    contentHash({ promotion_id, revision, status, sku_refs, starts_at, ends_at, rule }) !==
+    contentHash(promotionSnapshot(row, stamp)) !==
     c.preconditions_hash
   )
     return {};
@@ -92,6 +96,8 @@ export function promotionReviews(
     ]).slice(7);
   const reject = { promotion_reject: key("reject") };
   if (publish) {
+    if (stamp !== undefined && source.currentProducts?.(row) !== stamp)
+      return { ...reject, promotion_hold: "PROMOTION_PRODUCTS_CHANGED" };
     // An unrelated pending broadcast for the same draft must not be activated on restart.
     if (Date.parse(ends_at) <= now) return { ...reject, promotion_hold: "PROMOTION_ENDED" };
     if (

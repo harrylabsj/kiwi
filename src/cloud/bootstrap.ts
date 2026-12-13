@@ -36,6 +36,7 @@ import {createAutoQuoteControl,effectiveQuotePolicy,storeFollowupMode} from "./s
 import {createStoreQuoteTerms} from "./store-quote-terms.js";
 import {createPublicInquiryControl} from "../merchant/public-inquiry.js";
 import {createChatReception} from "../merchant/chat-reception.js";
+import { createChatPromotions } from "../merchant/chat-promotions.js";
 import { promotionReviews } from "../merchant/promotion-review.js";
 import {readApprovalReceipt} from "../merchant/approval-receipt.js";
 import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-review.js";
@@ -558,6 +559,7 @@ export async function bootstrapCloudRuntime(
   let counterReview:ReturnType<typeof createCounterReview>|undefined;
   let feedStoreForExecutors: MerchantFeedStore | undefined;
   let grantStoreForExecutors: MerchantGrantStore | undefined;
+  let chatPromotions: ReturnType<typeof createChatPromotions> | undefined;
   let promotionStoreForExecutors: MerchantPromotionStore | undefined;
   let promotionWorkflowStoreForExecutors: PromotionBroadcastWorkflowStore | undefined;
   let readinessForServiceControl:
@@ -573,6 +575,7 @@ export async function bootstrapCloudRuntime(
       autoQuote:signedStoreEnabled,
       productRenewal:signedStoreEnabled,
       channelRead:signedStoreEnabled,
+      promotionDrafts: signedStoreEnabled && recordsEnabled,
       buyerTrial: signedStoreEnabled,
       publicInquiry:signedStoreEnabled,
       receptionControl:signedStoreEnabled,
@@ -633,6 +636,7 @@ export async function bootstrapCloudRuntime(
         }),
         ...createPromotionExecutors({
           merchantId: profile.owner_id,
+          currentProducts: row => chatPromotions?.current(row),
           getStore: () => promotionStoreForExecutors,
           getWorkflowStore: () => promotionWorkflowStoreForExecutors,
           prepareBroadcast: async ({ broadcast, authorization, workflowId }) => {
@@ -1276,6 +1280,7 @@ export async function bootstrapCloudRuntime(
         const receipt = readApprovalReceipt(db,profile.owner_id,profile.agent_id,candidate);
         if ("operation_id" in receipt || receipt.candidate_status !== "pending_approval") return receipt;
         const review = promotionReviews(candidate, profile.owner_id, profile.agent_id, {
+          currentProducts: row => chatPromotions?.current(row),
           promotions: promotionStore, workflows: promotionWorkflowStore, clock: clockSafety,
         });
         return { ...receipt, ...review };
@@ -1357,6 +1362,24 @@ export async function bootstrapCloudRuntime(
     });
     feedStoreForExecutors = feedStore;
     grantStoreForExecutors = grantStore;
+    if (signedStoreEnabled && recordsEnabled && fileProductSource && productsFilePath && governanceRuntime) {
+      chatPromotions = createChatPromotions({
+        db: managementDb, merchant: profile.owner_id, actor: profile.agent_id,
+        promotions: promotionStore, clock: clockSafety, governance: governanceRuntime,
+        products: () => {
+          const records = loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current());
+          const rows = readEnrollmentStore(config.dataDir).sessions.filter(s => s.status === "published" && s.runtime_origin === config.publicOrigin);
+          const current = rows.length === 1 ? rows[0] as import("./connect-service.js").ConnectionSession : undefined;
+          if (!current || !config.catalogUrl || current.catalog_origin !== new URL(config.catalogUrl).origin ||
+              typeof current.binding_id !== "string" || !current.binding_id || typeof current.merchant_id !== "string" ||
+              !current.merchant_id || typeof current.catalog_agent_id !== "string" || !current.catalog_agent_id ||
+              current.key_thumbprint !== publicKeyThumbprint(signingIdentity.publicKeyPem) ||
+              current.merchant_id !== records.table?.merchant_id) return;
+          return {rows:records.records, binding:JSON.stringify([current.merchant_id,current.catalog_agent_id,current.binding_id,current.binding_version,current.key_thumbprint])};
+        },
+        policy: () => assembly.pricingRuntime.reviewedSnapshot().policy,
+      });
+    }
     promotionStoreForExecutors = promotionStore;
     promotionWorkflowStoreForExecutors = promotionWorkflowStore;
 
@@ -2048,6 +2071,7 @@ export async function bootstrapCloudRuntime(
     ...(fileProductSource ? { fileProducts: {
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
+      ...(chatPromotions ? { promotions: chatPromotions.call } : {}),
       ...(signedStoreEnabled && filePublication?.buyerTrial ? { buyerTrial: filePublication.buyerTrial } : {}),
       ...(signedStoreEnabled && promotionStoreForExecutors ? {
         staffCheck: (input: { sku: string; quantity: number }) => runStaffCheck({

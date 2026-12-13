@@ -58,6 +58,7 @@ export const RESPONSES_SCOPE="merchant:questions-manage";
 export const AUTO_QUOTE_SCOPE="merchant:auto-quote-control";
 export const QUOTE_TERMS_SCOPE="merchant:quote-terms";
 export const CHANNEL_READ_SCOPE="merchant:channels-read";
+export const PROMOTION_DRAFT_SCOPE = "merchant:promotion-prepare";
 export const TRIAL_SCOPE = "merchant:trial-inquiry";
 export const INQUIRY_SCOPE="merchant:public-inquiry-control";
 export const RECEPTION_SCOPE="merchant:reception-control";

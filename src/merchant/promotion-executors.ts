@@ -1,7 +1,7 @@
 /** WebAuthn-committed promotion publish/withdraw executors. */
 
 import type { CommandExecutor } from "../merchant-core/executor.js";
-import type { MerchantPromotionStore } from "./promotion-store.js";
+import type { MerchantPromotionStore, PromotionProjection } from "./promotion-store.js";
 import type { PromotionBroadcastWorkflowStore } from "./promotion-broadcast-workflow.js";
 
 export const PROMOTION_TOOLS = {
@@ -9,9 +9,16 @@ export const PROMOTION_TOOLS = {
   withdraw: "kiwi_workbench_promotion_withdraw",
 } as const;
 
+export function promotionSnapshot(row: PromotionProjection, products?: string) {
+  const {promotion_id, revision, status, sku_refs, starts_at, ends_at, rule} = row;
+  return {promotion_id, revision, status, sku_refs, starts_at, ends_at, rule,
+    ...(products === undefined ? {} : {chat_products: products})};
+}
+
 export function createPromotionExecutors(options: {
   merchantId: string;
   getStore: () => MerchantPromotionStore | undefined;
+  currentProducts?: (row: PromotionProjection) => string | undefined;
   getWorkflowStore?: () => PromotionBroadcastWorkflowStore | undefined;
   prepareBroadcast?: (input: {
     broadcast: Record<string, unknown>;
@@ -29,17 +36,13 @@ export function createPromotionExecutors(options: {
       options.merchantId,
       requireText(args["promotion_id"], "promotion_id"),
     );
-    return promotion === undefined
-      ? { missing: true }
-      : {
-          promotion_id: promotion.promotion_id,
-          revision: promotion.revision,
-          status: promotion.status,
-          sku_refs: promotion.sku_refs,
-          starts_at: promotion.starts_at,
-          ends_at: promotion.ends_at,
-          rule: promotion.rule,
-        };
+    if (!promotion) return { missing: true };
+    if (Object.hasOwn(args, "chat_products")) {
+      const current = options.currentProducts?.(promotion);
+      if (!current || current !== args.chat_products) return { changed: true };
+      return promotionSnapshot(promotion, current);
+    }
+    return promotionSnapshot(promotion);
   };
   /**
    * 对账适配器：写后不确定时按 operationId（= approval_ref）查**我们自己的**
@@ -70,6 +73,11 @@ export function createPromotionExecutors(options: {
       requiresCommittedDecision: true,
       readPreconditions: precondition,
       execute: async (args, _context, decision) => {
+        if (Object.hasOwn(args, "chat_products")) {
+          const row = store().getPromotion(options.merchantId, requireText(args["promotion_id"], "promotion_id"));
+          if (!row || typeof args.chat_products !== "string" || options.currentProducts?.(row) !== args.chat_products)
+            throw Error("Promotion products changed");
+        }
         const published = store().publish(
           options.merchantId,
           requireText(args["promotion_id"], "promotion_id"),

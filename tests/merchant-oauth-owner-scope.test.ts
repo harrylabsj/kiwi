@@ -152,6 +152,26 @@ it("首批自动上架的提示与授权状态一同往返，普通连接不显�
   expect(server.authorizeSubmit({csrf,decision:"approve"},OWNER).status).toBe(400);
 });
 
+it("促销申请只允许本店本人同时授权经营读取，不默认申请，不授予群发", () => {
+  const feature = "merchant:promotion-prepare";
+  const scopes = ["merchant:read", "merchant:activity-read", feature];
+  expect(metadataScopes(setup({multiMerchant:true,scopes}).server)).not.toContain(feature);
+  const {server} = setup({scopes});
+  const id=register(server);
+  const normal=query(id,"");
+  delete normal.scope;
+  expect(server.authorize(normal,OWNER).html).not.toContain(feature);
+  for(const role of [VIEWER,OPERATOR])
+    expect(server.authorize(query(id,scopes.join(" ")),role).headers?.location).toContain("invalid_scope");
+  expect(server.authorize(query(id,"merchant:read "+feature),OWNER).headers?.location).toContain("invalid_scope");
+  const page=()=>server.authorize(query(id,scopes.join(" ")),OWNER).html!;
+  const csrf=()=>/name="csrf" value="([^"]+)"/.exec(page())?.[1];
+  expect(page()).toContain("不能直接生效或群发");
+  expect(server.authorizeSubmit({csrf:csrf(),decision:"approve"},VIEWER).status).toBe(403);
+  const back=server.authorizeSubmit({csrf:csrf(),decision:"approve"},OWNER);
+  expect(new Set(exchange(server,id,new URL(back.headers!.location!).searchParams.get("code")!).split(" "))).toEqual(new Set(scopes));
+});
+
 describe.each(["merchant:bulk-limit-10","merchant:excel-publish","merchant:activity-read","merchant:activity-record","merchant:product-edit","merchant:product-renewal","merchant:listing-manage","merchant:discount-limit-8","merchant:legacy-counter-review","merchant:counter-review","merchant:channels-read","merchant:reception-control","merchant:public-inquiry-control","merchant:trial-inquiry","merchant:activity-manage","merchant:quote-terms","merchant:auto-quote-control","merchant:questions-read","merchant:questions-manage"])("%s store-only OAuth scope", (publish) => {
   const scopes = ["merchant:read", "merchant:write", publish];
   it("不会默认授予或由目录网关转授", () => {

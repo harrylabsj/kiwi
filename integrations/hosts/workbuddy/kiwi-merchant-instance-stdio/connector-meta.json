@@ -7,6 +7,6 @@
   "description_en": "Local stdio adapter: after the merchant binds a fixed cloud instance, read products, inventory, reports and negotiations. Separate owner consent allows reading approvals, plans, sales follow-ups and order status.",
   "source": "kiwi-merchant-instance",
   "type": "mcp",
-  "version": "0.2.58",
+  "version": "0.2.59",
   "minWorkbuddyVersion": "5.0.0"
 }

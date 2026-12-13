@@ -28,9 +28,20 @@
 - review_rejection 只用于店主明确要求拒绝单笔旧商品资料、新建、库存、价格或上下架申请。收到 awaiting_owner 时只向本人提供原店 owner_url，核对商品和变更，使用已登记设备签名。会话不得代为登录、点击或签名。签名后按同一编号用 status 复查。不开启批量拒绝，不能为了切换入口清空申请。
 - 旧申请可能针对不同的商品数据源，不能在会话里批准并覆盖现有商品。希望保留时不操作。若商家要修改现有商品，单独核对本店当前商品和版本，按新的明确意图办理。
 
+## 会话创建或撤回促销
+
+活动单价或按件数给出的阶梯单价用 `node scripts/merchant.mjs promotions`，从标准输入传一个 JSON 对象。单品长期还价优惠比例用 bulk，永久改价用 edit-product，三者分开。先核对原店和商品编号。只查或预览时不能创建申请。PROMOTION_AUTHORIZATION_REQUIRED 时，说明需要本店促销准备及审批读取权限；店主明确同意后才执行 `authorize promotions`，由本人核对。只有批准或拒绝已有申请时不需此新增权限。
+
+1. 查询用 `{"action":"list"}`，按 next_cursor 续查。draft 仅为草稿，scheduled 未开始，active 在活动时段内，ended 已结束，withdrawn 已撤回。活动时段不保证每次询价都能成交。编号、确认值和临时入口不作为商品描述。
+2. 一次核对 1 至 50 个不同 SKU。限时价示例为 `{"action":"preview","skus":["A","B"],"starts":"2027-01-02T09:00:00","ends":"2027-01-03T18:00:00","timezone":"Asia/Shanghai","price":"9.80"}`。时区、起止时刻、商品或价款有歧义时集中补问。以实际指令替换示例，不套用示例日期。开始时刻包含，结束时刻不包含。返回的 starts_at、ends_at 为 UTC，向商家按指定时区复述并标注时区。
+3. 阶梯价把 price 换成 `"tiers":[{"min_quantity":3,"price":"10.29"},{"min_quantity":5,"price":"9.75"}]`，不同时传两种价格。数量门槛依次增加，活动单价不能随数量上涨。只用人民币正数价格字符串，最多两位小数。最多 10 档。每个 SKU 分别按采购量适用，未达门槛不适用该档。只显示商家提供的活动价格，不猜测底价。
+4. 撤回先查唯一的已发布活动，按原编号和 revision 用 `{"action":"preview_withdraw","promotion_id":"原编号","expected_revision":2}`。同一活动的所有商品一起撤回。只说“取消”而对象不清楚时，应区分撤回活动、拒绝待办、取消还价折扣。
+5. 核对商品、时段、各档单价和发布或撤回意图。店主明确要求提交且 can_prepare 为 true，才在五分钟内用 `{"action":"prepare","review_id":"本次预览编号"}`。prepared 只表示申请已登记。replay 表示原单，按原 candidate_id 用 approval 查结果。超时或断线只核对原请求；如有结果不明，查经营待审，不自动换新方案。原申请已批准或拒绝不能再提交。店主明确要批准时按下节办理，签名后查审批与活动状态。
+6. PROMOTION_PENDING 先查待审。PROMOTION_OVERLAP 表示同一商品同时段已有活动。PROMOTION_PRODUCTS_CHANGED、PROMOTION_CHANGED 或 CHECK_PROMOTION_PRODUCTS 要核对原店、商品有效期和版本。CHECK_PROMOTION_PRICE 时核对活动单价与报价规则，不反推私有金额。PROMOTION_CLOCK_UNVERIFIED 时不能提交发布。不得自行调整时间、覆盖活动、绕开本人签名或群发。
+
 ### 待审批的促销发布或撤回
 
-仅处理本店已经存在且不含群发的促销待审。先用 status 查原单并按 tool 末尾区分 promotion_publish（申请发布促销）与 promotion_withdraw（申请撤回促销）。要停止正在生效的促销，须有对应的撤回申请。拒绝发布申请和批准撤回申请含义不同。多笔匹配时先澄清时间和操作，不猜编号，不批量清空。
+本节仅处理本店已经存在且不含群发的促销待审。先用 status 查原单并按 tool 末尾区分 promotion_publish（申请发布促销）与 promotion_withdraw（申请撤回促销）。要停止正在生效的促销，须有对应的撤回申请。拒绝发布申请和批准撤回申请含义不同。多笔匹配时先澄清时间和操作，不猜编号，不批量清空。
 
 - 仅当店主明确要求批准或拒绝指定的原申请时，用 `approval` 的 `review_promotion_approval` 或 `review_promotion_rejection`，标准输入仍只传 action 和原 candidate_id。会话不改活动规则、价格和有效期，不接受聊天提供的跳转地址。
 - awaiting_owner 只代表可由店主本人核对。只向本人提供当前原店返回的 owner_url，由本人登录核对商品、单价、数量门槛、起止时间和决定后在已登记设备签名。不能代签，不能把打开页面、口头同意或签名受理当作促销已生效。按原单用 status 查执行结果。批准发布后仍须区分尚未开始、正在生效和已结束。
