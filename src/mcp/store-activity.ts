@@ -9,7 +9,7 @@ import {
   publicOrder,
 } from "./store-order-query.js";
 import { localPlan, planAuthority, ownerTodo, taskVersion } from "./manage-activity.js";
-import { activitySchema, sections, candidatePattern } from "./store-activity-schema.js";
+import { activitySchema, sections, candidatePattern, pendingKind } from "./store-activity-schema.js";
 export interface StoreActivitySource {
   merchantId: string;
   ownerPrincipalId: string;
@@ -34,6 +34,8 @@ export function readStoreActivity(source: StoreActivitySource, args: Record<stri
   );
   if (
     Object.keys(args).some((k) => !Object.hasOwn(activitySchema.properties, k)) ||
+    (Object.hasOwn(args,"pending_kind") &&
+      (section!=="approvals" || Object.keys(args).length!==2 || !pendingKind(args.pending_kind))) ||
     (Object.hasOwn(args, "candidate_id") &&
       (section !== "approvals" ||
         Object.keys(args).length !== 2 ||
@@ -78,6 +80,28 @@ export function readStoreActivity(source: StoreActivitySource, args: Record<stri
   try {
     switch (section) {
       case "approvals":
+        if(pendingKind(args.pending_kind)){
+          // Do not let a client select the first row of a paged list. Resolve
+          // all matches and the sole receipt in this synchronous owner read.
+          const kind=args.pending_kind,at=Date.now();
+          const rows=source.pending().filter(r=>r.status==="pending_approval"&&Date.parse(r.expires_at)>at);
+          if(rows.some(r=>r.principal_id!==ownerPrincipalId)||new Set(rows.map(r=>r.candidate_id)).size!==rows.length)
+            throw Error("Unverified approval list");
+          const matches=rows.filter(r=>r.tool==="kiwi_workbench_"+kind);
+          const response={source:"store-operations",section,pending_kind:kind,
+            checked_pending:rows.length,total:matches.length,next_cursor:null,observed_at:new Date(at).toISOString()};
+          if(matches.length!==1)return {...response,items:[]};
+          const row=matches[0]!;
+          if(!new RegExp(candidatePattern).test(row.candidate_id))throw Error("Invalid approval reference");
+          const item=source.approval?.(row.candidate_id);
+          if(!item||item.candidate_id!==row.candidate_id||item.tool!==row.tool||item.risk!==row.risk||
+             item.expires_at!==row.expires_at||item.candidate_status!=="pending_approval")throw Error("Approval changed");
+          // No confirmation references or draft details are returned for a
+          // type lookup. A later decision requires an explicit original id.
+          const {candidate_id,tool,risk,expires_at,candidate_status,operation_id,operation_status,decision}=item;
+          return {...response,items:[{candidate_id,tool,risk,expires_at,candidate_status,
+            ...(operation_id!==undefined||operation_status!==undefined||decision!==undefined?{operation_id,operation_status,decision}:{})}]};
+        }
         if (typeof args.candidate_id === "string") {
           const item = source.approval?.(args.candidate_id);
           if (!item || item.candidate_id !== args.candidate_id) throw Error("Missing approval");

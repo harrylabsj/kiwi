@@ -40,6 +40,14 @@
 
 ## 查一笔审批和处理原申请
 
+**只查一类待办时优先执行一次查询。** 例如“撤销操作员授权那笔办完了吗”，用本技能目录的 `node scripts/merchant.mjs approval`，标准输入传 `{"action":"find_pending","kind":"grant_revoke"}`。即使要求翻完列表或逐页核对，也优先用这个命令。原店一次核对完整待办列表并在唯一匹配时查回原单，不必先逐页读取其他申请，不需要商家提供编号。
+
+- 操作员授权和撤权分别为 grant_create、grant_revoke。独立或关联的广播发布、修订和撤回为 broadcast_publish、broadcast_revise、broadcast_withdraw。促销发布和撤回为 promotion_publish、promotion_withdraw。恢复接待为 service_resume。
+- checked_pending 为核对总笔数，matches 是该类匹配数。verified 按返回原单及执行状态说明。no_pending_match 只代表当前没有匹配待办，不能推断已经批准、拒绝或办完。ambiguous 先澄清时间和具体申请，必要时再用 activity approvals 翻页，不选第一笔。旧版无法核验时不要声称查完。
+- 这种查询不能返回本人入口、批准、拒绝或修改任何申请。已有确切原单编号时直接用 status 查该笔，不能改查同类待办替代原回执。若商家后续明确需要办理，按下文核对原编号和决定，分别由本人签名。
+
+### 其他待办与指定原单
+
 先用 activity approvals 区分经营变更与买家还价。根据商家所指事项和上下文定位唯一的原申请。多笔同类事项时按时间及类型澄清，不猜测目标，不要求商家手抄内部编号。列表只含仍在等待的事项，从列表消失不能证明执行成功。买家还价另按接待与审批说明处理。
 
 在本技能目录运行 `node scripts/merchant.mjs approval`。只通过标准输入传一个 JSON 对象，含本店原 candidate_id 和以下 action，需已授权的经营只读权限。
@@ -50,7 +58,7 @@
 
 ### 独立公开动态和操作员授权的历史待审
 
-“这条通知发了吗”“上次店员的授权办好了吗”只用 approval 查 status。按 owner_kind 确认操作类型。多笔同类要澄清原申请，不能因催促而直接选第一条。只有店主明确表示批准或拒绝指定的这一笔，才按下表用对应 action 查询本人入口。标准输入只传 action 和原 candidate_id，不在会话中传正文、操作员身份、权限或网址。
+“这条通知发了吗”“上次店员的授权办好了吗”已有原编号用 approval 查 status，只有类型用 find_pending。按 owner_kind 确认操作类型。多笔同类要澄清原申请，不能因催促而直接选第一条。只有店主明确表示批准或拒绝指定的这一笔，才按下表用对应 action 查询本人入口。标准输入只传 action 和原 candidate_id，不在会话中传正文、操作员身份、权限或网址。
 
 | 操作类型 | 店主拟批准 | 店主拟拒绝 |
 | --- | --- | --- |

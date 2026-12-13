@@ -120,6 +120,19 @@ export async function verifyOwnerDecisions(c, cases) {
     );
     return r;
   };
+  const find = (kind) =>
+    verifyDesktop(auth, bindingRef, { action: "find_pending", kind }, ["approval"]);
+  const unique = await find("grant_revoke");
+  assert.equal(unique.status, "verified");
+  assert.equal(unique.candidate_id, cases.revoke.candidate_id);
+  assert.equal(unique.matches, 1);
+  assert.ok(unique.checked_pending > 10);
+  assert.equal(unique.candidate_status, "pending_approval");
+  assert.equal(unique.owner_url, undefined);
+  const multiple = await find("grant_create");
+  assert.equal(multiple.status, "ambiguous");
+  assert.equal(multiple.matches, 2);
+  assert.equal(multiple.candidate_id, undefined);
   const prepare = async (entry, decision) => {
     const { kind, candidate_id } = entry;
     const check = await lookup(entry);
@@ -195,6 +208,10 @@ export async function verifyOwnerDecisions(c, cases) {
   await restart();
   await decide(cases.withdraw);
   await decide(cases.revoke);
+  const none = await find("grant_revoke");
+  assert.equal(none.status, "no_pending_match");
+  assert.equal(none.candidate_id, undefined);
+  console.log("PASS full pending lookup: unique original, ambiguous grants, no false completion");
   const verify = (db) => {
     const feed = (id) =>
       db

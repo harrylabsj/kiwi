@@ -19,6 +19,7 @@
       "description": "只读本店待审批、经营计划、销售机会、跟进和订单状态。",
       "inputSchema": { "type":"object", "required":["section"], "additionalProperties":false, "properties":{
         "section":{"type":"string","enum":["approvals","plans","opportunities","followups","orders"]},
+        "pending_kind":{"type":"string","enum":["grant_revoke","grant_create","broadcast_publish","broadcast_revise","broadcast_withdraw","promotion_publish","promotion_withdraw","service_resume"]},
         "candidate_id":{"type":"string","pattern":"^act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
         "correction_ref":{"type":"string","pattern":"^oc_[a-f0-9]{48}$"},
         "order_ref":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
