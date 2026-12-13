@@ -21,10 +21,10 @@ function fixture(scope = ["merchant:read", "merchant:channels-read"]) {
   }));
   const store = {
     storeSnapshot: vi.fn(async () => ({
-      channel_pages: { alipay: true, weixin: true },
+      card_verified:true,channel_pages: { alipay: true, weixin: true },
       owner_url: "https://elsewhere.invalid",
     })),
-    ensureToken: vi.fn(async () => ({ scope })),
+    ensureToken: vi.fn(async () => ({ scope,access_token:"fixture" })),
     clientFor: async () => ({
       listTools: async () => [{ name: "kiwi_merchant_channel_status" }],
       callTool,
@@ -62,7 +62,7 @@ it("opens only an original-store page, sends no command and never substitutes a 
     code: "RECHECK_CHANNEL",
   });
   store.storeSnapshot.mockResolvedValueOnce({
-    channel_pages: { alipay: false, weixin: false },
+    card_verified:true,channel_pages: { alipay: false, weixin: false },
     owner_url: "https://elsewhere.invalid",
   });
   expect(await runChannels(store, binding, { channel: "weixin", action: "manage" })).toMatchObject({
@@ -78,6 +78,14 @@ it("projects only the requested status, rejecting mismatched, incomplete and unk
     state: "enabled",
   });
   expect(callTool).toHaveBeenCalledWith("kiwi_merchant_channel_status", { channel: "alipay" });
+  const unknown = {status:"unverified",code:"RECHECK_CHANNEL"};
+  const prior=await store.storeSnapshot();
+  store.storeSnapshot.mockResolvedValueOnce({...prior,card_verified:false});
+  expect(await runChannels(store,binding,{...input,action:"manage"})).toEqual(unknown);
+  let checks=0;
+  expect(await runChannels(store,binding,input,()=>++checks===1)).toEqual(unknown);
+  store.ensureToken.mockResolvedValueOnce({scope:["merchant:read","merchant:channels-read"],access_token:"old"});
+  expect(await runChannels(store,binding,input)).toEqual(unknown);
   for (const data of [
     { state: "connected" },
     { channel: "weixin" },
@@ -129,6 +137,11 @@ it("serves one owner action at a time, with nonce enforcement, no redirects or t
         /工作台|\/merchant\/weixin|<nav|<script[^>]+src=|localStorage|postMessage/,
       );
       expect(html).not.toContain(name === "collection" ? "weixin-panel" : "alipay-form");
+      if(name==="weixin"){
+        expect(html).toContain("用原微信重连");
+        expect(html).toContain("/reconnect");
+        expect(html).not.toContain("请断开后重新扫码");
+      }
       if (name === "upgrade") {
         expect(html).toContain("x-kiwi-upgrade-entry");
         expect(html).toContain("can_manage_runtime_upgrade");

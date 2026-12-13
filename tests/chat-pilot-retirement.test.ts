@@ -9,6 +9,7 @@ import { MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
 import { WorkbenchReconciliationStore } from "../src/http/merchant-management/reconciliation-worker.js";
 import { WorkbenchConfirmationStore } from "../src/http/merchant-management/webauthn-confirmation.js";
 import { MerchantManagementOperationStore } from "../src/http/merchant-management/operation-store.js";
+import { validCollectionDetails } from "../src/http/merchant-management/api.js";
 import { AlipayCollectionStore } from "../src/merchant-core/collection/alipay-store.js";
 import type { CloudRuntimeConfig } from "../src/cloud/config.js";
 import { readOpeningStatus } from "../src/workbuddy-adapter/opening-link.js";
@@ -146,6 +147,8 @@ it("关联收款、微信和仍需核实的在途操作不能被旧入口切换�
   );
   expect(await status()).toBe("protected_channel_in_use");
   db.exec("UPDATE alipay_collection_config SET enabled=0");
+  expect(await status()).toBe("protected_channel_in_use");
+  new AlipayCollectionStore(db,owner).replace("fixture",{recipient:"fixture",enabled:false,account:"test@example.invalid"},principal,iso());
   const wx = join(dir, "weixin-workbench", createHash("sha256").update(owner).digest("hex"));
   mkdirSync(wx, { recursive: true });
   writeFileSync(join(wx, "credentials.json"), "{}");
@@ -260,4 +263,54 @@ it("微信试点必须保留原凭据，核对期间原连接失效不能放行"
   expect(await status({weixin, desktopReadVerified:()=>false})).toBe("desktop_read_required");
   expect(await status({weixin, ready:async()=>{revision=undefined;return true;}})).toBe("protected_channel_in_use");
   expect(await status({weixin})).toBe("protected_channel_in_use");
+});
+
+it.each([
+  "lost",
+  "disabled_without_audit",
+  "older",
+  "missing_changes",
+  "wrong_owner",
+  "wrong_version",
+])("收款配置与最近一次操作不一致时保留原入口并停止报告开关 %s", async (mode) => {
+  const store = new AlipayCollectionStore(db, owner);
+  const state = () => store.verifiedSwitch(principal, validCollectionDetails);
+  expect(state()).toBe("disabled");
+  const initial = store.replace(
+    null,
+    { recipient: "fixture", account: "test@example.invalid", enabled: true },
+    principal,
+    iso(),
+  );
+  expect(state()).toBe("enabled");
+  const off = store.replace(initial.version, { ...initial, enabled: false }, principal, iso());
+  expect(state()).toBe("disabled");
+  const active = store.replace(off.version, { ...initial, enabled: true }, principal, iso());
+  expect(state()).toBe("enabled");
+  expect(store.verifiedSwitch("another", validCollectionDetails)).toBe("unavailable");
+  if (mode === "lost") db.exec("DELETE FROM alipay_collection_config");
+  if (mode === "disabled_without_audit") db.exec("UPDATE alipay_collection_config SET enabled=0");
+  if (mode === "older")
+    db.prepare("UPDATE alipay_collection_config SET version=?").run(initial.version);
+  if (mode === "missing_changes") db.exec("DELETE FROM alipay_collection_audit_changes");
+  if (mode === "wrong_owner") db.exec("UPDATE alipay_collection_audit SET actor_id='other'");
+  if (mode === "wrong_version") db.exec("UPDATE alipay_collection_config SET version='unverified'");
+  expect(state()).toBe("unavailable");
+  expect(await status()).toBe("protected_channel_in_use");
+  for (const version of [initial.version, active.version]) {
+    expect(pilotCollectionRevision(db, owner, principal, version)).toBeUndefined();
+    expect(await status({ collection: () => version })).toBe("protected_channel_in_use");
+  }
+});
+it("收款开关不泄露配置，损坏不能报启用，其他店铺不受影响", () => {
+  const first = new AlipayCollectionStore(db, owner);
+  const other = new AlipayCollectionStore(db, "other");
+  first.replace(
+    null,
+    { recipient: "private", account: "invalid", enabled: true },
+    principal,
+    iso(),
+  );
+  expect(first.verifiedSwitch(principal, validCollectionDetails)).toBe("unavailable");
+  expect(other.verifiedSwitch(principal, validCollectionDetails)).toBe("disabled");
 });

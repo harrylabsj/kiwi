@@ -214,6 +214,10 @@ export class WeixinOwnerConversation {
           singleton INTEGER PRIMARY KEY CHECK (singleton = 1), epoch TEXT NOT NULL,
           principal TEXT NOT NULL, revision TEXT NOT NULL, fingerprint TEXT NOT NULL, conversation TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS owner_reconnect (
+          next_key TEXT PRIMARY KEY, previous_key TEXT NOT NULL, epoch TEXT NOT NULL,
+          proof TEXT NOT NULL, committed INTEGER NOT NULL CHECK(committed IN (0,1))
+        );
         CREATE TABLE IF NOT EXISTS owner_turn (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, epoch TEXT NOT NULL, conversation TEXT NOT NULL,
           message_key TEXT NOT NULL UNIQUE, received INTEGER NOT NULL,
@@ -314,6 +318,64 @@ export class WeixinOwnerConversation {
     const base = this.revisionFor(principal);
     if (row.revision !== base && !this.consentedAgent(row)) return;
     return digest(["merchant-weixin-v1", principal, row.epoch, row.conversation, row.revision, row.fingerprint]);
+  }
+
+  /** Same-account continuation only. A scan must not grant new conversation or model access. */
+  reconnectProof(principal: string, key: string): string {
+    const existing = this.binding();
+    const revision = this.revisionFor(principal);
+    if (!revision || this.agentCall || (existing && this.active(key)?.principal !== principal))
+      throw new OwnerConversationError("conflict", "原店微信对话授权已变化，请重新核对。");
+    return digest(["owner-renew-v1", principal, revision, key, existing ?? null]);
+  }
+
+  // One non-secret intent bridges the DB and the atomic credential rename.
+  // Restart can finish only when the exact candidate file is actually present.
+  stageReconnect(principal: string, key: string, next: string, proof: string): void {
+    this.atomic(() => {
+      if (proof !== this.reconnectProof(principal, key) || next === key)
+        throw new OwnerConversationError("conflict", "原微信连接已变化，请重新核对。");
+      this.db.exec("DELETE FROM owner_reconnect WHERE committed=0");
+      const existing = this.binding();
+      if (existing)
+        this.db
+          .prepare("INSERT INTO owner_reconnect VALUES(?,?,?,?,0)")
+          .run(next, key, existing.epoch, proof);
+    });
+  }
+
+  finishReconnect(next: string): void {
+    const intent = this.db
+      .prepare(
+        "SELECT previous_key,epoch,proof FROM owner_reconnect WHERE next_key=? AND committed=0",
+      )
+      .get(next) as { previous_key: string; epoch: string; proof: string } | undefined;
+    if (!intent) return;
+    this.atomic(() => {
+      const row = this.binding();
+      if (
+        !row ||
+        row.epoch !== intent.epoch ||
+        this.reconnectProof(row.principal, intent.previous_key) !== intent.proof
+      )
+        throw new OwnerConversationError("conflict", "原店微信授权已变化，未恢复对话。");
+      const revision = this.revisionFor(row.principal)!;
+      // Old send contexts cannot be reused with a new session. Preserve drafts
+      // and uncertain outcomes, and keep unissued turns local only.
+      this.db
+        .prepare(
+          `UPDATE owner_turn SET state='previewed',context=NULL,
+        reply=COALESCE(reply,'上次连接中断，这条消息没有自动回复。请在微信重新发问。')
+        WHERE epoch=? AND state IN ('queued','ready')`,
+        )
+        .run(row.epoch);
+      this.db
+        .prepare(
+          "UPDATE owner_binding SET fingerprint=?, revision=?, conversation=? WHERE singleton=1",
+        )
+        .run(next, revision, row.revision === revision ? row.conversation : randomUUID());
+      this.db.prepare("UPDATE owner_reconnect SET committed=1 WHERE next_key=?").run(next);
+    });
   }
 
   /** 在轮询开始时固定授权，晚到的旧批次不能进入新会话。 */
@@ -441,11 +503,16 @@ export class WeixinOwnerConversation {
       if (row.conversation !== expectedConsent) return;
       const insert = this.db.prepare(`INSERT INTO owner_turn (epoch, conversation, message_key, received, text, context, state)
         VALUES (?, ?, ?, ?, ?, ?, 'queued') ON CONFLICT(message_key) DO NOTHING`);
+      const prior = messages.length ? this.db.prepare(
+        "SELECT previous_key FROM owner_reconnect WHERE epoch=? AND committed=1"
+      ).all(row.epoch) as Array<{previous_key:string}> : [];
+      const seen = this.db.prepare("SELECT 1 FROM owner_turn WHERE message_key=?");
       for (const input of messages) {
         const text = input.text.trim();
         if (input.direct_text !== true || input.from_user_id !== account || text === "" || text.startsWith("/") ||
             text.length > MAX_TEXT || input.message_id.trim() === "" || input.message_id.length > 128 ||
             input.context_token === "" || input.context_token.length > MAX_CONTEXT) continue;
+        if(prior.some(item=>seen.get(digest([item.previous_key,account,input.message_id]))))continue;
         insert.run(row.epoch, row.conversation, digest([fingerprint, account, input.message_id]), now, text, input.context_token);
       }
     });

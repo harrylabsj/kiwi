@@ -1390,6 +1390,7 @@ async function rehearse() {
   const weixinCutover = await verifyWeixinCutover({
     old, root, data, scratch, load, owner, actor, origin, boot, stop, pinned, mode, granted,
     request, cookie, unchangedCollection, checkDesktop: () => verifyDesktop(desktopAuth, untested.binding_ref),
+    readChannel: (channel,action="status") => verifyDesktop(desktopAuth, untested.binding_ref, {action,channel}, ["channels"]),
   });
   console.log("PASS simulated linked Weixin and active collection retained through restart and rollback");
   await boot(root, { KIWI_WORKBUDDY_CHAT_PILOT_OWNER: "another-store" });

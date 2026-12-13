@@ -25,6 +25,7 @@ export async function verifyWeixinCutover({
   cookie,
   unchangedCollection,
   checkDesktop,
+  readChannel,
 }) {
   await stop();
   const dir = join(data, "weixin-workbench", createHash("sha256").update(owner).digest("hex"));
@@ -32,7 +33,7 @@ export async function verifyWeixinCutover({
   const file = join(dir, "credentials.json");
   const sync = join(dir, "sync.json");
   const dbPath = join(dir, "owner-conversation.v1.sqlite");
-  const { saveCredentials, saveSyncState, loadSyncState } = await load(old, "weixin/credentials");
+  const { saveCredentials, saveSyncState, loadSyncState, loadCredentials } = await load(old, "weixin/credentials");
   const { createWorkbenchWeixinOwnerOptions } = await load(old, "merchant/weixin-owner-source");
   const { bindingFingerprint, WeixinOwnerConversation } = await load(
     old,
@@ -47,14 +48,14 @@ export async function verifyWeixinCutover({
     base_url: ILINK_DEFAULT_BASE_URL,
     saved_at: new Date().toISOString(),
   };
-  const key = bindingFingerprint(
+  let key = bindingFingerprint(
     account,
     credentials.ilink_bot_id,
     credentials.bot_token,
     credentials.saved_at,
   );
   saveCredentials(file, credentials);
-  const original = readFileSync(file);
+  let original = readFileSync(file);
   let cursor = "fixture-first";
   saveSyncState(sync, { get_updates_buf: cursor, seen: [] });
   const options = createWorkbenchWeixinOwnerOptions({
@@ -111,12 +112,12 @@ export async function verifyWeixinCutover({
       assert.equal(binding.fingerprint, key);
       assert.equal(binding.principal, actor);
       assert.equal(db.prepare("SELECT COUNT(*) n FROM owner_reply_draft").get().n, 1);
-      return binding;
+      return { ...binding };
     } finally {
       db.close();
     }
   };
-  const binding = snapshot();
+  let binding = snapshot();
   const env = { ...pinned, KIWI_WEIXIN_OWNER_PREVIEW: "1", KIWI_WEIXIN_OWNER_REPLIES: "0" };
   const selected = { ...env, KIWI_WORKBUDDY_CHAT_PILOT_WEIXIN_EPOCH: binding.epoch };
   const local = globalThis.fetch;
@@ -124,14 +125,30 @@ export async function verifyWeixinCutover({
     unexpected = 0,
     fail = false,
     busy = false;
+  let pairing="off",renewed=false;
+  const rotated="local-rotated-value";
   const pollPath = ILINK_DEFAULT_BASE_URL + "/ilink/bot/getupdates";
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.origin !== ILINK_DEFAULT_BASE_URL) return local(input, init);
+    if (pairing!=="off" && url.pathname==="/ilink/bot/get_bot_qrcode" && init?.method==="POST")
+      return Response.json({qrcode:"local-only",qrcode_img_content:"https://weixin.qq.com/fixture-only"});
+    if(pairing!=="off" && url.pathname==="/ilink/bot/get_qrcode_status" && init?.method==="GET" &&
+       url.searchParams.get("qrcode")==="local-only")
+      return Response.json({status:"confirmed",ilink_user_id:pairing==="wrong"?"other":account,
+        ilink_bot_id:credentials.ilink_bot_id,bot_token:rotated,baseurl:ILINK_DEFAULT_BASE_URL});
+    if(pairing==="same" && url.href===pollPath && init?.headers.Authorization==="Bearer "+rotated){
+      assert.equal(JSON.parse(init.body).get_updates_buf,cursor);
+      pairing="off";renewed=true;
+      const msg=id=>({from_user_id:account,to_user_id:credentials.ilink_bot_id,message_id:id,
+        message_type:1,context_token:"fixture-context",item_list:[{type:1,text_item:{text:"你好"}}]});
+      cursor="fixture-reconnected";
+      return Response.json({ret:0,get_updates_buf:cursor,msgs:[msg("3"),msg("4"),msg("4")]});
+    }
     if (
       url.href !== pollPath ||
       init?.method !== "POST" ||
-      init.headers.Authorization !== "Bearer " + credentials.bot_token ||
+      init.headers.Authorization !== "Bearer " + (renewed?rotated:credentials.bot_token) ||
       JSON.parse(init.body).get_updates_buf !== cursor
     ) {
       unexpected++;
@@ -259,6 +276,75 @@ export async function verifyWeixinCutover({
     assert.ok(polls >= 10);
     assert.ok(original.equals(readFileSync(file)));
     assert.equal(loadSyncState(sync).get_updates_buf, cursor);
+
+    // Verify expired-session recovery using only a local iLink stand-in. Preserve
+    // the real channel worker, owner API, original store, collection and CLI.
+    await stop();
+    fail=true;
+    await boot(root,env);
+    const currentState=async()=>{
+      const res=await request(endpoint,{headers:{cookie}});
+      assert.equal(res.status,200);
+      return res.json();
+    };
+    for(let n=0;n<50&&(await currentState()).status==="checking";n++)await sleep(10);
+    assert.equal((await currentState()).status,"reconnect_required");
+    assert.deepEqual(await readChannel("weixin"),{status:"verified",channel:"weixin",state:"reconnect_required"});
+    assert.deepEqual(await readChannel("alipay"),{status:"verified",channel:"alipay",state:"enabled"});
+    const ownerLink=await readChannel("weixin","manage");
+    assert.deepEqual(ownerLink,{status:"awaiting_owner",channel:"weixin",owner_url:origin+"/merchant/trusted/weixin"});
+    assert.match(await (await request(new URL(ownerLink.owner_url).pathname)).text(),/用原微信重连/);
+    const post=async(action,body={})=>{
+      const login=await (await request("/merchant/api/session",{headers:{cookie}})).json();
+      return request(endpoint+"/"+action,{method:"POST",headers:{cookie,origin,
+        "content-type":"application/json","x-csrf-token":login.csrf_token},body:JSON.stringify(body)});
+    };
+    const scan=async(what)=>{
+      pairing=what;
+      const begin=await post("reconnect");
+      assert.equal(begin.status,200);
+      const {attempt_id}=await begin.json();
+      return post("poll",{attempt_id});
+    };
+    const beforeCursor=cursor;
+    assert.equal((await scan("wrong")).status,409);
+    assert.ok(original.equals(readFileSync(file)));
+    assert.deepEqual(snapshot(),binding);
+    assert.equal(loadSyncState(sync).get_updates_buf,beforeCursor);
+    assert.equal((await scan("same")).status,200);
+    assert.equal(renewed,true);
+    const next=loadCredentials(file);
+    assert.ok(next.bot_token===rotated&&next.ilink_user_id===account&&next.ilink_bot_id===credentials.ilink_bot_id);
+    key=bindingFingerprint(account,next.ilink_bot_id,next.bot_token,next.saved_at);
+    binding={...binding,fingerprint:key};
+    original=readFileSync(file);
+    await assertConnected();
+    assert.deepEqual(await readChannel("weixin"),{status:"verified",channel:"weixin",state:"connected"});
+    const checkHistory=()=>{
+      const records=new DatabaseSync(dbPath,{readOnly:true});
+      try{
+        assert.equal(records.prepare("SELECT COUNT(*) n FROM owner_turn").get().n,4);
+        assert.equal(records.prepare("SELECT COUNT(*) n FROM owner_turn WHERE state='previewed'").get().n,4);
+        assert.equal(records.prepare("SELECT COUNT(*) n FROM owner_reconnect WHERE committed=1").get().n,1);
+      }finally{records.close();}
+    };
+    checkHistory();
+    await phase(selected,"desktop_read_required");
+    await prove();
+    await phase(selected,"enabled");
+    checkHistory();
+    await boot(old,env);
+    const oldDraft=await request(endpoint+"/reply-drafts/"+draft.id,{headers:{cookie}});
+    assert.equal(oldDraft.status,200);
+    assert.equal((await oldDraft.json()).body,draft.body);
+    assert.deepEqual(snapshot(),binding);
+    assert.ok(original.equals(readFileSync(file)));
+    checkHistory();
+    await boot(root,env);
+    await assertConnected();
+    checkHistory();
+    assert.equal(unexpected,0);
+    console.log("PASS expired Weixin -> wrong account held -> same account restored -> cutover and rollback, no duplicate turns");
   } finally {
     await stop();
     globalThis.fetch = local;
@@ -267,6 +353,9 @@ export async function verifyWeixinCutover({
   renameSync(dir, join(scratch, "completed-weixin-fixture"));
   return {
     simultaneous_collection: true,
+    reconnect: {wrong_account_held:true,same_bot:true,cursor_preserved:true,old_draft_readback:true,
+      before_turns:3,after_turns:4,replayed_messages_ignored:2,fresh_cutover_check:true,
+      collection_unchanged:true,rollback_verified:true,no_outbound_messages:true},
     original_owner: true,
     old_draft_readback: true,
     wrong_epoch_held: true,

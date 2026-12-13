@@ -2,8 +2,8 @@ import type { FixedInstanceBinding } from "./binding.js";
 import type { FixedInstanceMcpClient } from "./mcp-client.js";
 
 type Store = {
-  storeSnapshot(): Promise<{ channel_pages?: { alipay: boolean; weixin: boolean } }>;
-  ensureToken(): Promise<{ scope: string[] }>;
+  storeSnapshot(): Promise<{card_verified:boolean; channel_pages?: { alipay: boolean; weixin: boolean } }>;
+  ensureToken(): Promise<{ scope: string[]; access_token:string }>;
   clientFor(): Promise<Pick<FixedInstanceMcpClient, "listTools" | "callTool">>;
 };
 
@@ -12,6 +12,7 @@ export async function runChannels(
   store: Store,
   binding: FixedInstanceBinding,
   input?: Record<string, unknown>,
+  current:()=>boolean=()=>true,
 ): Promise<Record<string, unknown>> {
   const channel = input?.channel,
     action = input?.action;
@@ -25,6 +26,7 @@ export async function runChannels(
   const unknown = { status: "unverified", code: "RECHECK_CHANNEL" };
   try {
     const snapshot = await store.storeSnapshot();
+    if(snapshot.card_verified!==true || !current())return unknown;
     if (snapshot.channel_pages?.[channel] !== true)
       return { status: "blocked", code: "CHANNEL_UNAVAILABLE" };
     if (action === "manage") {
@@ -32,7 +34,7 @@ export async function runChannels(
         channel === "alipay" ? "/merchant/trusted/collection" : "/merchant/trusted/weixin";
       return { status: "awaiting_owner", channel, owner_url: binding.instanceOrigin + path };
     }
-    const { scope } = await store.ensureToken();
+    const { scope,access_token } = await store.ensureToken();
     if (!scope.includes("merchant:read") || !scope.includes("merchant:channels-read"))
       return { status: "blocked", code: "CHANNEL_AUTHORIZATION_REQUIRED" };
     const client = await store.clientFor(),
@@ -53,6 +55,9 @@ export async function runChannels(
       !allowed.includes(data.state)
     )
       return unknown;
+    const latest=await store.ensureToken();
+    if (!access_token || latest.access_token!==access_token || !current() ||
+      !latest.scope.includes("merchant:read")||!latest.scope.includes("merchant:channels-read"))return unknown;
     return { status: "verified", channel, state: data.state };
   } catch {
     return unknown;

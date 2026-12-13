@@ -71,6 +71,102 @@ describe("persisted owner follow-up", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("keeps draft history and deduplication across two credential rotations and a restart", async () => {
+    const first = open();
+    first.bind(principal, scope);
+    admit(first, message("one", question));
+    await first.prepare(scope, signal);
+    const ref = first.status(principal, scope).preview!.match(/L-[0-9A-F]{8}/)![0];
+    admit(first, message("two", `给 ${ref} 的第二笔起草回复`));
+    await first.prepare(scope, signal);
+    const draft = first.listDrafts(principal)[0]!;
+    first.stageReconnect(principal, scope, "next", first.reconnectProof(principal, scope));
+    first.close();
+    const resumed = open();
+    resumed.finishReconnect(scope);
+    expect(resumed.status(principal, scope).authorized).toBe(true);
+    resumed.finishReconnect("next");
+    resumed.finishReconnect("next");
+    expect(resumed.status(principal, scope).authorized).toBe(false);
+    expect(resumed.status(principal, "next").authorized).toBe(true);
+    resumed.admit(
+      "next",
+      account,
+      [message("one", question), message("three", question)],
+      resumed.consent("next"),
+    );
+    await resumed.prepare("next", signal);
+    resumed.stageReconnect(principal, "next", "third", resumed.reconnectProof(principal, "next"));
+    resumed.finishReconnect("third");
+    resumed.admit(
+      "third",
+      account,
+      [message("one", question), message("two", question), message("three", question)],
+      resumed.consent("third"),
+    );
+    expect(resumed.listDrafts(principal)).toEqual([draft]);
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT COUNT(*) n FROM owner_turn").get()?.n).toBe(3);
+      expect(db.prepare("SELECT COUNT(*) n FROM owner_reconnect WHERE committed=1").get()?.n).toBe(
+        2,
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("never transfers model consent or reissues uncertain and queued sends on reconnection", async () => {
+    const decide = vi
+      .fn<Extract<WeixinOwnerAgent, { state: "configured" }>["decide"]>()
+      .mockResolvedValue({ kind: "reply", text: "text" });
+    const agent = {
+      state: "configured" as const,
+      provider: "fixture",
+      model: "fixture",
+      endpoint: "https://model.example",
+      consent: "e".repeat(64),
+      decide,
+    };
+    const c = open(undefined, undefined, { replyToOwner: true, agent });
+    c.bind(principal, scope, agent.consent);
+    admit(c, message("old", "你好"), message("old2", "你好"));
+    const failed = vi.fn(async () => {
+      throw Error("unknown send");
+    });
+    await expect(c.process(scope, signal, failed)).rejects.toThrow();
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(c.status(principal, scope)).toMatchObject({ model_authorized: true, unknown_count: 1 });
+    c.stageReconnect(principal, scope, "new", c.reconnectProof(principal, scope));
+    c.finishReconnect("new");
+    expect(c.status(principal, "new")).toMatchObject({
+      authorized: true,
+      model_authorized: false,
+      unknown_count: 1,
+    });
+    const send = vi.fn(async () => {});
+    c.admit("new", account, [message("old", "你好"), message("old2", "你好")], c.consent("new"));
+    await c.process("new", signal, send);
+    expect(send).not.toHaveBeenCalled();
+    c.admit("new", account, [message("new", "你好")], c.consent("new"));
+    await c.process("new", signal, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+  it("cannot renew after a revocation or a change of principal authority", () => {
+    const c = open();
+    c.bind(principal, scope);
+    const proof = c.reconnectProof(principal, scope);
+    expect(() => c.reconnectProof("another", scope)).toThrow();
+    c.stageReconnect(principal, scope, "new", proof);
+    revision = "changed";
+    expect(() => c.finishReconnect("new")).toThrow();
+    c.revoke();
+    expect(() => c.stageReconnect(principal, scope, "new", proof)).toThrow();
+    expect(() => c.finishReconnect("new")).toThrow();
+    expect(c.status(principal, "new").authorized).toBe(false);
+  });
+
   it("rank is deterministic and uses a stable ID on ties", () => {
     const z = { ...data[0]!, id: "inquiry-z" };
     expect(rankOwnerInquiries([z, ...data], now).map((row) => row.id)).toEqual(["inquiry-c", "inquiry-a", "inquiry-z"]);
