@@ -780,11 +780,18 @@ export async function bootstrapCloudRuntime(
    */
   const marketplacePlatforms = (): Promise<readonly TradePlatformRule[]> =>
     tradePlatformRulesCache.refresh();
+  let directConnection: MerchantConnectionService | undefined;
+  let catalogMerchantIdForProducts: () => string | undefined = () => undefined;
   const fileProductSource: CloudProductSourceHandle | undefined =
     config.productsFile !== undefined
       ? createFileProductSource({
           file: config.productsFile,
           merchantId: profile.owner_id,
+          ...(signedStoreEnabled && config.catalogUrl && !config.sample ? {
+            expectedCatalogMerchant: () => directConnection
+              ? directConnection.getChallengeIdentity()?.merchantId
+              : catalogMerchantIdForProducts(),
+          } : {}),
           platformRules: tradePlatformRulesCache.current(),
           platformRulesProvider: () => tradePlatformRulesCache.current(),
           refreshPlatformRules: marketplacePlatforms,
@@ -970,12 +977,10 @@ export async function bootstrapCloudRuntime(
   let directConnectionTimer: ReturnType<typeof setInterval> | undefined;
   let directConnectionWork: Promise<void> | undefined;
   let bindingReconcileWork: Promise<void> | undefined;
-  let directConnection: MerchantConnectionService | undefined;
   let enrollmentHeartbeat: EnrollmentHeartbeat | undefined;
   let governanceRuntime: GovernanceRuntime | undefined;
   let operationsScheduler: OperationsScheduler | undefined;
   let customerDataMaintenance: CustomerDataMaintenance | undefined;
-  let catalogMerchantIdForProducts: () => string | undefined = () => undefined;
   // 开关开启但无管理面（无 state.sqlite）时，新功能静默不可用会误导运维：
   // 明确记录「保持关闭」，默认关闭路径行为不变。
   if (
@@ -2108,6 +2113,25 @@ export async function bootstrapCloudRuntime(
       merchantId: profile.owner_id,
       ownerPrincipalId: profile.agent_id,
       ...(signedStoreEnabled && directConnection ? {observe:createChatObservation(config.dataDir)} : {}),
+      ...(signedStoreEnabled && directConnection && productsFilePath ? {
+        boundInventory: async () => {
+          await marketplacePlatforms();
+          const active = await directConnection.getVerifiedBinding();
+          if (!active?.cardRevision || active.runtimeOrigin !== config.publicOrigin ||
+              active.keyThumbprint !== publicKeyThumbprint(signingIdentity.publicKeyPem) ||
+              !(Date.parse(active.expiresAt) > Date.now())) throw Error("inventory unavailable");
+          const declared = assembly.pricingRuntime.reviewedSnapshot().policy?.inventory_source;
+          const {table} = loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current());
+          if (!table || table.merchant_id !== active.merchantId || table.source !== "merchant_upload")
+            throw Error("inventory unavailable");
+          return {
+            rows: table.products,
+            bindingRef: storeBindingReference(active),
+            declaration: declared === undefined ? "unspecified" as const :
+              declared === "file-product-table" ? "matches" as const : "different" as const,
+          };
+        },
+      } : {}),
       ...(storeNames ? { storeNames } : {}),
       ...(privateFloor?{privateFloor:privateFloor.chat}:{}),
       ...(chatPromotions ? { promotions: chatPromotions.call } : {}),

@@ -34,6 +34,7 @@ import { EndpointUnverified,readStoreEndpoint,verifySavedEndpoint,type StoreEndp
 import {createRecoveryFlow,RecoveryError} from "./recovery.js";
 import { runChannels } from "./channels.js";
 import {checkOpeningOwner,waitForActivation,readOpeningPipe,readRecoveryPipe,readOpeningStatus,OPENING_SCOPES,type OpeningLink} from "./opening-link.js";
+import { runInventory } from "./inventory.js";
 import { runPrivateFloor } from "./private-floor.js";
 import { runPlanBatch } from "./plan-batch.js";
 import {runManagement} from "./manage-activity.js";
@@ -1857,6 +1858,14 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
       process.stdout.write(JSON.stringify(result) + "\n");
       return result.status === "verified" ? 0 : 2;
     }
+    if(command==="inventory"){
+      if(argv.length!==1)return 2;
+      const paths=pathsFor(dataDir),binding=loadBinding(paths);
+      const result=binding?.openingId?await runInventory(new BoundInstance(paths,binding),await readCommandInput(),
+        ()=>bindingSignature(loadBinding(paths))===bindingSignature(binding)):{status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
+      process.stdout.write(JSON.stringify(result)+"\n");
+      return result.status==="verified"?0:2;
+    }
     if(command==="floor"){
       if(argv.length!==1)return 2;
       const paths=pathsFor(dataDir),binding=loadBinding(paths);
@@ -2138,7 +2147,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     process.stderr.write("适配器操作失败（已收敛；请检查本机绑定/密钥/网络）\n");
     return 2;
   }
-  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register|backup] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 observe|store-name|promotions|buyer-check|staff-check|floor|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|plan-batch|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
+  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register|backup] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 observe|store-name|promotions|buyer-check|staff-check|inventory|floor|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|plan-batch|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
   return 2;
 }
 

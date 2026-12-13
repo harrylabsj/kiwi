@@ -667,3 +667,52 @@ describe("集成：配置文件 + 商品表驱动的云端实例", () => {
     ).rejects.toMatchObject({ code: "CONFIG_FILE_AUTH_UNSUPPORTED" });
   });
 });
+
+it("报价核对中换表时，状态、价格、库存与来源摘要属于同一份商品表",async()=>{
+  const file=path.join(tempDir("kiwi-one-snapshot-"),"products.json");
+  writeFileSync(file,productTable({stock:2,price:9.99}));
+  const first=loadProductTableSnapshot(file,MERCHANT);
+  const replacement=productTable({stock:0,price:18,status:"paused"});
+  const source=createFileProductSource({file,merchantId:MERCHANT,now:()=>{
+    writeFileSync(file,replacement);
+    return Date.now();
+  }});
+  expect(await source.source.getProduct(SKU)).toMatchObject({
+    stock:2,price:9.99,source_evidence:{system:"file-product-table",table_digest:first.digest},
+  });
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_PAUSED"});
+});
+
+it("同编号多行或库存超出安全整数时拒绝报价",async()=>{
+  const file=path.join(tempDir("kiwi-stock-collision-"),"products.json");
+  const table=JSON.parse(productTable());
+  table.products.push({...table.products[0],stock:0});
+  writeFileSync(file,JSON.stringify(table));
+  const source=createFileProductSource({file,merchantId:MERCHANT});
+  expect(source.describeSku(SKU)).toMatchObject({available:false,code:"PRODUCT_SKU_AMBIGUOUS"});
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_SKU_AMBIGUOUS"});
+  writeFileSync(file,productTable({stock:Number.MAX_SAFE_INTEGER+1}));
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_TABLE_INVALID"});
+});
+
+it("相同表内容的目录绑定变化也要重新核实，测试表和测试商品不能参与会话店报价", async () => {
+  const file = path.join(tempDir("kiwi-stock-binding-"), "products.json");
+  const table = { ...JSON.parse(productTable({ test:false })), source:"merchant_upload", runtime_owner_id:"local" };
+  writeFileSync(file, JSON.stringify(table));
+  let expected: string | undefined = MERCHANT;
+  const source = createFileProductSource({file, merchantId:"local", expectedCatalogMerchant:()=>expected});
+  expect((await source.source.getProduct(SKU)).stock).toBe(20);
+  for (expected of ["other", undefined]) {
+    expect(()=>source.list()).toThrow("无法核实原店商品表归属");
+    await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_TABLE_BINDING_MISMATCH"});
+  }
+  expected = undefined;
+  writeFileSync(file,JSON.stringify({...table,merchant_id:undefined}));
+  expect(source.list()).toHaveLength(1);
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"CATALOG_BINDING_REQUIRED"});
+  expected = MERCHANT;
+  writeFileSync(file, JSON.stringify({...table,source:"test_fixture"}));
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_TABLE_BINDING_MISMATCH"});
+  writeFileSync(file, JSON.stringify({...table,products:[{...table.products[0],test:true}]}));
+  await expect(source.source.getProduct(SKU)).rejects.toMatchObject({code:"PRODUCT_TEST_ONLY"});
+});
