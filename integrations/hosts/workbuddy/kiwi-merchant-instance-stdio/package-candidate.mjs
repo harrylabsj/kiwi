@@ -26,7 +26,7 @@ try {
   mkdirSync(out, { recursive: true });
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.54",
+    version: "0.2.55",
     private: true,
     type: "module",
     license: "Apache-2.0",
@@ -54,6 +54,11 @@ try {
     entryPoints:[fileURLToPath(new URL("opening-host.mjs",import.meta.url))],
     outfile:join(stage,"opening-host.mjs"), bundle:true,platform:"node",target:"node22.19",format:"esm",
   });
+  // A stand-alone skill must start without the checkout or global npm modules.
+  execFileSync(process.execPath, [
+    "--no-global-search-paths", "--input-type=module", "--eval",
+    'await import("./cli.mjs"); await import("./opening-host.mjs");',
+  ], { cwd: stage, env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" } });
   chmodSync(join(stage, "cli.mjs"), 0o755);
   execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--json"], {
     cwd: stage,
