@@ -83,6 +83,13 @@ export function desktopReadback(input: Inputs) {
     if (!version) return null;
     return hash(JSON.stringify(["weixin-v1", tenant, version]));
   };
+  const cardMarker = (active: VerifiedBinding) => {
+    if (!Number.isSafeInteger(active.cardRevision) || Number(active.cardRevision)<1 ||
+        typeof active.approvedCardDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(active.approvedCardDigest))
+      return;
+    return hash(JSON.stringify(["public-card-v1", tenant, storeBindingReference(active),
+      active.cardRevision, active.approvedCardDigest]));
+  };
   const collectionMarker = () => {
     if (!input.collection) return;
     const version = input.collection();
@@ -172,6 +179,7 @@ export function desktopReadback(input: Inputs) {
   }
   function record(args: Record<string, unknown>, grant: string, active: VerifiedBinding) {
     const ref = storeBindingReference(active);
+    const card = cardMarker(active);
     const failed = { status: "unverified", code: "CHECK_ORIGINAL_STORE" };
     if (
       Object.keys(args).sort().join() !==
@@ -180,7 +188,7 @@ export function desktopReadback(input: Inputs) {
           : "binding_ref,count,digest,ticket") +
           (input.weixin ? ",weixin_ticket" : "") ||
       args.binding_ref !== ref ||
-      !active.cardRevision ||
+      !card ||
       !(Date.parse(active.expiresAt) > now())
     )
       return failed;
@@ -214,6 +222,7 @@ export function desktopReadback(input: Inputs) {
       client,
       grant,
       binding: ref,
+      card,
       phase: "checked",
       ...(marker ? { collection: marker } : {}),
       ...(weixin ? { weixin } : {}),
@@ -223,6 +232,7 @@ export function desktopReadback(input: Inputs) {
     });
     return {
       status: "verified",
+      public_card_checked: true,
       entry_mode: "legacy",
       count,
       digest,
@@ -236,7 +246,7 @@ export function desktopReadback(input: Inputs) {
     if (
       !data ||
       !(Date.parse(active.expiresAt) > now()) ||
-      !active.cardRevision ||
+      !data.card || data.card !== cardMarker(active) ||
       data.binding !== storeBindingReference(active) ||
       typeof data.grant !== "string" ||
       !/^[a-f0-9]{64}$/.test(data.grant) ||
@@ -273,6 +283,7 @@ export function desktopReadback(input: Inputs) {
         grant: data.grant,
         client: data.client,
         binding: data.binding,
+        card: data.card,
         phase: "admitted",
         ...(data.collection ? { collection: data.collection } : {}),
         ...(data.weixin ? { weixin: data.weixin } : {}),
@@ -288,10 +299,19 @@ export function desktopReadback(input: Inputs) {
     )
       save({ ...data, grant: current });
   }
+  function failCardCheck(grant: string, ticket: unknown) {
+    const walk = walks.get(grant);
+    if (!walk?.ticket || walk.ticket !== ticket) return;
+    walks.delete(grant);
+    // A stale response cannot cancel a newer walk or another desktop's proof.
+    const data = read();
+    if (data?.phase === "checked" && data.grant === grant)
+      save({version: 1, tenant, phase: "inactive"});
+  }
   function leave(discardCheck = false) {
     const data = read();
     if (data?.phase === "admitted" || (discardCheck && data?.phase === "checked"))
       save({ version: 1, tenant, phase: "inactive" });
   }
-  return { page, channel, record, valid, start, leave, rotate };
+  return { page, channel, record, valid, start, leave, rotate, failCardCheck };
 }

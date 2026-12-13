@@ -417,6 +417,8 @@ export interface VerifiedBinding {
   a2aEndpoint: string;
   expiresAt: string;
   cardRevision: number | null;
+  /** Set only after reading and comparing the complete approved Catalog card. */
+  approvedCardDigest?: string;
 }
 
 export interface MerchantConnectionServiceOptions {
@@ -1447,12 +1449,16 @@ class ConnectionServiceImpl implements MerchantConnectionService {
     if (!original || original.status !== "published" || !original.catalog_agent_id ||
         !original.frozen_card || cardDigest(original.frozen_card) !== original.preview_digest) return null;
     const card = await this.client.readPublishedCard(original.catalog_agent_id, original.preview_digest);
-    if (!card || cardDigest(card) !== original.preview_digest) return null;
+    if (!card || cardDigest(card) !== original.preview_digest || !card.securitySchemes?.["kiwi-signature"]) return null;
+    assertPublicCard(card,this.origin,this.a2aEndpoint,{
+      keyid:this.identityRaw.keyid, publicKeyPem:this.identityRaw.publicKeyPem,
+    });
     const active = await this.assertPublicationActive(original);
     const latest = this.selectSession(readEnrollmentStore(this.dataDir));
     if (!latest || sessionDigest(latest) !== sessionDigest(original) ||
         !active.cardRevision || !active.merchantId) return null;
-    return {name:card.name, binding:this.verifiedFromPublication(original,active)};
+    return {name:card.name, binding:{...this.verifiedFromPublication(original,active),
+      approvedCardDigest:original.preview_digest}};
   }
 
   getPairing(): ConnectionPairing | null {

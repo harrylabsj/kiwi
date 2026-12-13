@@ -28,6 +28,7 @@ const active = {
   runtimeOrigin: "https://test.app.workbuddy.host",
   a2aEndpoint: "https://test.app.workbuddy.host/a2a",
   cardRevision: 1,
+  approvedCardDigest:"sha256:"+"2".repeat(64),
   expiresAt: "2099-01-01T00:00:00Z",
 };
 const ref = storeBindingReference(active);
@@ -247,6 +248,7 @@ function desktop(fault = "") {
     if (name === VERIFY_MIGRATION)
       return result({
         status: "verified",
+        public_card_checked:true,
         ...args,
         entry_mode: "legacy",
         secret: "private",
@@ -286,6 +288,7 @@ it.each(["", "truncated"])(
       status: "verified",
       entry_mode: "legacy",
       products_checked: 41,
+      public_card_checked:true,
       excel_authorized: true,
     });
     expect(client.callTool.mock.calls.at(-1)?.[0]).toBe(VERIFY_MIGRATION);
@@ -517,3 +520,53 @@ it.each(["no-grant", "unavailable", "extra", "wrong", "missing", "ignored", "val
     expect(JSON.stringify(reply)).not.toMatch(/private|dddddddd/);
   },
 );
+
+it("预检和已切换的原店均须匹配名片版本和全文，不接受旧版不含名片的本地记录",()=>{
+  const f=fixture();
+  const missing={...active,approvedCardDigest:undefined};
+  expect(f.check.record(f.proof(),f.client.grant,missing).status).toBe("unverified");
+  expect(existsSync(f.file)).toBe(false);
+  expect(f.check.record(f.proof(),f.client.grant,active)).toMatchObject({status:"verified",public_card_checked:true});
+  const changed={...active,approvedCardDigest:"sha256:"+"3".repeat(64)};
+  for (const b of [missing,changed,{...active,cardRevision:2}]) {
+    expect(f.check.valid(b)).toBe(false);
+    expect(()=>f.check.start(b)).toThrow();
+  }
+  expect(readFileSync(f.file,"utf8")).not.toContain(active.approvedCardDigest);
+  f.check.start(active);
+  expect(f.check.valid(changed)).toBe(false);
+  expect(f.check.valid({...active,cardRevision:2})).toBe(false);
+  expect(f.check.valid(active)).toBe(true);
+  const prior=JSON.parse(readFileSync(f.file,"utf8"));
+  delete prior.card;
+  writeFileSync(f.file,JSON.stringify(prior));
+  expect(f.check.valid(active)).toBe(false);
+});
+
+it.each([undefined,false,"true"])("旧客户端或目录没有明确的全文核验结果时不报告完成 %s",async flag=>{
+  const base=desktop();
+  const result=await verifyMigration({listTools:base.listTools,callTool:async(name,args)=>{
+    const response=await base.callTool(name,args);
+    if(name===VERIFY_MIGRATION)return {...response,structuredContent:{...response.structuredContent,public_card_checked:flag}};
+    return response;
+  }},ref);
+  expect(result).toEqual({status:"unverified",code:"CHECK_PUBLIC_CARD"});
+});
+
+it("名片复查失败只作废本次桌面之前的待切换记录，不接受旧响应或另一台设备的请求",()=>{
+  const f=fixture(),grant=f.client.grant;
+  expect(f.check.record(f.proof(),grant,active).status).toBe("verified");
+  const other=f.issue().grant;
+  f.check.failCardCheck(other,f.proof(other).ticket);
+  expect(f.check.valid(active)).toBe(true);
+  const old=f.proof(),fresh=f.proof();
+  f.check.failCardCheck(grant,old.ticket);
+  expect(f.check.valid(active)).toBe(true);
+  f.check.failCardCheck(grant,fresh.ticket);
+  expect(f.check.valid(active)).toBe(false);
+  expect(f.check.record(fresh,grant,active).status).toBe("unverified");
+  expect(f.check.record(f.proof(),grant,active).status).toBe("verified");
+  f.check.start(active);
+  f.check.failCardCheck(grant,f.proof().ticket);
+  expect(f.check.valid(active)).toBe(true);
+});

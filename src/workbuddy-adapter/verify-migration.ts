@@ -136,6 +136,10 @@ export async function verifyMigration(client: Client, expected: string): Promise
       digest,
     });
     const result = reply.structuredContent;
+    if(!reply.isError && result && !result.truncated &&
+      ((result.status==="unverified" && result.code==="CHECK_PUBLIC_CARD") ||
+       (result.status==="verified" && result.public_card_checked!==true)))
+      return {status:"unverified",code:"CHECK_PUBLIC_CARD"};
     if (
       reply.isError ||
       !result ||
@@ -153,6 +157,7 @@ export async function verifyMigration(client: Client, expected: string): Promise
       status: "verified",
       entry_mode: "legacy",
       products_checked: total,
+      public_card_checked: true,
       ...(collection ? { collection_checked: true } : {}),
       ...(weixin ? { weixin_checked: true } : {}),
       excel_authorized: true,
