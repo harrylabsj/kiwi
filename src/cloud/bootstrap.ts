@@ -36,6 +36,7 @@ import {createAutoQuoteControl,effectiveQuotePolicy,storeFollowupMode} from "./s
 import {createStoreQuoteTerms} from "./store-quote-terms.js";
 import {createPublicInquiryControl} from "../merchant/public-inquiry.js";
 import {createChatReception} from "../merchant/chat-reception.js";
+import { promotionReviews } from "../merchant/promotion-review.js";
 import {readApprovalReceipt} from "../merchant/approval-receipt.js";
 import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-review.js";
 import { createStoreBulk } from "./store-bulk.js";
@@ -1272,7 +1273,12 @@ export async function bootstrapCloudRuntime(
       storeActivity.approval=(id)=>{
         const candidate=adminOptions.surface.getCandidate?.(id);
         if(!candidate||candidate.candidate_id!==id)throw Error("Unknown approval");
-        return readApprovalReceipt(db,profile.owner_id,profile.agent_id,candidate);
+        const receipt = readApprovalReceipt(db,profile.owner_id,profile.agent_id,candidate);
+        if ("operation_id" in receipt || receipt.candidate_status !== "pending_approval") return receipt;
+        const review = promotionReviews(candidate, profile.owner_id, profile.agent_id, {
+          promotions: promotionStore, workflows: promotionWorkflowStore, clock: clockSafety,
+        });
+        return { ...receipt, ...review };
       };
     }
     const managementOperations = new MerchantManagementOperationStore({ db: managementDb });
@@ -1548,6 +1554,8 @@ export async function bootstrapCloudRuntime(
         }),
       }),
       listPending: () => adminOptions.surface.listPending(),
+      reviewPromotion: (id, actor, decision) => actor === profile.agent_id
+        ? storeActivity?.approval?.(id)?.["promotion_" + decision] : undefined,
       reviewProductRejection:(id,actor)=>actor===profile.agent_id?storeActivity?.approval?.(id)?.reject_review:undefined,
       mintCandidateConfirmation: (input) => adminOptions.store.createConfirmation(input),
       executeDecision: async (input) => {
