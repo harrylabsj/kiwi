@@ -64,6 +64,54 @@ function addSkills(dir, skills, store) {
     }
   }
 }
+// Market fields follow the WorkBuddy expert and expert-team formats.
+// Keep the existing platform export, released plugins and auth settings intact.
+const artwork = new Map([
+  ["kiwi-launch-team", "merchant-catalog-preflight"],
+  ["kiwi-launch-team-lead", "merchant-trade-link-check"],
+  ["kiwi-onboarding-advisor", "kiwi-cloud-deploy"],
+  ["kiwi-catalog-assistant", "kiwi-product-import"],
+  ["kiwi-insights-analyst", "merchant-operations-insights"],
+  ["kiwi-cs-coach", "kiwi-merchant-cs-prep"],
+  ["kiwi-negotiation-officer", "merchant-approval-brief"],
+]);
+
+export function validateChatCard(manifest) {
+  const bilingual = (value) => ["zh", "en"].every(
+    (key) => typeof value?.[key] === "string" && value[key].trim().length > 0,
+  );
+  if (manifest.plugin !== manifest.name ||
+      ![manifest.displayName, manifest.profession, manifest.displayDescription].every(bilingual))
+    throw Error("专家卡片缺少名称或双语资料");
+  const length = Array.from(manifest.displayDescription.zh).length;
+  if (length < 40 || length > 50) throw Error("专家中文简介应为 40 至 50 字");
+  for (const key of ["tags", "quickPrompts"]) {
+    const values = manifest[key];
+    if (!Array.isArray(values) || values.length !== 3 || !values.every(bilingual) ||
+        ["zh", "en"].some(lang => new Set(values.map(value => value[lang].trim())).size !== 3))
+      throw Error(key + " 需要三个不同的双语条目");
+  }
+  for (const lang of ["zh", "en"]) {
+    if (manifest.defaultInitPrompt?.[lang] !== manifest.quickPrompts[0][lang])
+      throw Error("首次提示与第一条快捷提示不一致");
+    if (manifest.expertType === "team" && manifest.profession[lang] !== manifest.displayName[lang])
+      throw Error("专家团名称和职称不一致");
+  }
+  if (manifest.dependencies !== undefined) throw Error("会话候选不应要求先连接目录");
+}
+
+function chatAvatar(id) {
+  const name = artwork.get(id);
+  if (!name) throw Error("缺少角色头像");
+  const bytes = readFileSync(join(root, "../avatars/skills", name + ".png"));
+  if (bytes.length < 24 || bytes.length > 500_000 ||
+      bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+      bytes.toString("ascii", 12, 16) !== "IHDR" ||
+      bytes.readUInt32BE(16) !== 512 || bytes.readUInt32BE(20) !== 512)
+    throw Error("专家头像应为 512×512 的 PNG，大小不超过 500 KB");
+  return bytes;
+}
+
 function buildPlugin(spec, stage, out, store) {
   const team = spec === lead;
   const dir = join(stage, spec.name);
@@ -84,22 +132,25 @@ function buildPlugin(spec, stage, out, store) {
   manifest.displayDescription = { zh: spec.description, en: spec.en };
   manifest.defaultInitPrompt = spec.prompts[0];
   manifest.quickPrompts = spec.prompts;
-  manifest.tags = team
-    ? [
-        { zh: "对话开店", en: "Cloud shop" },
-        { zh: "商品发布", en: "Publish products" },
-        { zh: "经营与洽谈", en: "Store operations" },
-      ]
-    : [manifest.profession];
+  manifest.tags = spec.tags;
+  // Only the legacy catalog dependency is optional for the bundled skills.
+  // Unexpected upstream dependencies need review before they can be removed.
+  if (manifest.dependencies !== undefined) {
+    if (JSON.stringify(manifest.dependencies) !== JSON.stringify({ connectors: ["kiwi-merchant"] }))
+      throw Error("原专家连接器依赖已变更，请核对");
+    delete manifest.dependencies;
+  }
+  validateChatCard(manifest);
   manifest.skills = [...skills].map((s) => "./skills/" + s);
   manifest.agents = agents.map((name) => "./agents/" + name + ".md");
-  const avatars = new Set([manifest.avatar]);
+  const avatars = new Map([[manifest.avatar, spec.name]]);
   for (const [index, role] of specs.entries()) {
     const id = agents[index];
     const member = team ? manifest.members.find((m) => m.id === id) : null;
     if (team && !member) throw Error("缺少团队成员");
     const avatar = member?.avatar ?? manifest.avatar;
-    avatars.add(avatar);
+    if (avatars.has(avatar) && avatars.get(avatar) !== id) throw Error("专家头像路径冲突");
+    avatars.set(avatar, id);
     const header = [
       "---",
       "name: " + id,
@@ -115,9 +166,9 @@ function buildPlugin(spec, stage, out, store) {
     const name = member?.name.zh ?? manifest.displayName.zh;
     add(dir, "agents/" + id + ".md", [...header, "", "# " + name, "", role.prompt, ""].join("\n"));
   }
-  for (const image of avatars) {
+  for (const [image, id] of avatars) {
     if (!/^avatars\/[\w-]+\.png$/.test(image)) throw Error("头像引用不合法");
-    add(dir, image, readFileSync(join(base, image)));
+    add(dir, image, chatAvatar(id));
   }
   if (team)
     for (const name of ["settings.json", "setting.json"])
@@ -214,6 +265,8 @@ export function buildChatExperts(
         "# Kiwi 商家会话版 · 本地候选",
         "",
         "整包用于开发验收，不能直接作为单个插件导入。kiwi-launch-team 包含协调者和五位专家。也可单独测试五个角色包。专家与团队已内置各自使用的技能，无需重复安装。",
+        "",
+        "本地查表、核价试算和客服草稿无需先连接商家目录。涉及云店时仍须核对原店并取得对应授权。已有目录连接器可用于补充核对，不能代替原店授权。",
         "",
         "## 建议验收顺序",
         "",
