@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, cpSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { openingModules } from "../lib/merchant-opening-package.mjs";
 import { createOpeningHost } from "../../integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-host.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
@@ -188,7 +189,10 @@ export async function stageIsolatedOpening(root, origin, name) {
 }
 
 function minimalProgram(source) {
-  const pkg = { name: "@harrylabsj/kiwi-merchant-cloud", type: "module", version: "0.12.48" };
+  const { name, type, version, kiwiStoreOpeningProtocol } = JSON.parse(
+    readFileSync(join(repo, "packages/merchant-cloud/package.json"), "utf8"),
+  );
+  const pkg = { name, type, version, kiwiStoreOpeningProtocol };
   write(join(source, "package.json"), pkg);
   write(join(source, "deployment-lock.json"), {
     ...pkg,
@@ -197,11 +201,14 @@ function minimalProgram(source) {
   });
   write(join(source, "index.js"), 'import "./app/cloud/main.js";\n');
   write(join(source, "app/cloud/main.js"), "throw Error('not a hosted application');\n");
+  for (const file of openingModules)
+    cpSync(join(repo, "dist", file.slice(4)), join(source, file));
   cpSync(join(repo, "packages/merchant-cloud/prepare.mjs"), join(source, "prepare.mjs"));
   const manifest = {
     artifact_kind: "kiwi-merchant-cloud-package",
     runtime_version: pkg.version,
     ...inventory(source, [
+      ...openingModules,
       "app/cloud/main.js",
       "index.js",
       "package.json",
