@@ -209,20 +209,87 @@ async function guarded(run) {
   }
 }
 
+function openingInput(input) {
+  requireMatch(
+    input &&
+      Object.getPrototypeOf(input) === Object.prototype &&
+      Object.keys(input).every(
+        (k) => k === "storeName" || k === "workbook" || k === "worksheet",
+      ) &&
+      typeof input.storeName === "string" &&
+      input.storeName === input.storeName.trim() &&
+      input.storeName.length > 0 &&
+      input.storeName.length <= 80 &&
+      !/[\p{Cc}]/u.test(input.storeName) &&
+      (!Object.hasOwn(input, "worksheet") ||
+        (Object.hasOwn(input, "workbook") &&
+          typeof input.worksheet === "string" &&
+          input.worksheet.trim() &&
+          input.worksheet.length <= 128 &&
+          !/[\p{Cc}]/u.test(input.worksheet))) &&
+      (!Object.hasOwn(input, "workbook") ||
+        (typeof input.workbook === "string" && isAbsolute(input.workbook))),
+    "INVALID_OPENING_REQUEST",
+  );
+  return Object.freeze({ ...input });
+}
+
+function matchReservation(expected, actual) {
+  requireMatch(expected.accountScope === actual.accountScope &&
+    expected.catalogAccount === actual.catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
+  requireMatch(Date.now() < expected.expires, "OPENING_EXPIRED");
+}
+
 /** Host-only methods. Providers must obtain current account/application evidence
  * independently. Never implement them using model supplied fields or local markers. */
 export function createOpeningHost(host) {
   // No app, workspace, file, deployment or credential is needed for this
   // private pre-allocation check. Never accept a model-supplied inventory.
+  async function accountSnapshot() {
+    requireMatch(typeof host?.verifiedAccountStores === "function", "ACCOUNT_STORES_UNVERIFIED");
+    let evidence;
+    try { evidence = await host.verifiedAccountStores(); }
+    catch { throw new Hold("ACCOUNT_STORES_UNVERIFIED"); }
+    const catalogAccount = requireNewStore(evidence);
+    return { accountScope: evidence.accountScope, catalogAccount };
+  }
   async function checkAccount(...args) {
     return guarded(async () => {
-      requireMatch(!args.length,"INVALID_OPENING_REQUEST");
-      requireMatch(typeof host?.verifiedAccountStores==="function","ACCOUNT_STORES_UNVERIFIED");
-      let evidence;
-      try { evidence=await host.verifiedAccountStores(); }
-      catch { throw new Hold("ACCOUNT_STORES_UNVERIFIED"); }
-      requireNewStore(evidence);
-      return {status:"no_existing_store"};
+      requireMatch(!args.length, "INVALID_OPENING_REQUEST");
+      await accountSnapshot();
+      return { status: "no_existing_store" };
+    });
+  }
+
+  // Before a placeholder exists: no workspace access, selection, credential
+  // or platform mutation. Only the original host process can continue.
+  async function preflightStore(request, ...extra) {
+    return guarded(async () => {
+      requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
+      const input = openingInput(request);
+      const account = await accountSnapshot();
+      let digest;
+      if (input.workbook) {
+        const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
+        const inspection = inspectOpeningWorkbook(input.workbook, input.worksheet);
+        if (inspection.report.status !== "checked") return inspection.report;
+        digest = inspection.digest;
+        requireMatch(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "CHECK_FILE");
+      }
+      const reservation = { ...account, digest, expires: Date.now() + ttl };
+      let used = false;
+      // Neither the file hash nor an authorization handle crosses JSON/IPC.
+      // The host must separately establish permission to reserve the application.
+      const result = { status: "ready_for_reservation", uploaded: false };
+      Object.defineProperty(result, "openReservedStore", {
+        async value(...args) {
+          if (args.length) return { status: "blocked", code: "INVALID_OPENING_REQUEST" };
+          if (used) return { status: "blocked", code: "CHECK_ORIGINAL_OPENING" };
+          used = true;
+          return drive(input, false, reservation);
+        },
+      });
+      return Object.freeze(result);
     });
   }
   async function current(receiptOnly = false, openingNew = !receiptOnly) {
@@ -261,6 +328,7 @@ export function createOpeningHost(host) {
         "INVALID_STORE_NAME",
       );
       const { app, dir } = await current();
+      if (session?.reservation) matchReservation(session.reservation, app);
       if (session)
         requireMatch(session.target === app.target && session.dir === dir, "INSTALLATION_MISMATCH");
       const out = join(dir, "deployment"),
@@ -857,34 +925,17 @@ export function createOpeningHost(host) {
   }
   // A process lease only for this host launch, separate from the adapter's
   // short-lived write lock. OS close releases it after a host crash.
-  async function drive(input, storeOnly = false) {
+  async function drive(input, storeOnly = false, reservation) {
     return guarded(async () => {
       const resume = input === undefined;
-      if (!resume) {
-        requireMatch(
-          input &&
-            Object.getPrototypeOf(input) === Object.prototype &&
-            Object.keys(input).every(
-              (k) => k === "storeName" || k === "workbook" || k === "worksheet",
-            ) &&
-            typeof input.storeName === "string" &&
-            input.storeName === input.storeName.trim() &&
-            input.storeName.length > 0 &&
-            input.storeName.length <= 80 &&
-            !/[\p{Cc}]/u.test(input.storeName) &&
-            (!Object.hasOwn(input, "worksheet") ||
-              (Object.hasOwn(input, "workbook") &&
-                typeof input.worksheet === "string" &&
-                input.worksheet.trim() &&
-                input.worksheet.length <= 128 &&
-                !/[\p{Cc}]/u.test(input.worksheet))) &&
-            (!Object.hasOwn(input, "workbook") ||
-              (typeof input.workbook === "string" && isAbsolute(input.workbook))),
-          "INVALID_OPENING_REQUEST",
-        );
-        input = Object.freeze({ ...input });
+      if (!resume) input = openingInput(input);
+      if (reservation) {
+        requireMatch(Date.now() < reservation.expires, "OPENING_EXPIRED");
+        matchReservation(reservation, await accountSnapshot());
+        requireMatch(typeof host.presentOwnerAuthorization === "function", "PRIVATE_OWNER_REQUIRED");
       }
-      const { app, dir } = await current(true);
+      const { app, dir } = await current(!reservation);
+      if (reservation) matchReservation(reservation, app);
       const desktop = desktopLocation(app, dir);
       const lease = await acquireLease(dir);
       if (!lease) return { status: "opening_in_progress" };
@@ -893,6 +944,7 @@ export function createOpeningHost(host) {
         finished = false;
       try {
         const prior = lstatSync(dir, { throwIfNoEntry: false });
+        if (reservation && prior) throw new Hold("CHECK_ORIGINAL_OPENING");
         if (prior) requireMatch(prior.isDirectory() && !(prior.mode & 0o077));
         const saved = prior ? document(join(dir, "prepared.json")) : null;
         const submitted = !!lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
@@ -931,6 +983,7 @@ export function createOpeningHost(host) {
           );
         if (saved?.intent?.privateOwner) requireMatch(privateOwner, "PRIVATE_OWNER_REQUIRED");
         const session = {
+          reservation,
           target: app.target,
           dir,
           desktop,
@@ -963,6 +1016,7 @@ export function createOpeningHost(host) {
         if (!submitted) {
           // Only a fresh, explicitly requested opening can reach a deployment.
           const fresh = await current();
+          if (reservation) matchReservation(reservation, fresh.app);
           requireMatch(
             fresh.app.target === app.target && fresh.dir === dir,
             "INSTALLATION_MISMATCH",
@@ -977,12 +1031,13 @@ export function createOpeningHost(host) {
             verifyUnsubmitted(fresh.app, dir, desktop, saved);
           }
           if (input.workbook && (!saved || reselect)) {
-            const selected = await local.prepare(input.workbook, input.worksheet);
+            const selected = await local.prepare(input.workbook, input.worksheet, reservation?.digest);
             if (selected.status !== "awaiting_opening") return selected;
             requireMatch(/^xsel_[a-f0-9]{48}$/.test(selected.selection), "INVALID_SELECTION");
             session.intent.selection = selected.selection;
           }
           session.check = async () => {
+            if (reservation) requireMatch(Date.now() < reservation.expires, "OPENING_EXPIRED");
             if (session.intent.privateOwner)
               requireMatch(
                 typeof host.presentOwnerAuthorization === "function",
@@ -1032,6 +1087,7 @@ export function createOpeningHost(host) {
   }
   return {
     checkAccount,
+    preflightStore,
     openStore: (input) =>
       input === undefined
         ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })

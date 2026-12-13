@@ -1574,6 +1574,7 @@ function firstBatch(paths:AdapterPaths){
 }
 // Loaded only by the local host. No new command or remote tool accepts a
 // deployment address, store credential, application ID or adapter directory.
+export { inspectOpeningWorkbook };
 export function openingDesktop(directory: string) {
   const paths = pathsFor(directory);
   const batch = firstBatch(paths);
