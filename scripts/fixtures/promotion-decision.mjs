@@ -341,3 +341,238 @@ export async function verifyChatPromotions(ctx) {
     return true;
   };
 }
+
+// Legacy store and public feed are entirely local to the disposable database.
+export async function seedLinkedApprovals(ctx) {
+  const requests = [];
+  for (const intent of ["reject_promotion", "reject_notice", "approve_notice"]) {
+    const start = Date.now() + 3600000 * (10 + requests.length * 3);
+    const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const draft = await post(ctx, "promotions/drafts", {
+      sku_refs: ["SKU-1"],
+      audience: "public",
+      timezone: "UTC",
+      starts: iso(start),
+      ends: iso(start + 3600000),
+      rule: {
+        kind: "limited_price",
+        unit_price: {
+          currency: "CNY",
+          amount_minor: "991",
+          currency_table_version: "kiwi-workbench-currency-v1-2026-09-21",
+        },
+      },
+    });
+    assert.equal(draft.status, 201, "linked legacy draft");
+    const { promotion_id } = await draft.json();
+    const broadcast = {
+      kind: "promotion_notice",
+      title: "历史活动通知",
+      body: "本机演练原文 " + intent,
+      sku_refs: ["SKU-1"],
+      promotion_ref: promotion_id,
+      effective_until: iso(start + 3600000),
+      audience: "public",
+    };
+    const prepared = await post(ctx, "promotions/" + promotion_id + "/publish-drafts", {
+      expected_revision: 1,
+      broadcast,
+    });
+    assert.equal(prepared.status, 201, "linked legacy candidate");
+    const { candidate } = await prepared.json();
+    requests.push({ intent, candidate_id: candidate.candidate_id, promotion_id, broadcast });
+  }
+  return requests;
+}
+export async function verifyLinkedApprovals(ctx, requests) {
+  const {
+    owner,
+    database,
+    Clock,
+    cookie,
+    session,
+    device,
+    credentialId,
+    bindingRef,
+    authorizeAdapter,
+    verifyDesktop,
+    signOneDecision,
+    request,
+    origin,
+    restart,
+  } = ctx;
+  const auth = await authorizeAdapter(cookie, ["merchant:read", "merchant:activity-read"]);
+  const records = (db) =>
+    db
+      .prepare("SELECT title,body,promotion_ref FROM merchant_broadcasts WHERE merchant_id=?")
+      .all(owner);
+  const checkpoint = (fn) => {
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  const inspect = async (candidate_id, action = "status") => {
+    const reply = await verifyDesktop(auth, bindingRef, { action, candidate_id }, ["approval"]);
+    assert.doesNotMatch(
+      JSON.stringify(reply),
+      /本机演练原文|历史活动通知|SKU-1|prm_|bct_|pwf_|broadcast_authorization|amount_minor|matched_grant_ids/,
+    );
+    return reply;
+  };
+  const checks = [];
+  async function decide(entry, id, stage, decision) {
+    sample(Clock, database, owner);
+    const initial = await inspect(id);
+    assert.equal(initial.linked_stage, stage, "pending " + stage);
+    assert.equal(initial.owner_url, undefined);
+    const action = "review_linked_" + stage + (decision === "approve" ? "_approval" : "_rejection");
+    const review = await inspect(id, action);
+    assert.equal(review.status, "awaiting_owner");
+    const url = new URL(review.owner_url);
+    assert.equal(url.origin, origin);
+    assert.equal(url.searchParams.get("linked_" + stage + "_" + decision), id);
+    const page = await request(url.pathname + url.search, { headers: { cookie } });
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /查看原广播草稿/);
+    const revision = url.searchParams.get("revision");
+    const confirm = (d, r) =>
+      post(ctx, "confirmations", { candidate_id: id, decision: d, linked_review: r });
+    assert.equal(
+      (await confirm(decision === "approve" ? "reject" : "approve", revision)).status,
+      403,
+    );
+    assert.equal((await confirm(decision, "0".repeat(64))).status, 403);
+    const response = await confirm(decision, revision);
+    assert.equal(response.status, 201, "owner confirmation");
+    const path = "/merchant/api/v1/confirmations/by-ref/" + (await response.json()).request_ref;
+    assert.equal((await request(path)).status, 401);
+    const descriptor = await (await request(path, { headers: { cookie } })).json();
+    assert.equal(descriptor.snapshot.linked_stage, stage);
+    assert.equal(descriptor.snapshot.linked_review, revision);
+    assert.equal(descriptor.snapshot.linked_promotion.promotion_id, entry.promotion_id);
+    if (stage === "broadcast")
+      assert.deepEqual(descriptor.snapshot.arguments.input, entry.broadcast);
+    if (stage === "broadcast" && decision === "approve") {
+      const db = new DatabaseSync(database);
+      try {
+        db.prepare("UPDATE merchant_clock_safety SET local_at=? WHERE merchant_id=?").run(
+          "2000-01-01T00:00:00.000Z",
+          owner,
+        );
+        assert.equal((await inspect(id)).linked_hold, "LINKED_CLOCK_UNVERIFIED");
+        await signOneDecision({ descriptor, cookie, session, device, credentialId, expected: 403 });
+        assert.equal(records(db).length, 0);
+      } finally {
+        db.close();
+      }
+      sample(Clock, database, owner);
+    }
+    await signOneDecision({ descriptor, cookie, session, device, credentialId });
+    let receipt;
+    const deadline = Date.now() + 16000;
+    do {
+      receipt = await inspect(id);
+      if (receipt.operation_status === "succeeded" || receipt.operation_status === "failed") break;
+      await delay(200);
+    } while (Date.now() < deadline);
+    assert.equal(receipt.operation_status, "succeeded", stage + " " + decision);
+    assert.equal(receipt.decision, decision);
+    assert.equal(receipt.candidate_status, decision === "approve" ? "executed" : "rejected");
+    assert.ok((await confirm(decision, revision)).status >= 400);
+    assert.deepEqual(await inspect(id, action), receipt);
+    checks.push([id, receipt.operation_id]);
+    return receipt;
+  }
+  for (const entry of requests) {
+    const rejected = entry.intent === "reject_promotion";
+    const receipt = await decide(
+      entry,
+      entry.candidate_id,
+      "promotion",
+      rejected ? "reject" : "approve",
+    );
+    assert.equal(
+      checkpoint((db) => records(db).length),
+      0,
+    );
+    if (rejected) {
+      assert.equal(receipt.linked_candidate_id, undefined);
+      continue;
+    }
+    assert.ok(receipt.linked_candidate_id && receipt.linked_candidate_id !== entry.candidate_id);
+    if (entry.intent === "approve_notice") {
+      await restart();
+      assert.equal(
+        (await inspect(entry.candidate_id)).linked_candidate_id,
+        receipt.linked_candidate_id,
+      );
+      assert.equal(
+        checkpoint((db) => records(db).length),
+        0,
+      );
+    }
+    const publish = entry.intent === "approve_notice";
+    const second = await decide(
+      entry,
+      receipt.linked_candidate_id,
+      "broadcast",
+      publish ? "approve" : "reject",
+    );
+    assert.equal(second.feed_recorded, publish ? true : undefined);
+    assert.equal((await inspect(entry.candidate_id)).linked_candidate_id,receipt.linked_candidate_id);
+    entry.notice=receipt.linked_candidate_id;
+    entry.decision=second.decision;
+    entry.operation=second.operation_id;
+    assert.equal(
+      checkpoint((db) => records(db).length),
+      publish ? 1 : 0,
+    );
+  }
+  const verify = (db) => {
+    const rows = records(db);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].body, requests[2].broadcast.body);
+    assert.equal(rows[0].promotion_ref, requests[2].promotion_id);
+    assert.equal(
+      db.prepare("SELECT count(*) n FROM merchant_feed_events WHERE merchant_id=?").get(owner).n,
+      1,
+    );
+    for (const [id, op] of checks)
+      assert.deepEqual(
+        db
+          .prepare(
+            "SELECT operation_id FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=?",
+          )
+          .all(owner, id)
+          .map((r) => r.operation_id),
+        [op],
+      );
+    for (const { intent, promotion_id } of requests) {
+      const w = db
+        .prepare(
+          "SELECT status FROM merchant_promotion_broadcast_workflows WHERE merchant_id=? AND promotion_id=?",
+        )
+        .get(owner, promotion_id);
+      assert.equal(
+        w.status,
+        { reject_promotion: "failed", reject_notice: "partial", approve_notice: "completed" }[
+          intent
+        ],
+      );
+      assert.equal(
+        db
+          .prepare("SELECT status FROM merchant_promotions WHERE merchant_id=? AND promotion_id=?")
+          .get(owner, promotion_id).status,
+        intent === "reject_promotion" ? "draft" : "published",
+      );
+    }
+    return true;
+  };
+  assert.equal(checks.length, 5);
+  checkpoint(verify);
+  console.log("PASS three linked promotions, five individual signatures, one local feed event");
+  return verify;
+}

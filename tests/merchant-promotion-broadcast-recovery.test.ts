@@ -173,3 +173,45 @@ describe("promotion broadcast startup recovery", () => {
     second.db.close();
   });
 });
+
+it("a later publication of the same promotion never revives a rejected broadcast workflow", async () => {
+  const {db,promotions,grants,workflows,promotion,workflow}=fixture();
+  try {
+    const original=candidate("rejected-parent",workflow.workflow_id,"rejected");
+    expect(workflows.bindPromotionCandidate(MERCHANT, workflow.workflow_id,original.candidate_id)).toBe(true);
+    promotions.publish(MERCHANT,promotion.promotion_id,1,{publishedBy:"owner:merchant-001",approvalRef:"new-publish"});
+    let attempts=0;
+    for(let i=0;i<2;i++)await recoverPromotionBroadcastWorkflows({
+      merchantId:MERCHANT,workflows,promotions,grants,listPending:()=>[],getCandidate:()=>original,
+      prepareBroadcast:async()=>{attempts++;return "unexpected";},
+    });
+    expect(attempts).toBe(0);
+    expect(workflows.get(MERCHANT,workflow.workflow_id)?.status).toBe("failed");
+  }finally{db.close();}
+});
+
+it.each(["promotion_pending","promotion_published"])("only the matching publication can resume %s",async(stage)=>{
+ const {db,promotions,grants,workflows,promotion,workflow}=fixture();
+ try{
+  const original=candidate("original",workflow.workflow_id,"executed");
+  original.tool="kiwi_workbench_promotion_publish";
+  original.arguments.promotion_id=promotion.promotion_id;
+  expect(workflows.bindPromotionCandidate(MERCHANT,workflow.workflow_id,original.candidate_id)).toBe(true);
+  promotions.publish(MERCHANT,promotion.promotion_id,1,{publishedBy:"owner:merchant-001",approvalRef:"op"});
+  if(stage==="promotion_published")workflows.markPromotionPublished(MERCHANT,workflow.workflow_id,2);
+  let count=0,verified=false;
+  const restart=()=>recoverPromotionBroadcastWorkflows({
+    merchantId:MERCHANT,workflows,promotions,grants,
+    listPending:()=>[],getCandidate:()=>original,
+    matchesPublication:(id,op)=>verified&&id==="original"&&op==="op",
+    prepareBroadcast:async()=>{count++;return "linked";},
+  });
+  await restart();
+  expect(count).toBe(0);
+  expect(workflows.get(MERCHANT,workflow.workflow_id)?.status).toBe(stage);
+  verified=true;
+  await restart();
+  expect(count).toBe(1);
+  expect(workflows.get(MERCHANT,workflow.workflow_id)?.broadcast_candidate_id).toBe("linked");
+ }finally{db.close();}
+});
