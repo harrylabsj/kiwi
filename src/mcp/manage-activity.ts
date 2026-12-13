@@ -12,7 +12,7 @@ import { InvalidRecord } from "./store-record-input.js";
 import { parseManagement, type ManagementInput } from "./manage-activity-input.js";
 
 const source = "file-product-table";
-type Context = {
+export type ActivityContext = {
   db: DatabaseSync;
   operations: MerchantOperationsFacade;
   ownerPrincipalId: string;
@@ -56,17 +56,21 @@ export function localPlan(plan: OperatingPlan, actor: string) {
     plan.source === source &&
     plan.source_account_id === plan.merchant_id &&
     plan.authorization.owner === actor &&
+    Array.isArray(plan.authorization.scopes) &&
     !plan.authorization.scopes.length &&
-    !plan.private_rules_ref &&
-    !plan.billing_ref &&
-    !plan.template_id &&
+    plan.template_revision === undefined &&
+    plan.private_rules_ref === undefined &&
+    plan.billing_ref === undefined &&
+    plan.template_id === undefined &&
+    !Array.isArray(plan.actions) &&
     !Object.keys(plan.actions).length &&
+    !Array.isArray(plan.conditions) &&
     Object.keys(plan.conditions).every((k) => ["allowed_units", "quantity_min"].includes(k))
   );
 }
-type PlanInput = Exclude<ManagementInput, { task_id: string }>;
+export type PlanInput = Exclude<ManagementInput, { task_id: string }>;
 type TodoInput = Extract<ManagementInput, { task_id: string }>;
-type Receipt = {
+export type Receipt = {
   record_id: string;
   state: string;
   revision?: number;
@@ -76,12 +80,20 @@ type Receipt = {
   effective_to?: string | null;
 };
 
-function planChange(ctx: Context, input: PlanInput, actor: string, now: string): Receipt {
+export function planAuthority(plan: OperatingPlan, actor: string, now: string) {
+  if (!localPlan(plan, actor)) return "protected";
+  const auth = plan.authorization;
+  if (auth.revoked_at !== undefined) return "revoked";
+  if (auth.expires_at !== undefined && !(Date.parse(auth.expires_at) > Date.parse(now)))
+    return "expired";
+  return "local";
+}
+
+// Shared dry validation. A preview never calls a write method, even tentatively.
+export function checkPlan(ctx: ActivityContext, input: PlanInput, actor: string, now: string) {
   const ops = ctx.operations;
-  const existing =
-    "plan_id" in input
-      ? ops.listPlans({ sku: input.sku }).find((p) => p.plan_id === input.plan_id)
-      : undefined;
+  const plans = ops.listPlans({ sku: input.sku });
+  const existing = "plan_id" in input ? plans.find((p) => p.plan_id === input.plan_id) : undefined;
   if (
     "plan_id" in input &&
     (!existing ||
@@ -91,20 +103,28 @@ function planChange(ctx: Context, input: PlanInput, actor: string, now: string):
       !localPlan(existing, actor))
   )
     return reject("PLAN_CHANGED_OR_UNSUPPORTED");
-  const receipt = (p: OperatingPlan): Receipt => {
-    if (p.merchant_id !== ops.merchantId || p.sku !== input.sku || !localPlan(p, actor))
-      return reject("PLAN_MISMATCH");
-    return {
-      record_id: p.plan_id,
-      state: p.status,
-      revision: p.revision,
-      effective_from: p.effective_from,
-      effective_to: p.effective_to ?? null,
-    };
-  };
+  const snapshot = existing ? contentDigest(existing) : null;
+  const target = existing
+    ? { plan_id: existing.plan_id, expected_revision: existing.revision }
+    : {};
+  const from = existing?.effective_from;
+  const until = existing?.effective_to;
   if (input.action === "plan_pause") {
     if (existing?.status !== "ACTIVE") return reject("PLAN_CHANGED");
-    return receipt(ops.pausePlan(input.plan_id, input.expected_revision, actor));
+    return {
+      snapshot,
+      product: null,
+      conditions: existing.conditions,
+      view: {
+        sku: input.sku,
+        action: input.action,
+        ...target,
+        effective_from: existing.effective_from,
+        effective_to: until ?? null,
+        state: "PAUSED" as const,
+        quantity_min: existing.conditions.quantity_min ?? null,
+      },
+    };
   }
   const product = ctx.product(input.sku);
   if (
@@ -115,26 +135,40 @@ function planChange(ctx: Context, input: PlanInput, actor: string, now: string):
     !(Date.parse(product.valid_until) > Date.parse(now))
   )
     return reject("PRODUCT_UNAVAILABLE");
+  const revision = productRevision(ops.merchantId, product);
   if (existing) {
     const units = existing.conditions.allowed_units;
     if (!Array.isArray(units) || units.length !== 1 || units[0] !== product.unit)
       return reject("PRODUCT_CHANGED");
-    if (
-      existing.authorization.revoked_at ||
-      (existing.authorization.expires_at &&
-        !(Date.parse(existing.authorization.expires_at) > Date.parse(now)))
-    )
+    if (planAuthority(existing, actor, now) !== "local")
       return reject("PLAN_AUTHORIZATION_UNAVAILABLE");
   }
   if (input.action === "plan_resume") {
     if (existing?.status !== "PAUSED") return reject("PLAN_CHANGED");
     if (Date.parse(existing.effective_from) > Date.parse(now)) return reject("PLAN_NOT_STARTED");
-    return receipt(ops.resumePlan(input.plan_id, input.expected_revision, actor));
+    if (until && Date.parse(until) <= Date.parse(now)) return reject("PLAN_EXPIRED");
+    const min = existing.conditions.quantity_min;
+    if (
+      min !== undefined &&
+      (typeof min !== "number" || !Number.isSafeInteger(min) || min < (product.moq ?? 1))
+    )
+      return reject("CHECK_MINIMUM");
+    return {
+      snapshot,
+      product: revision,
+      conditions: existing.conditions,
+      view: {
+        sku: input.sku,
+        action: input.action,
+        ...target,
+        effective_from: existing.effective_from,
+        effective_to: until ?? null,
+        state: "ACTIVE" as const,
+        quantity_min: min ?? null,
+      },
+    };
   }
-  if (
-    !("product_revision" in input) ||
-    productRevision(ops.merchantId, product) !== input.product_revision
-  )
+  if (!("product_revision" in input) || input.product_revision !== revision)
     return reject("PRODUCT_CHANGED");
   const min = input.quantity_min ?? existing?.conditions.quantity_min ?? product.moq;
   if (
@@ -146,19 +180,94 @@ function planChange(ctx: Context, input: PlanInput, actor: string, now: string):
     allowed_units: [product.unit],
     ...(min !== undefined ? { quantity_min: min } : {}),
   };
-  if (input.effective_to && Date.parse(input.effective_to) <= Date.parse(now))
-    return reject("PLAN_EXPIRED");
+  const end = input.effective_to ?? until;
+  if (end && Date.parse(end) <= Date.parse(now)) return reject("PLAN_EXPIRED");
+  let start: string;
   if (input.action === "plan_create") {
-    const effective_from = input.effective_from === "now" ? now : input.effective_from;
-    if (Date.parse(effective_from) >= Date.parse(product.valid_until))
-      return reject("PRODUCT_EXPIRES_BEFORE_START");
+    start = input.effective_from;
+  } else {
+    if (!existing || existing.status !== "ACTIVE" || !from) return reject("PLAN_CHANGED");
+    if (input.switch_at) {
+      const sw = Date.parse(input.switch_at);
+      if (sw <= Math.max(Date.parse(now), Date.parse(from)) || (until && sw >= Date.parse(until)))
+        return reject("INVALID_INTERVAL");
+      start = input.switch_at;
+    } else {
+      if (Date.parse(from) <= Date.parse(now)) return reject("FUTURE_SWITCH_REQUIRED");
+      start = from;
+    }
+    if (
+      existing.authorization.expires_at &&
+      Date.parse(existing.authorization.expires_at) <= Date.parse(start)
+    )
+      return reject("PLAN_AUTHORIZATION_UNAVAILABLE");
+  }
+  const first = Date.parse(start === "now" ? now : start);
+  if (first >= Date.parse(product.valid_until)) return reject("PRODUCT_EXPIRES_BEFORE_START");
+  const last = end ? Date.parse(end) : Infinity;
+  if (!(last > first)) return reject("INVALID_INTERVAL");
+  if (
+    plans.some(
+      (p) =>
+        p.plan_id !== existing?.plan_id &&
+        p.source === source &&
+        p.source_account_id === ops.merchantId &&
+        Date.parse(p.effective_from) < last &&
+        (!p.effective_to || Date.parse(p.effective_to) > first),
+    )
+  )
+    return reject("INTERVAL_OVERLAP");
+  return {
+    snapshot,
+    product: revision,
+    conditions,
+    view: {
+      sku: input.sku,
+      action: input.action,
+      ...target,
+      effective_from: start,
+      effective_to: end ?? null,
+      state: "ACTIVE" as const,
+      quantity_min: min ?? null,
+      ...(input.action === "plan_change" && input.switch_at ? { switch_at: input.switch_at } : {}),
+    },
+  };
+}
+
+export function planChange(
+  ctx: ActivityContext,
+  input: PlanInput,
+  actor: string,
+  now: string,
+  expectedProduct?: string | null,
+): Receipt {
+  const ops = ctx.operations;
+  const { conditions, product } = checkPlan(ctx, input, actor, now);
+  if (expectedProduct !== undefined && expectedProduct !== product)
+    return reject("PRODUCT_CHANGED");
+  const receipt = (p: OperatingPlan): Receipt => {
+    if (p.merchant_id !== ops.merchantId || p.sku !== input.sku || !localPlan(p, actor))
+      return reject("PLAN_MISMATCH");
+    return {
+      record_id: p.plan_id,
+      state: p.status,
+      revision: p.revision,
+      effective_from: p.effective_from,
+      effective_to: p.effective_to ?? null,
+    };
+  };
+  if (input.action === "plan_pause")
+    return receipt(ops.pausePlan(input.plan_id, input.expected_revision, actor));
+  if (input.action === "plan_resume")
+    return receipt(ops.resumePlan(input.plan_id, input.expected_revision, actor));
+  if (input.action === "plan_create")
     return receipt(
       ops.createPlan(
         {
           sku: input.sku,
           source,
           source_account_id: ops.merchantId,
-          effective_from,
+          effective_from: input.effective_from === "now" ? now : input.effective_from,
           ...(input.effective_to ? { effective_to: input.effective_to } : {}),
           conditions,
           actions: {},
@@ -167,18 +276,13 @@ function planChange(ctx: Context, input: PlanInput, actor: string, now: string):
         { actor },
       ),
     );
-  }
-  if (existing?.status !== "ACTIVE") return reject("PLAN_CHANGED");
+  if (input.action !== "plan_change") return reject("INVALID_MANAGEMENT_REQUEST");
   const patch = { conditions, ...(input.effective_to ? { effective_to: input.effective_to } : {}) };
   const target = { plan_id: input.plan_id, expected_revision: input.expected_revision, patch };
   if (input.switch_at) {
-    if (Date.parse(input.switch_at) >= Date.parse(product.valid_until))
-      return reject("PRODUCT_EXPIRES_BEFORE_START");
     const result = ops.switchPlanVersion({ ...target, effective_from: input.switch_at }, { actor });
     return { ...receipt(result.next), previous_id: result.previous.plan_id };
   }
-  if (Date.parse(existing.effective_from) <= Date.parse(now))
-    return reject("FUTURE_SWITCH_REQUIRED");
   return receipt(ops.updatePlan(target, { actor }));
 }
 
@@ -255,7 +359,7 @@ function todoChange(
   };
 }
 
-export function createActivityManager(ctx: Context) {
+export function createActivityManager(ctx: ActivityContext) {
   const { db, operations: ops, governance } = ctx;
   const merchantId = ops.merchantId;
   const now = ctx.now ?? (() => new Date().toISOString());

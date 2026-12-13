@@ -44,6 +44,7 @@ import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-r
 import { createStoreBulk } from "./store-bulk.js";
 import { createStorePricing } from "./store-pricing.js";
 import { createProductPublisher } from "./merchant-excel.js";
+import {createPlanBatch} from "../mcp/plan-batch.js";
 import {createActivityManager} from "../mcp/manage-activity.js";
 import { createStoreRecorder,createOrderReceiptCheck } from "../mcp/store-records.js";
 import {storeBindingReference} from "./store-binding-reference.js";
@@ -1029,14 +1030,15 @@ export async function bootstrapCloudRuntime(
         : {}),
     });
     const merchantOperations = new MerchantOperationsSurface({ facade: cloudOperationsFacade });
+    const managementContext=signedStoreEnabled && recordsEnabled ? {
+      db:managementDb, operations:cloudOperationsFacade, ownerPrincipalId:profile.agent_id, governance:governanceRuntime,
+      product:(sku:string)=>fileProductSource?.list().find(p=>p.sku===sku),
+    } : undefined;
     if (!config.sample) storeActivity = {
       merchantId: profile.owner_id, ownerPrincipalId: profile.agent_id,
       operations: cloudOperationsFacade, pending: assembly.readPending,
       orderReceipt:createOrderReceiptCheck(managementDb,profile.owner_id,profile.agent_id),
-      ...(signedStoreEnabled&&recordsEnabled ? {manage:createActivityManager({
-        db:managementDb,operations:cloudOperationsFacade,ownerPrincipalId:profile.agent_id,governance:governanceRuntime,
-        product:sku=>fileProductSource?.list().find(p=>p.sku===sku),
-      })}:{}),
+      ...(managementContext ? {manage:createActivityManager(managementContext),batch:createPlanBatch(managementContext)} : {}),
       ...(recordsEnabled ? {record:createStoreRecorder({
         db:managementDb,operations:cloudOperationsFacade,ownerPrincipalId:profile.agent_id,governance:governanceRuntime,
       })} : {}),

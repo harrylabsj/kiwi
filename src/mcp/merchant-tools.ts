@@ -38,6 +38,7 @@ import {QUESTIONS_READ,QUESTIONS_CHANGE,questionReadSchema,questionChangeSchema}
 import {AUTO_READ,AUTO_SET} from "../cloud/store-auto-quote.js";
 import {TERMS_READ,TERMS_WRITE,MAX_TTL_SECONDS} from "../cloud/store-quote-terms.js";
 import { EDIT_TOOL, editSchema,RENEW_TOOL,renewalSchema } from "../cloud/product-edit.js";
+import { PLAN_BATCH,batchSchema } from "./plan-batch-input.js";
 import {MANAGE_TOOL,manageSchema} from "./manage-activity-input.js";
 import { RECORD_TOOL, recordSchema } from "./store-record-input.js";
 import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.js";
@@ -616,6 +617,20 @@ export function buildMerchantMcpTools(
       if(Object.keys(args).length!==1||typeof args.review_id!=="string")throw new MerchantWorkbenchError("validation","请提交本次试算编号。");
       return store.pricing({action:"apply",review_id:args.review_id},owner.principal_id,owner.merchant_id,pricingCeiling(owner.scopes));
     },
+    [PLAN_BATCH]:async(args,scopes,actor)=>{
+      const store=options.storeActivity,files=options.fileProducts;
+      if(!store?.batch||!files?.status||!actor||!activityAllowed(scopes)||!activityAllowed(actor.scopes))
+        throw new MerchantWorkbenchError("auth","请核对本店经营只读权限。");
+      const owner=requireFileOwner(store,actor);
+      const grant=requestGrant(requireFileOwner(files,owner));
+      const status=await files.status();
+      if(!grant||status.connection!=="published"||status.card_published!==true||
+        typeof status.binding_ref!=="string"||!/^bound_[a-f0-9]{64}$/.test(status.binding_ref))
+        throw new MerchantWorkbenchError("auth","请重新核对原店。");
+      const write=managementAllowed(scopes)&&managementAllowed(owner.scopes);
+      return {...store.batch(args,owner.principal_id,owner.merchant_id,grant,status.binding_ref,write),
+        source:"store-plan-batch",binding_ref:status.binding_ref};
+    },
     [MANAGE_TOOL]:async(args,scopes,actor)=>{
       const store=options.storeActivity;
       if(!store?.manage || !managementAllowed(scopes)||!actor||!managementAllowed(actor.scopes))
@@ -872,6 +887,10 @@ export function buildMerchantMcpTools(
   } as const;
 
   const tools: MerchantMcpToolDefinition[] = [
+    ...(options.storeActivity?.batch && options.fileProducts?.status ? [{
+      name:PLAN_BATCH,description:"多商品经营计划。preview 和 receipt 仅核对。准备和提交一批同类变更需店主明确要求并授权管理，任一项冲突整批不生效。",
+      inputSchema:batchSchema,
+    }]:[]),
     ...(options.storeActivity?.manage ? [{
       name:MANAGE_TOOL,description:"按店主明确要求管理商品经营计划，或完成、改期、取消内部待办。只操作本店，不能向客户发信或发布报价。",
       inputSchema:manageSchema,
@@ -1446,6 +1465,7 @@ export function buildMerchantMcpTools(
       t.name===visibilityName ? visibilityAllowed(scopes) :
       t.name===RENEW_TOOL ? renewAllowed(scopes) :
       t.name===EDIT_TOOL ? editAllowed(scopes) :
+      t.name === PLAN_BATCH ? activityAllowed(scopes) :
       t.name === MANAGE_TOOL ? managementAllowed(scopes) :
       t.name === RECORD_TOOL ? recordsAllowed(scopes) :
       t.name === ACTIVITY_TOOL ? activityAllowed(scopes) :
