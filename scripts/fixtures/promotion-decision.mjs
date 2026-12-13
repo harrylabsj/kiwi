@@ -404,7 +404,7 @@ export async function verifyLinkedApprovals(ctx, requests) {
   const auth = await authorizeAdapter(cookie, ["merchant:read", "merchant:activity-read"]);
   const records = (db) =>
     db
-      .prepare("SELECT title,body,promotion_ref FROM merchant_broadcasts WHERE merchant_id=?")
+      .prepare("SELECT title,body,promotion_ref FROM merchant_broadcasts WHERE merchant_id=? AND promotion_ref IS NOT NULL")
       .all(owner);
   const checkpoint = (fn) => {
     const db = new DatabaseSync(database, { readOnly: true });
@@ -537,7 +537,7 @@ export async function verifyLinkedApprovals(ctx, requests) {
     assert.equal(rows[0].body, requests[2].broadcast.body);
     assert.equal(rows[0].promotion_ref, requests[2].promotion_id);
     assert.equal(
-      db.prepare("SELECT count(*) n FROM merchant_feed_events WHERE merchant_id=?").get(owner).n,
+      db.prepare("SELECT count(*) n FROM merchant_feed_events e WHERE merchant_id=? AND EXISTS (SELECT 1 FROM merchant_broadcasts b WHERE b.merchant_id=e.merchant_id AND b.broadcast_id=e.broadcast_id AND b.promotion_ref IS NOT NULL)").get(owner).n,
       1,
     );
     for (const [id, op] of checks)

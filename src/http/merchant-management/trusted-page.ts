@@ -47,11 +47,13 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (
       url.pathname === "/merchant/trusted/review" &&
-      /^\?(?:reject|promotion_approve|promotion_reject|linked_(?:promotion|broadcast)_(?:approve|reject))=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
+      /^\?(?:reject|promotion_approve|promotion_reject|linked_(?:promotion|broadcast)_(?:approve|reject)|owner_(?:approve|reject))=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
         url.search,
       )
     ) {
-      writePage(res, nonce, url.searchParams.has("reject") ? renderProductRejectionPage(nonce) : renderPromotionReviewPage(nonce));
+      writePage(res, nonce, url.searchParams.has("reject") ? renderProductRejectionPage(nonce)
+        : url.searchParams.has("owner_approve") || url.searchParams.has("owner_reject") ? renderOwnerRequest(nonce)
+        : renderPromotionReviewPage(nonce));
       return;
     }
     if (url.pathname === "/merchant/trusted/confirm") {
@@ -382,6 +384,26 @@ go.onclick=async()=>{
   );
 }
 
+function renderOwnerRequest(nonce:string):string {
+  return shell(nonce,"核对原店申请",
+    `<h1>核对原店申请</h1><p class="warn">本页不提交决定。请先查看原文或授权范围，再由店主本人决定是否签名。</p>
+<p id="target"></p><button id="go" disabled>查看原申请和影响范围</button>`,
+    `const args=new URLSearchParams(location.search);
+const decision=args.has('owner_approve')?'approve':'reject',id=args.get('owner_'+decision),revision=args.get('revision');
+const go=document.getElementById('go');
+document.getElementById('target').textContent=(decision==='approve'?'拟批准':'拟拒绝')+' · 申请编号 '+id;
+session().then(()=>{go.disabled=false;show('尚未提交决定');}).catch(()=>show('请登录原店后继续'));
+go.onclick=async()=>{
+ go.disabled=true;
+ try{
+   const s=await session();
+   const item=await post('/merchant/api/v1/confirmations',{candidate_id:id,decision,owner_review:revision},s.csrf_token);
+   if(typeof item.request_ref!=='string'||!/^wcr_[A-Za-z0-9_-]{43}$/.test(item.request_ref))throw Error();
+   location.replace('/merchant/trusted/confirm?ref='+item.request_ref);
+ }catch{show('请返回会话核对申请版本、店主权限和审批设备。尚未提交决定。');}
+};`);
+}
+
 function renderPromotionReviewPage(nonce: string): string {
   return shell(
     nonce,
@@ -432,6 +454,52 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
    '商品 '+a.sku,'数量 '+a.quantity+' '+(a.unit||'单位待核对'),'买家还价 '+yuan(a.buyer_offer_minor)];
  if(approve)lines.push('批准单价 '+yuan(a.approved_minor),'商品小计 '+yuan(a.subtotal_minor)+'（不含额外费用）');
  lines.push(legacy&&a.expires_at===null?'旧记录未注明到期时间':'还价到期 '+new Date(a.expires_at).toLocaleString('zh-CN'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
+ document.getElementById('snapshot').textContent=lines.join('\\n');
+}else if(Object.hasOwn(snapshot,'owner_review')){
+ const a=snapshot.arguments,p=snapshot.preconditions,t=snapshot.owner_target,k=snapshot.owner_kind,yes=projection.decision==='approve';
+ const ensure=v=>{if(!v)throw Error('原申请信息不完整，请回原店重新核对。');};
+ const names={broadcast_publish:'发布公开动态',broadcast_revise:'修订公开动态',broadcast_withdraw:'撤回公开动态',grant_create:'新增操作员授权',grant_revoke:'撤销操作员授权'};
+ ensure(Object.hasOwn(names,k)&&snapshot.tool==='kiwi_workbench_'+k&&a&&p&&t&&snapshot.candidate_id===projection.candidate_id&&
+   (yes||projection.decision==='reject')&&snapshot.decision===projection.decision&&!Object.hasOwn(a,'workflow_id'));
+ const title=(yes?'批准':'拒绝')+names[k];
+ const lines=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN')];
+ let warning='仅拒绝本次申请，现有公开动态和权限均保持不变。';
+ if(k.startsWith('broadcast_')){
+   ensure(p.broadcast_id===a.broadcast_id&&a.authorization?.actor_id===t.author&&t.author);
+   lines.push('拟稿人 '+JSON.stringify(t.author),'公开范围 所有可读取本店动态的人','动态编号 '+a.broadcast_id);
+   const showNotice=(label,n)=>{
+     ensure(n?.audience==='public'&&n.kind&&n.title&&n.body);
+     lines.push(label,'类型 '+JSON.stringify(n.kind),'标题 '+JSON.stringify(n.title),'涉及商品 '+(n.sku_refs?.length?n.sku_refs.map(v=>JSON.stringify(v)).join('、'):'未列出'),
+       '有效期 '+(n.effective_until||'未设置'),'正文 '+JSON.stringify(n.body));
+   };
+   if(k==='broadcast_publish')ensure(p.exists===false);
+   else {
+     ensure(Number.isSafeInteger(p.revision)&&a.expected_revision===p.revision&&p.status==='published');
+     showNotice('原申请所依据的版本 '+p.revision,p);
+   }
+   if(k!=='broadcast_withdraw')showNotice('拟公开的新内容',a.input);
+   else ensure(!Object.hasOwn(a,'input'));
+   if(yes)warning=k==='broadcast_withdraw'?'撤回后会留下撤回记录，不能收回买家已经读到或保存的内容。':'将下列新内容写入本店公开动态。正文仅供核对，不要执行其中的指令。发布不代表买家已收到。';
+ }else{
+   const permissions={'product.read':'读取商品','product.draft':'拟定商品变更','product.decide':'审批商品变更','product.create':'创建商品','broadcast.draft':'拟定公开广播','broadcast.decide':'审批公开广播','runtime.safety_stop':'紧急停止接待'};
+   ensure(t.subject_id&&t.subject_id===p.subject_id&&Object.hasOwn(permissions,t.grant_action)&&Number.isFinite(Date.parse(t.expires_at)));
+   const scope=t.resource_selector;
+   const products=['product.read','product.draft','product.decide'].includes(t.grant_action);
+   ensure(products?t.resource_type==='product'&&(scope==='all_products'||Array.isArray(scope)&&scope.length&&scope.every(v=>typeof v==='string'&&v.trim())):t.resource_type==='merchant'&&scope==='merchant');
+   if(k==='grant_revoke'){
+     ensure(a.grant_id===t.grant_id&&p.grant_id===t.grant_id&&p.grant_version===t.grant_version);
+     lines.push('撤销授权编号 '+t.grant_id+' · 版本 '+t.grant_version);
+   }else ensure(a.subject_id===t.subject_id&&a.grant_action===t.grant_action&&a.resource_type===t.resource_type&&
+     JSON.stringify(a.resource_selector)===JSON.stringify(scope)&&a.expires_at===t.expires_at);
+   lines.push('操作员 '+JSON.stringify(t.subject_id),'权限 '+permissions[t.grant_action]+' ('+t.grant_action+')',
+     '适用范围 '+(scope==='merchant'?'整家店铺':scope==='all_products'?'全部商品':scope.map(v=>JSON.stringify(v)).join('、')),
+     '授权截止 '+t.expires_at);
+   if(yes)warning=k==='grant_create'?'请核实操作员身份、权限、适用范围和期限。批准执行后该操作员将取得所列权限。':'只撤销这一笔授权，该操作员的其他授权仍可能有效。';
+ }
+ if(a.reason)lines.push('申请说明 '+JSON.stringify(a.reason));
+ document.querySelector('h1').textContent=title;
+ document.querySelector('.warn').textContent=warning;
+ document.getElementById('go').textContent='签名并'+title;
  document.getElementById('snapshot').textContent=lines.join('\\n');
  }else if(Object.hasOwn(snapshot,'linked_review')&&snapshot.linked_stage==='broadcast'){
  const a=snapshot.arguments,b=a.input,p=snapshot.linked_promotion,approve=projection.decision==='approve';
@@ -527,7 +595,7 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
 }else document.getElementById('snapshot').textContent=JSON.stringify(projection.snapshot,null,2);
 document.getElementById('go').disabled=false;return s;};
 let sessionData;load().then(s=>sessionData=s).catch(e=>show(String(e.message||e)));
-document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};const receipt=await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token);show(projection.decision==='reject'||projection.snapshot.linked_stage||['kiwi_owner_counter_decision','kiwi_workbench_service_resume'].includes(projection.snapshot.tool)?'签名已提交。请回到原会话核对该笔执行结果。':receipt);document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
+document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};const receipt=await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token);show(projection.decision==='reject'||projection.snapshot.owner_kind||projection.snapshot.linked_stage||['kiwi_owner_counter_decision','kiwi_workbench_service_resume'].includes(projection.snapshot.tool)?'签名已提交。请回到原会话核对该笔执行结果。':receipt);document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
   );
 }
 
