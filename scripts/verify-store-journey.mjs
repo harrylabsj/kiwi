@@ -1063,8 +1063,14 @@ async function run() {
   const useForm = direct || process.argv.includes("--excel-form");
   let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
   const providers = {};
-  let reservation;
+  let reservation, stagedProgram;
   if (process.argv.includes("--preflight")) {
+    const directory = join(root, "package");
+    mkdirSync(directory, { mode: 0o700 });
+    stagedProgram = developmentProgram(directory);
+    providers.verifiedRelease = async () => ({
+      directory, version: stagedProgram.runtime_version, artifactSha256: stagedProgram.artifact_sha256,
+    });
     assert.ok(process.argv.includes("--recovery-proof") && process.argv.includes("--inline-receipt"));
     providers.verifiedAccountStores = async () => ({
       accountScope: fixtureScope,
@@ -1089,7 +1095,8 @@ async function run() {
     assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
     console.log("PASS preflight completed before simulated application reservation or desktop writes");
   }
-  const host = await hostFixture(root, origin, developmentProgram, providers);
+  const host = await hostFixture(root, origin,
+    stagedProgram ? () => stagedProgram : developmentProgram, providers);
   if (process.argv.includes("--recovery-proof")) {
     const original = host.providers.verifiedApplication;
     host.providers.verifiedApplication = async () => {
