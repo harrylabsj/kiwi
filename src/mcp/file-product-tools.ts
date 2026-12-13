@@ -9,6 +9,7 @@ export interface FileProductTools {
   merchantId: string;
   ownerPrincipalId: string;
   list: () => Promise<readonly CloudProductRecord[]>;
+  buyerTrial?: ReturnType<typeof import("../cloud/buyer-trial.js").createBuyerTrial>;
   staffCheck?: (request: { sku: string; quantity: number }) =>
     ReturnType<typeof import("../http/merchant-management/staff-check.js").runStaffCheck>;
   status?: () => Promise<Record<string, unknown>>;

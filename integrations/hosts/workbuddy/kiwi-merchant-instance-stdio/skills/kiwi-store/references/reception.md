@@ -1,3 +1,11 @@
+## 买家检查与单次测试询价
+
+1. 先确认原店和唯一商品编号。只有名称时用 `product` 查唯一 SKU。问能否搜到、接待是否正常、查看上次结果或做店员体检，都不授权发消息。只查开放询价开关用 `inquiry`，不发送询价。
+2. 用 `node scripts/merchant.mjs buyer-check`，从标准输入传 `{"action":"check","sku":"CUP-01"}`。只报告 search、checked_at 和原测试状态。found 表示当前同店、同商品、同一公开版本搜索命中。not_found 表示本次没有命中。unknown 或核对失败不能断言商品已下架，不重发商品。
+3. 仅在店主明确要求向这个商品发一次真实单价测试询价时继续。说明可能留下本店测试会话记录，不下单、不付款、不占库存。若 authorized 为 false，询问是否增加这项权限，获得明确同意后才执行 `node scripts/merchant.mjs authorize trial`，交由本人核对。授权本身不发送询价。授权后重新 check。不得用其他权限或手工填写网址、收件人和消息替代。
+4. 仅当本次明确指令仍有效、search 为 found、inquiry 为 not_sent、historical 为 false 且刚取得 review_id 时，执行同一命令，标准输入传 `{"action":"send","sku":"CUP-01","review_id":"本次核对返回的值"}`。同一公开版本只发一次。商品变化、过期、暂停或未拿到确认编号时停止，不能重放旧决定。
+5. historical 为 true 只代表原记录。received 为测试任务已被接收，reply_observed 为 true 才能说本次检测到文本回复。均不证明有效报价或成交。waiting 表示仍在处理，declined 为拒绝，failed 为失败，unavailable 为不可用，unknown 为待核实。出现超时、结果不明或重新进入会话时只允许 check 对账，不自动重试、上架或恢复营业。不可展示内部确认编号、原始回复或凭据。
+
 ## 买家能否从目录询价
 
 先用 `node scripts/merchant.mjs inquiry`，从标准输入传 `{"action":"status"}`。区分全店接待 service_state、商品和运行准备 runtime_ready、入口 admission_open、本店 local_enabled、目录 gateway_granted 和转发 gateway_active。只有 channel_state 为 ready 才说“当前检查显示可以从目录询价”。未做真实询价，不能推断商品能被搜到、消息已收到或交易成功。sync_pending 表示待核实。查询不得授权、改设置或发送测试消息。
