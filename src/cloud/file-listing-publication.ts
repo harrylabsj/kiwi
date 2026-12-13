@@ -54,7 +54,7 @@ import {
   resolveSignedListingContext,
   signedListingDigest,
 } from "./listing-publisher.js";
-import { inspectPublicationWork } from "./publication-review.js";
+import { inspectPublicationWork, listingScopeKey } from "./publication-review.js";
 import { productRevision } from "./product-edit.js";
 import { writeFileAtomic } from "../fs/atomic-write.js";
 import { createBuyerTrial } from "./buyer-trial.js";
@@ -510,9 +510,10 @@ export function createFileListingPublicationService(options: FileListingPublicat
   }
 
   function publicationScope(binding: ActiveBinding, actorId?: string): string {
-    const scope = [binding.merchantId, binding.agentId, binding.bindingId, binding.keyId, binding.runtimeOrigin];
-    if (actorId !== undefined) scope.push(actorId);
-    return sha256Hex(JSON.stringify(scope));
+    return listingScopeKey({
+      merchant_id: binding.merchantId, agent_id: binding.agentId, binding_id: binding.bindingId,
+      key_id: binding.keyId, runtime_origin: binding.runtimeOrigin,
+    }, actorId);
   }
 
   function matchesScope(draft: StoredDraft, binding: ActiveBinding, actorId?: string): boolean {
@@ -1151,7 +1152,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
       const binding=await requireActiveBinding();
       if(expected&&(binding.merchantId!==expected.merchantId||binding.agentId!==expected.agentId||binding.bindingId!==expected.bindingId))return unknown;
       const scope=publicationScope(binding,actorId);
-      // Pre-scope drafts (0.12.43) used binding+digest keys. Only this
+      // Pre-scope drafts (including 0.12.43 and 0.12.48) used binding+digest keys. Only this
       // original-owner review may read them; ordinary commit remains strict.
       function reviewDraft(id:string,current:ActiveBinding){
         const draft=loadDraft(id,true);

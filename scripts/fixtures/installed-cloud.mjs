@@ -130,18 +130,40 @@ function installDependencies({ artifact, root, file, lock, pkg, before, ignoreSc
   return { installed, installer };
 }
 
-// Keep the historical program and its dependency lock together during rollback.
+// Only original npm archives with known registry integrity are eligible.
+// Neither a filename nor a version in the archive can select the baseline.
+const historicalPackages = [
+  {
+    version: "0.12.43",
+    size: 3661973,
+    integrity: "sha512-1tqoPQKmkIaPszft/OCl9w2HQzy7LgNKH8bz3M2OwCtazIfD5Szsk279v9gxrE4AEfmfh109y6tDol4Fz8ZMUw==",
+    digest: "sha256:d271865b9838fb00648900130f3baaeb182a961a15a9b8138fd5e5c2323ddd48",
+    commit: "b53828f0a9d65dcb8141d2eab64f3dee4519e541",
+  },
+  {
+    version: "0.12.48",
+    size: 3790859,
+    integrity: "sha512-fQhMCNkMAbcJj6ptoMS8iwO5p5455U345g6tKnBZt2zGQBTmC0NslHykJOHEmuIQWFIS+AjxzYN7ewPDNCnbmw==",
+    digest: "sha256:9bcff7639e61c85f8fbce6041dbb9dced7d7676e677d14e881f95e1143a47107",
+    commit: "6d2a006d9994744fe54015fb3d300ac234a5a3fa",
+  },
+];
+
+// Keep each historical program with its own locked dependencies.
 // Never execute modules from a merchant workspace or use its configuration.
 export function installHistoricalCloud({ archive, root, artifact }) {
   const info = lstatSync(archive);
-  assert.ok(info.isFile() && info.size === 3661973, "Expected the original 0.12.43 npm tarball");
+  assert.ok(info.isFile() && historicalPackages.some(pkg => pkg.size === info.size),
+    "Expected an original 0.12.43 or 0.12.48 npm tarball");
   const bytes = readFileSync(archive);
   const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
-  assert.equal(integrity, "sha512-1tqoPQKmkIaPszft/OCl9w2HQzy7LgNKH8bz3M2OwCtazIfD5Szsk279v9gxrE4AEfmfh109y6tDol4Fz8ZMUw==", "Historical npm archive mismatch");
-  const digest = "sha256:d271865b9838fb00648900130f3baaeb182a961a15a9b8138fd5e5c2323ddd48";
+  const pinned = historicalPackages.find(pkg => pkg.integrity === integrity && pkg.size === bytes.length);
+  assert.ok(pinned, "Historical npm archive mismatch");
+  const { version, digest, commit } = pinned;
   const source = join(root, "package");
   execFileSync("tar", ["-xzf", "-", "-C", root], { input: bytes });
-  const plan = deploymentPlan(source, artifact, "0.12.43", digest);
+  const plan = deploymentPlan(source, artifact, version, digest);
+  assert.equal(json(join(source, "build-manifest.json")).source_commit, commit);
   plan.copyTo(artifact);
   const file = join(artifact, "package-lock.json");
   const before = sha256(readFileSync(file));
@@ -150,8 +172,8 @@ export function installHistoricalCloud({ archive, root, artifact }) {
   });
   plan.verifyInstalled(artifact);
   return {
-    source: "published_cloud_package", integrity, program_digest: digest, lock_digest: before,
-    source_commit: json(join(artifact, "build-manifest.json")).source_commit, ...dependencies,
+    source: "published_cloud_package", version, integrity, program_digest: digest, lock_digest: before,
+    source_commit: commit, ...dependencies,
   };
 }
 

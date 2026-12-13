@@ -1034,7 +1034,7 @@ async function run() {
   save(configFile, config);
   ownerAccount = await account();
   if (process.argv.includes("--upgrade-excel")) {
-    assert.equal(process.argv.length, 4, "Use --upgrade-excel <0.12.43 npm archive> alone");
+    assert.equal(process.argv.length, 4, "Use --upgrade-excel <0.12.43 or 0.12.48 npm archive> alone");
     assert.equal(process.argv[2], "--upgrade-excel");
     const { verifyUpgradedWorkbook } = await import("./fixtures/upgraded-workbook.mjs");
     const evidence = await verifyUpgradedWorkbook({

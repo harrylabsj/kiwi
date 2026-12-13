@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -130,6 +131,48 @@ it("旧版缺少派发标记，不能把缺失的逐项回执当作从未发送"
   expect(result.summary).toMatchObject({ status: "pending", uncertain_items: 1, unsent_items: 0 });
   expect(result.outstanding.size).toBe(0);
 });
+it("0.12.48 原店索引只能按原绑定识别，回执丢失时保持待核实", () => {
+  const f = setup();
+  delete f.view.scope_id;
+  const binding = {merchant_id:"merchant", agent_id:"agent", binding_id:"binding", key_id:"key", runtime_origin:"https://store.example"};
+  f.view.binding = binding;
+  const oldScope = createHash("sha256").update(JSON.stringify([
+    binding.merchant_id, binding.agent_id, binding.binding_id, binding.key_id, binding.runtime_origin,
+  ])).digest("hex");
+  const prefix = "recent-" + oldScope + ".json";
+  save(f.drafts, id + ".json", f.view);
+  save(f.receipts, prefix + ".preview", id);
+  expect(f.scan().summary).toMatchObject({open_previews:1,pending_batches:0});
+  save(f.receipts, prefix, id);
+  expect(f.scan(stamp + 61000).summary).toMatchObject({status:"pending",uncertain_items:2,unsent_items:0});
+  const receipt = (status: string) => save(f.receipts, id + ".receipts.json", {
+    schema_version:"0.1",draft_id:id, items:{
+      "private-a":{status:"succeeded",attempts:1,listing_id:"lst_a"},
+      "private-b":status === "pending" ? {status,attempts:1,code:"PUBLISH_UNCERTAIN"} : {status,attempts:1,listing_id:"lst_b"},
+    },
+  });
+  receipt("pending");
+  const pending = f.scan();
+  expect(pending.summary).toMatchObject({status:"pending",pending_batches:1,uncertain_items:1,unsent_items:0});
+  expect(pending.outstanding.get(id)).toBe(target);
+  receipt("succeeded");
+  expect(f.scan().summary.status).toBe("clear");
+  for (const field of Object.keys(binding) as Array<keyof typeof binding>) {
+    f.view.binding = { ...binding, [field]: "other" };
+    expect(() => f.scan()).toThrow(/history unavailable/);
+  }
+  f.view.binding = binding;
+  save(f.receipts, "recent-" + scope + ".json", id);
+  expect(() => f.scan()).toThrow(/history unavailable/);
+});
+
+it("新版店主索引与草稿的范围不一致时保持待核验", () => {
+  const f = setup();
+  save(f.drafts, id + ".json", f.view);
+  save(f.receipts, "recent-" + operation + ".json", id);
+  expect(() => f.scan()).toThrow(/history unavailable/);
+});
+
 it("上下架只在完成双向回读后放行，未派发、远端未知和已核实分开", () => {
   const f = setup();
   const v = {
