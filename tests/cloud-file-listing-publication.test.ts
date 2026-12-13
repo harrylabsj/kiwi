@@ -1204,6 +1204,77 @@ describe("file listing publication core", () => {
     expect(fixture.stub.publishCalls[0]!.body).toEqual(listing);
     expect(readFileSync(fixture.productsFile,"utf8")).toBe(bytes);
   });
+  it("已确认的历史完整商品仅参与原店对账，过期后仍可核对，不能重发", async () => {
+    const f = createFixture();
+    const table = productTable(OWNER);
+    table.products[0] = { ...table.products[0]!, title: "历史标题", valid_until: new Date(Date.now()+120000).toISOString() };
+    writeFileSync(f.productsFile, JSON.stringify({ ...table, merchant_id: MERCHANT }));
+    const old = newService(f);
+    const draft = await old.preview([SEL("SKU-A")]);
+    expect(draft.items[0]?.listing.fresh_until).toBeTruthy();
+    expect((await old.commit(draft.draft_id, draft.digest)).succeeded).toBe(1);
+    const bytes = readFileSync(f.productsFile);
+    const current = newService(f, {
+      discoveryOnly: true,
+      now: () => new Date(Date.parse(String(draft.items[0]!.listing.fresh_until)) + 60000),
+    });
+    const review = await current.reviewPublications("owner", true);
+    expect(review).toMatchObject({ status: "clear", recovered_items: 0, pending_batches: 0 });
+    expect(JSON.stringify(review)).not.toMatch(/历史标题|fresh_until|SKU-A|lst_/);
+    await expect(current.commit(draft.draft_id, draft.digest)).rejects.toMatchObject({code:"DRAFT_CORRUPTED"});
+    f.rebind("different-binding");
+    expect((await current.reviewPublications("owner", true)).status).toBe("unverified");
+    expect(f.stub.publishCalls).toHaveLength(1);
+    expect(readFileSync(f.productsFile)).toEqual(bytes);
+  });
+
+  it("0.12.40 旧记录必须逐项匹配原商品和摘要后才能补记，并且不能重发完整草稿", async () => {
+    const f = createFixture();
+    writeFileSync(f.productsFile, JSON.stringify({ ...productTable(OWNER), merchant_id: MERCHANT }));
+    f.stub.failSku["SKU-A"] = { status: 503 };
+    const old = newService(f);
+    const draft = await old.preview([SEL("SKU-A")]);
+    expect((await old.commit(draft.draft_id, draft.digest)).pending).toBe(1);
+    const row = {
+      listing_type:"product", listing_id:"lst_historical", source_product_ref:"SKU-A",
+      listing_digest:draft.items[0]!.listing_digest.slice(7), publication_state:"ACTIVE",
+      owner_agent_id:CATALOG_AGENT, merchant_id:MERCHANT, governance_hold:0, republish_required:false,
+    };
+    let remote = { ...row, listing_digest:"0".repeat(64) };
+    const current = newService(f, { discoveryOnly:true, fetchImpl:async(url,init) => {
+      if (String(url).includes("/listings?")) return Response.json({ok:true,results:[remote]});
+      return f.fetchImpl(url,init);
+    }});
+    expect(await current.reviewPublications("owner", true)).toMatchObject({status:"pending",recovered_items:0});
+    remote = row;
+    expect(await current.reviewPublications("owner", false)).toMatchObject({status:"pending",recovered_items:0});
+    expect(await current.reviewPublications("owner", true)).toMatchObject({status:"clear",recovered_items:1});
+    expect(await current.reviewPublications("owner", true)).toMatchObject({status:"clear",recovered_items:0});
+    await expect(current.commit(draft.draft_id, draft.digest)).rejects.toMatchObject({code:"DRAFT_CORRUPTED"});
+    expect(f.stub.publishCalls).toHaveLength(1);
+  });
+
+  it("未知完整字段即使摘要及原幂等键一致也不能作为旧版发布依据", async () => {
+    const f = createFixture();
+    writeFileSync(f.productsFile, JSON.stringify({ ...productTable(OWNER), merchant_id: MERCHANT }));
+    const original = await newService(f).preview([SEL("SKU-A")]);
+    const file = path.join(f.dataDir, "listing-publication", "drafts", original.draft_id + ".json");
+    const { createHash } = await import("node:crypto");
+    const { canonicalize } = await import("../src/negotiation/jcs.js");
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const draft = JSON.parse(readFileSync(file, "utf8"));
+    const item = draft.items[0];
+    item.listing.brand = "额外字段";
+    item.listing_digest = signedListingDigest(item.listing);
+    item.idempotency_key = "kiwi-listing:" + hash(draft.binding.binding_id + ":" + item.listing_digest);
+    delete draft.digest;
+    draft.digest = "sha256:" + hash(canonicalize(draft));
+    writeFileSync(file, JSON.stringify(draft));
+    const service = newService(f, { discoveryOnly:true });
+    expect(await service.reviewPublications("owner", true)).toEqual({status:"unverified",code:"CHECK_PUBLICATION_HISTORY"});
+    expect(f.stub.publishCalls).toHaveLength(0);
+  });
+
   it("工作台拒绝继续发送旧版包含额外字段的发布草稿，必须重新预览", async () => {
     const fixture = createFixture();
     const legacy = await newService(fixture).preview([SEL("SKU-A")]);
