@@ -44,6 +44,7 @@ import { SAVED_LIST,SAVED_PUBLISH,cursorPattern } from "../cloud/saved-products.
 import { BULK_READ,BULK_WRITE } from "../cloud/store-bulk.js";
 import { bulkCeiling, AUTO_QUOTE_SCOPE, ACTIVITY_MANAGE_SCOPE, ACTIVITY_RECORD_SCOPE, ACTIVITY_READ_SCOPE, EXCEL_PUBLISH_SCOPE, PRODUCT_EDIT_SCOPE, PRODUCT_RENEW_SCOPE, LISTING_SCOPE, LEGACY_COUNTER_SCOPE, COUNTER_REVIEW_SCOPE, CHANNEL_READ_SCOPE, INQUIRY_SCOPE, RECEPTION_SCOPE, QUOTE_TERMS_SCOPE, QUESTIONS_SCOPE,RESPONSES_SCOPE, pricingCeiling } from "../auth/merchant-scopes.js";
 import {INQUIRY_READ,INQUIRY_WRITE,validInquiry,TERMS} from "./public-inquiry-input.js";
+import { STAFF_CHECK, staffCheckSchema, validStaffInput } from "./staff-check-input.js";
 import { STORE_STATUS_TOOL,EXTERNAL_PRODUCT_WRITES, readFileProducts, requireFileOwner, type FileProductTools } from "./file-product-tools.js";
 import {
   buildMerchantChatToolDefinition,
@@ -396,6 +397,23 @@ export function buildMerchantMcpTools(
       authorization?: MerchantAuthorization,
     ) => Promise<Record<string, unknown>>
   > = {
+    ...(options.fileProducts?.staffCheck ? {
+      [STAFF_CHECK]: async (args: Record<string, unknown>, scopes?: string[], actor?: MerchantAuthorization) => {
+        const files = options.fileProducts!;
+        if (!scopes?.includes("merchant:read")) throw new MerchantWorkbenchError("auth", "请使用本店店主授权。");
+        requireFileOwner(files, actor);
+        if (!validStaffInput(args)) throw new MerchantWorkbenchError("validation", "请指定商品编号和正整数数量。");
+        try {
+          const report = files.staffCheck!(args);
+          return {
+            simulation: true, sku: report.sku, quantity: report.quantity, checked_at: report.checked_at,
+            checks: report.checks.map(({ id, status }) => ({ id, status })),
+          };
+        } catch {
+          throw new MerchantWorkbenchError("unavailable", "请核对本店商品编号、资料与当前规则后再试。");
+        }
+      },
+    } : {}),
     ...(options.fileProducts?.visibility?{
       kiwi_merchant_listing_status:async(args:Record<string,unknown>,_scopes:string[]|undefined,actor:MerchantAuthorization|undefined)=>{
         const store=options.fileProducts!;
@@ -800,6 +818,10 @@ export function buildMerchantMcpTools(
       name: STORE_STATUS_TOOL,
       description: "核对本店营业、接入、店内商品、目录名额、审批和 Excel 授权。搜索和实际询价须另行核实。",
       inputSchema: {type:"object",properties:{},additionalProperties:false},
+    }] : []),
+    ...(options.fileProducts?.staffCheck ? [{
+      name: STAFF_CHECK, inputSchema: staffCheckSchema,
+      description: "店主只读演练本店指定商品的八项接待表现，不发询价、不建审批、不修改商品。",
     }] : []),
     ...(options.fileProducts?.channelState ? [{
       name:channelTool, description:"仅查询本店支付宝收款开关或微信连接状态。不能修改设置、核实到账或验证消息送达。",
@@ -1300,6 +1322,7 @@ export function buildMerchantMcpTools(
 
   const listTools = (scopes?: string[]): MerchantMcpToolDefinition[] =>
     tools.filter((t) => t.name===channelTool ? channelAllowed(scopes) :
+      t.name === STAFF_CHECK ? Boolean(scopes?.includes("merchant:read")) :
       t.name===INQUIRY_READ ? scopes?.includes("merchant:read") :
       t.name===INQUIRY_WRITE ? scopes?.includes("merchant:read")&&scopes.includes(INQUIRY_SCOPE) :
       t.name===receptionTool ? receptionAllowed(scopes) :
