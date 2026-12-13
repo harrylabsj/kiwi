@@ -202,7 +202,9 @@ function buildPlugin(spec, stage, out, store) {
 export function buildChatExperts(
   outDir,
   {
-    platformBase = join(root, "platform-export/2026-11-24/industry-config.json"),
+    // Local preview uses the 1.8.3 file matched to the Dec 12 round-trip.
+    // CLI imports still require the actual target export and skill asset.
+    platformBase = join(root, "import/industry-config.1.8.3.json"),
     storeSkillId,
   } = {},
 ) {
