@@ -80,6 +80,7 @@ async function setupMcpServer(
     maxChars?: number;
     readAudit?: MerchantMcpServerOptions["readAudit"];
     auth?: MerchantMcpServerOptions["auth"];
+    fileProducts?: MerchantMcpServerOptions["fileProducts"];
     negotiationObserver?: MerchantWorkbenchServiceDeps["negotiationObserver"];
   } = {},
 ): Promise<McpHarness> {
@@ -110,6 +111,7 @@ async function setupMcpServer(
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     ...(options.readAudit !== undefined ? { readAudit: options.readAudit } : {}),
     ...(options.auth !== undefined ? { auth: options.auth } : {}),
+    fileProducts: options.fileProducts,
   });
   return {
     handle,
@@ -177,6 +179,52 @@ function writeLedgerFixture(): string {
 }
 
 describe("merchant MCP server", () => {
+  it("云端商品读取与接待同源，隔离店铺，保留未知库存并拒绝串用旧写工具", async () => {
+    let actor = PRINCIPAL;
+    let tenant = "merchant-001";
+    const list = vi.fn(async () => ["A", "B"].map((sku, i) => ({
+      sku, title: "测试商品" + sku, price: 19.9, currency: "CNY", unit: "把",
+      status: "active" as const, stock: i ? 0 : undefined, updated_at: T0,
+      valid_until: "2030-01-01T00:00:00Z", supply_note: "hidden",
+    })));
+    const h = await setupMcpServer({
+      fileProducts: { merchantId: tenant, ownerPrincipalId: actor, list },
+      auth: { name: "test", verify: () => ({ ok: true, authorization: {
+        principal_id: actor, merchant_id: tenant, scopes: ["merchant:read","merchant:write"],
+      } }) },
+    });
+    handles.push(h.handle);
+    const client = await connectClient(h.url);
+    const call = (name: string, args: Record<string,unknown> = {}) =>
+      client.callTool({name: "kiwi_merchant_" + name, arguments: args});
+    try {
+      const first = await call("list_products", {limit:1});
+      expect(first.structuredContent).toMatchObject({source:"file-product-table",total:2,
+        next_cursor:"1",items:[{sku:"A",stock:null,price:19.9,currency:"CNY",unit:"把"}]});
+      expect(JSON.stringify(first)).not.toContain("hidden");
+      expect((await call("list_products",{cursor:"1"})).structuredContent).toMatchObject({next_cursor:null,items:[{sku:"B",stock:0}]});
+      expect((await call("get_inventory",{sku:"A"})).structuredContent).toMatchObject({snapshot:{stock:null}});
+      expect((await call("get_product",{sku:"B"})).structuredContent).toMatchObject({product:{stock:0}});
+      expect((await call("get_product",{sku:"A",merchant_id:"other"})).isError).toBe(true);
+      expect((await client.listTools()).tools.map(t=>t.name)).not.toContain("kiwi_merchant_prepare_products_import");
+      expect((await call("prepare_products_import",{csv:"unused"})).isError).toBe(true);
+      list.mockRejectedValueOnce(new Error("PRIVATE-FILE-PATH"));
+      const failed = await call("list_products");
+      expect(failed.isError).toBe(true);
+      expect(JSON.stringify(failed)).not.toContain("PRIVATE-FILE-PATH");
+      const count = list.mock.calls.length;
+      actor = "other-actor";
+      expect((await call("list_products")).isError).toBe(true);
+      actor = PRINCIPAL;
+      tenant = "other-shop";
+      expect((await call("list_products")).isError).toBe(true);
+      expect(list).toHaveBeenCalledTimes(count);
+    } finally {
+      await client.close();
+      h.cleanup();
+    }
+  });
+
   it("initialize + tools/list：18 个工具（10 只读 + 8 写；execute/reject 不在注册表），schema 稳定", async () => {
     const h = await setupMcpServer();
     handles.push(h.handle);

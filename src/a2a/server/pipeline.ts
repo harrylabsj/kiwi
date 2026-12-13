@@ -55,7 +55,7 @@ import {
   type ServerProtocolError,
 } from "./errors.js";
 import { A2AServerThrottle, domainFromUcpProfile, type ThrottleRequest } from "./throttle.js";
-import { hasBuyerFollowupQuery } from "../../merchant-core/support/buyer-followups.js";
+import { buyerFollowupQuery, hasBuyerFollowupQuery } from "../../merchant-core/support/buyer-followups.js";
 import { hasAlipayQrRequest, parseAlipayQrInquiry } from "../../handoff/alipay-qr-request.js";
 import { isQuoteHistoryRecall, parseHistoryQueryExtension } from "../../merchant-core/customer-memory/quote-history.js";
 import type { TrustLevel } from "../../trust/identity/trust-policy.js";
@@ -461,7 +461,25 @@ export class InboundPipeline {
       const privateAgreementRead = envelope.action === "inquiry" && hasAlipayQrRequest(inquirySubject);
       if (input.pausedNewInquiry !== undefined) {
         const binding = privateAgreementRead && envelope.actor === "buyer" ? parseAlipayQrInquiry(inquirySubject) : undefined;
-        if (binding === undefined || binding.negotiation_id === envelope.negotiation_id) throw input.pausedNewInquiry;
+        const agreementRead = binding !== undefined && binding.negotiation_id !== envelope.negotiation_id;
+        const followup=envelope.action==="inquiry"&&envelope.actor==="buyer"&&caller.identityVerified===true
+          ?buyerFollowupQuery(inquirySubject):undefined;
+        const followupRead=followup!==undefined&&followup.negotiation_id!==envelope.negotiation_id&&
+          Object.keys(inquirySubject as object).length===1;
+        if (!agreementRead && !followupRead) {
+          // A verified counter/accept can resume the original negotiation after restart.
+          // A new RFQ or another buyer's context alone is never continuation evidence.
+          if (!caller.identityVerified || isAnonymousIdentity(senderIdentity) || envelope.actor !== "buyer" ||
+              envelope.action === "rfq" || envelope.action === "inquiry") throw input.pausedNewInquiry;
+          let existing = false;
+          try {
+            existing = this.ledger.verifiedEvents(envelope.negotiation_id).some((event) =>
+              event.event_kind === "message_received" && event.negotiation_id === envelope.negotiation_id &&
+              event.identity.actor === "buyer" && event.identity.sender_identity === senderIdentity &&
+              event.identity.counterparty_identity === senderIdentity && event.remote_context_id === contextId);
+          } catch { /* Missing or damaged evidence leaves reception paused. */ }
+          if (!existing) throw input.pausedNewInquiry;
+        }
       }
       const privateHistoryRead = envelope.action === "inquiry" &&
         (privateAgreementRead || hasBuyerFollowupQuery(inquirySubject) ||
@@ -711,8 +729,8 @@ export class InboundPipeline {
   }
 
   /** 按上下文 id 找既有任务（M4 §5.4/T012：区分"新询价"与"既有会话续聊"）。 */
-  findTaskByContextId(contextId: string): A2ATask | undefined {
-    return this.tasks.findByContextId(contextId);
+  findTaskByContextId(contextId: string, owner?: TaskOwner): A2ATask | undefined {
+    return this.tasks.findByContextId(contextId, owner);
   }
 
   /** tasks/get：内存优先，miss 时回退 Ledger 视图（§23 恢复第 4 步）。

@@ -153,6 +153,10 @@ export interface A2aNodeOptions {
   /** 商家定价策略（BUG-07）：缺省用 profile.merchant_policy（启动时静态值）；
    *  传 provider 则每次报价取运行中生效策略（策略热更新跨进程立即生效）。 */
   merchantPolicy?: MerchantPolicy | (() => MerchantPolicy | undefined);
+  usePolicyQuoteTtl?: boolean;
+  enforceAutoQuote?: boolean;
+  buyerFollowupsEnabled?:boolean|"quotes";
+  buyerProductQaEnabled?:boolean;
   promotionPrice?: MerchantHandlerOptions["promotionPrice"];
 }
 
@@ -578,6 +582,10 @@ export interface A2aNodeCoreOptions {
   throttle?: ThrottleOptions;
   /** 运行中商家策略（缺省 profile.merchant_policy 静态值）。 */
   merchantPolicy?: MerchantPolicy | (() => MerchantPolicy | undefined);
+  usePolicyQuoteTtl?: boolean;
+  enforceAutoQuote?: boolean;
+  buyerFollowupsEnabled?:boolean|"quotes";
+  buyerProductQaEnabled?:boolean;
   promotionPrice?: MerchantHandlerOptions["promotionPrice"];
   alipayCollection?: MerchantHandlerOptions["alipayCollection"];
   /**
@@ -969,7 +977,7 @@ export function createA2aNodeCore(options: A2aNodeCoreOptions): A2aNodeCore {
           sender: profile.agent_id,
           counterparty: "buyer:*",
           productSource: productSource as MerchantProductSource,
-          ...(process.env.KIWI_BUYER_PRODUCT_QA === "1" && productSource?.getPublicProductFacts !== undefined ? {
+          ...((options.buyerProductQaEnabled??process.env.KIWI_BUYER_PRODUCT_QA === "1") && productSource?.getPublicProductFacts !== undefined ? {
             buyerProductQa: { merchantId: profile.owner_id, read: productSource.getPublicProductFacts.bind(productSource),
               ...createBuyerQaLocalModel(process.env.KIWI_BUYER_PRODUCT_QA_LOCAL_MODEL_PORT),
             },
@@ -1010,11 +1018,13 @@ export function createA2aNodeCore(options: A2aNodeCoreOptions): A2aNodeCore {
           // BUG-07：显式传入 provider（或静态值）时每次报价取运行中生效策略；
           // 缺省仍是启动 profile 的静态策略。
           merchantPolicy: options.merchantPolicy ?? profile.merchant_policy,
+          usePolicyQuoteTtl: options.usePolicyQuoteTtl,
+          enforceAutoQuote: options.enforceAutoQuote,
           // B2：低于自动边界的还价落本地审批队列，人工批准后买家重试命中。
           // 与接待引擎共用同一实例（上方创建）。
           negotiationApprovals,
           buyerNegotiationAssist: process.env.KIWI_BUYER_NEGOTIATION_ASSIST === "1",
-          ...(process.env.KIWI_BUYER_FOLLOWUPS === "1" && !isEphemeral ? { buyerFollowups: new BuyerFollowups(dir, profile.owner_id, now) } : {}),
+          ...((options.buyerFollowupsEnabled??process.env.KIWI_BUYER_FOLLOWUPS === "1") && !isEphemeral ? { buyerFollowups: new BuyerFollowups(dir, profile.owner_id, now,options.buyerFollowupsEnabled==="quotes") } : {}),
           // C：措辞顾问默认关闭；KIWI_MERCHANT_ADVISOR=deepseek 才启用，
           // 且只生成 public_message，价格仍由确定性引擎计算。
           ...(process.env.KIWI_MERCHANT_ADVISOR === "deepseek"
@@ -1071,6 +1081,9 @@ export function createA2aNodeCore(options: A2aNodeCoreOptions): A2aNodeCore {
 
   const genericResponder = receptionEngine !== undefined
     ? createReceptionResponder(receptionEngine, profile.owner_id, {
+        ...(options.enforceAutoQuote?{autoQuote:()=>(
+          typeof options.merchantPolicy==="function"?options.merchantPolicy():
+          options.merchantPolicy??profile.merchant_policy)?.auto_negotiate!==false}:{}),
         // K1：普通文本询价的建档钩子——只对验签开放询价身份触发；
         // 与 KNP 路径共用同一 Writer 实例（spool 持久、句柄复用）。
         historyNote: ({ identity, text }) =>
@@ -1315,6 +1328,10 @@ export async function startA2aNode(options: A2aNodeOptions): Promise<A2aNodeHand
     ...(a2aSigningIdentity !== undefined ? { signingIdentity: a2aSigningIdentity } : {}),
     ...(a2aThrottle !== undefined ? { throttle: a2aThrottle } : {}),
     ...(options.merchantPolicy !== undefined ? { merchantPolicy: options.merchantPolicy } : {}),
+    usePolicyQuoteTtl:options.usePolicyQuoteTtl,
+    enforceAutoQuote:options.enforceAutoQuote,
+    buyerFollowupsEnabled:options.buyerFollowupsEnabled,
+    buyerProductQaEnabled:options.buyerProductQaEnabled,
     ...(options.promotionPrice !== undefined ? { promotionPrice: options.promotionPrice } : {}),
   });
   if (enrollmentSigningIdentity !== undefined && options.dataDir !== undefined) {

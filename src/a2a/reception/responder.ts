@@ -45,6 +45,7 @@ function agentMessage(text: string): GenericMessageResponse {
 
 /** 普通文本路径的验签询价钩子（K1 自动建档；由 A2A 节点装配注入）。 */
 export interface ReceptionResponderHooks {
+  autoQuote?():boolean;
   onVerifiedInquiry?(input: { identity: string; contextId: string; messageId?: string }): void;
   historyNote?(input: { identity: string; text: string }): string;
 }
@@ -57,6 +58,8 @@ export function createReceptionResponder(
   return async (input: GenericResponderInput): Promise<GenericMessageResponse> => {
     const text = textPartsOf(input.message);
     try {
+      const held=()=>agentMessage("本店已关闭自动报价，价格需由商家确认。请通过商品询价入口提供商品编号。");
+      if(hooks?.autoQuote?.()===false)return held();
       const result = await engine.respond({
         merchantId,
         identity: input.identity ?? "anonymous",
@@ -86,6 +89,7 @@ export function createReceptionResponder(
       const history = input.identityVerified === true && input.identity !== undefined
         ? hooks?.historyNote?.({ identity: input.identity, text }) ?? ""
         : "";
+      if(hooks?.autoQuote?.()===false)return held();
       return agentMessage(result.text + history);
     } catch (error) {
       if (error instanceof StreamGateError) throw rateLimited(2, "reception_stream_busy");

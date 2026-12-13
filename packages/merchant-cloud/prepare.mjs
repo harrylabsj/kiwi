@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomBytes, scryptSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +32,10 @@ function parseArgs(argv) {
     else if (arg === "--allow-insecure-catalog") options.allowInsecureCatalog = true;
     else if (arg === "--sample") options.sample = true;
     else if (arg === "--merchant-name") options.merchantName = argv[++i];
+    else if (arg === "--open-store") {
+      options.openStore = argv[++i];
+      if (!options.openStore || !/^[a-zA-Z0-9_-]{1,128}$/.test(options.openStore)) throw new Error("--open-store 需要本次部署回执的应用 ID");
+    }
     else if (arg === "--admin-bootstrap") options.adminBootstrap = true;
     else if (arg === "--managed-upgrades") options.managedUpgrades = true;
     else if (arg === "--skip-install") options.skipInstall = true;
@@ -52,7 +56,7 @@ function parseArgs(argv) {
     throw new Error("--owned-mode off 不接受 --owned-policy（不默默启用）");
   }
   if (options.origin === undefined || options.out === undefined) {
-    throw new Error("用法：node prepare.mjs --origin https://<host> --out <部署目录> [--catalog-url <https-url>] [--merchant-name <名称>] [--sample] [--allow-insecure-catalog] [--data-dir <绝对路径>] [--admin-bootstrap] [--managed-upgrades] [--owned-mode off|require] [--owned-policy <json文件>] [--skip-install]");
+    throw new Error("用法：node prepare.mjs --origin https://<host> --out <部署目录> [--catalog-url <https-url>] [--merchant-name <名称>] [--open-store <WorkBuddy应用ID>] [--sample] [--allow-insecure-catalog] [--data-dir <绝对路径>] [--admin-bootstrap] [--managed-upgrades] [--owned-mode off|require] [--owned-policy <json文件>] [--skip-install]");
   }
   return options;
 }
@@ -133,7 +137,7 @@ function hasControlCharacters(value) {
 
 function writeMerchantProfile(file, identity, merchantName) {
   writeFileSync(file, [
-    "# 商家云端 profile：身份由 prepare 生成；商品由商家在工作台导入。",
+    "# 商家云端 profile：身份由 prepare 生成，商品由店主授权导入。",
     "runtime_version: 0.6.0",
     "protocol_version: shopping.negotiation/0.1",
     `agent_id: ${identity.agent_id}`,
@@ -305,12 +309,12 @@ function installDependencies(out) {
   verifyInstalledLock(out);
 }
 
-function makeAdminBootstrap(identity) {
+function makeAdminBootstrap(identity, out) {
   const password = randomBytes(32).toString("base64url");
   const salt = randomBytes(16).toString("base64url");
   const hash = scryptSync(password, salt, 32, { N: 16384 }).toString("base64url");
   const credentials = { principal_id: identity.agent_id, merchant_id: identity.owner_id, password_hash: `scrypt$16384$${salt}$${hash}`, created_at: new Date().toISOString() };
-  writeFileSync(path.join(PACKAGE_ROOT, "admin-bootstrap.json"), `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(path.join(out, "admin-bootstrap.json"), `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   return password;
 }
 
@@ -362,6 +366,21 @@ function main() {
   const catalogUrl = validateCatalogUrl(options.catalogUrl, options);
   const merchantName = options.merchantName?.trim() || (options.sample ? SAMPLE_MERCHANT_NAME : "待设置商家名称");
   if (merchantName.length > 80 || hasControlCharacters(merchantName)) throw new Error("--merchant-name 最长 80 个字符且不得包含控制字符");
+  if (options.openStore && (options.sample || options.allowInsecureCatalog || !options.merchantName?.trim() ||
+      !/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.app\.workbuddy\.host$/.test(publicOrigin) || !options.adminBootstrap)) {
+    throw new Error("一键开店需要正式店名、原应用的 WorkBuddy 地址、管理员初始化和安全目录配置");
+  }
+  if (options.openStore) {
+    // The trusted launcher must collect the first-login credential privately.
+    // Never print it in a WorkBuddy transcript or leave it in the deployed tree.
+    try {
+      if (process.env.KIWI_PRIVATE_BOOTSTRAP_FD !== "3") throw new Error("no private channel");
+      const channel = fstatSync(3);
+      if (!channel.isFIFO() && !channel.isSocket()) throw new Error("not a pipe");
+    } catch {
+      throw new Error("一键开店需要受保护的本机授权通道，未生成部署目录");
+    }
+  }
   const lockSource = packageLockSource();
   const manifest = verifyManifest();
   if (options.managedUpgrades) {
@@ -378,8 +397,9 @@ function main() {
   if (existsSync(out) && readdirSync(out).length > 0) throw new Error("部署目录已存在且非空；请提供新的空目录");
   // 只有"未显式 --data-dir 且平台 /workspace 不存在"时才会 mkdtemp 出临时目录，
   // 失败回滚只回收这种本次新建的目录。
-  const autoDataDir = options.dataDir === undefined && !existsSync(PLATFORM_WORKSPACE_DIR);
-  const dataDirRaw = options.dataDir ?? defaultDataDir(out);
+  // Preparing on a desktop must never freeze a local scratch path into a hosted store.
+  const autoDataDir = !options.openStore && options.dataDir === undefined && !existsSync(PLATFORM_WORKSPACE_DIR);
+  const dataDirRaw = options.dataDir ?? (options.openStore ? "/workspace/.kiwi-runtime" : defaultDataDir(out));
   if (!path.isAbsolute(dataDirRaw)) throw new Error("--data-dir 必须是部署目录外的绝对路径");
   const dataDir = path.resolve(dataDirRaw);
   if (dataDir === out || dataDir.startsWith(`${out}${path.sep}`)) {
@@ -387,7 +407,6 @@ function main() {
     if (autoDataDir) rmSync(dataDir, { recursive: true, force: true });
     throw new Error("--data-dir 必须是部署目录外的绝对路径");
   }
-  rmSync(path.join(PACKAGE_ROOT, "admin-bootstrap.json"), { force: true });
   // 安全清理：只回收本次新建的临时输出，不删除用户既有目录或数据。
   // - out 在本次运行前不存在：删除整个 out（它是我们刚创建的）；
   // - out 是用户既有的空目录：只删除本次写入的顶层条目，目录本身保留；
@@ -395,7 +414,6 @@ function main() {
   const outExisted = existsSync(out);
   const createdNames = [];
   rollbackOnFailure = () => {
-    rmSync(path.join(PACKAGE_ROOT, "admin-bootstrap.json"), { force: true });
     if (!outExisted) rmSync(out, { recursive: true, force: true });
     else for (const name of createdNames) rmSync(path.join(out, name), { recursive: true, force: true });
     if (autoDataDir) rmSync(dataDir, { recursive: true, force: true });
@@ -460,6 +478,10 @@ function main() {
   const config = {
     public_origin: publicOrigin,
     ...(options.managedUpgrades ? { managed_upgrades: true } : {}),
+    ...(options.openStore ? { workbuddy_entry: "conversation", workbuddy_opening: {
+      app_id: options.openStore, runtime_owner: identity.owner_id, origin: publicOrigin,
+      store_name: merchantName, created_at: new Date().toISOString(),
+    } } : {}),
     data_dir: dataDir,
     profile: "pilot/merchant.yaml",
     products_file: options.sample ? "pilot/products.json" : path.join(dataDir, "products.json"),
@@ -476,13 +498,12 @@ function main() {
   writeFileSync(path.join(out, "cloud.config.json"), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o644 });
   let password;
   if (options.adminBootstrap) {
-    password = makeAdminBootstrap(identity);
     createdNames.push("admin-bootstrap.json");
-    cpSync(path.join(PACKAGE_ROOT, "admin-bootstrap.json"), path.join(out, "admin-bootstrap.json"));
-    rmSync(path.join(PACKAGE_ROOT, "admin-bootstrap.json"), { force: true });
+    password = makeAdminBootstrap(identity, out);
   }
   process.stdout.write(`${JSON.stringify({ deployment_dir: out, artifact_sha256: manifest.artifact_sha256, version: manifest.runtime_version, agent_id: identity.agent_id, catalog_url: catalogUrl, sample: options.sample, allow_insecure_catalog: options.allowInsecureCatalog })}\n`);
-  if (password !== undefined) process.stdout.write(`一次性管理员口令（请立即保存）：${password}\n`);
+  if (password !== undefined && options.openStore) writeFileSync(3, password);
+  else if (password !== undefined) process.stdout.write(`一次性管理员口令（请立即保存）：${password}\n`);
   rollbackOnFailure = null;
 }
 

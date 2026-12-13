@@ -57,6 +57,7 @@ export type FollowUpEvent =
       outcome: "completed" | "not_executed" | "failed";
       still_authorized: boolean;
     }
+  | { type: "OWNER_COMPLETED_TODO" }
   | { type: "STOP"; in_flight: boolean };
 
 export interface FollowUpTransition {

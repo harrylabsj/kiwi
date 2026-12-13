@@ -136,6 +136,16 @@ describe("merchant negotiation ops", () => {
     expect(merchantOffer).toMatchObject({ unit_price_minor: 85_000, currency: "CNY" });
   });
 
+  it("旧审批接口的列表、快照和写回不暴露签名指纹", () => {
+    approvals.reviewSignedCounter({negotiation_id:NEGOTIATION_ID,sku:SKU,quantity:2,currency:"CNY",
+      buyer_offer_minor:70_000,signed_counter:{buyer:"private-hash",basis:"private-basis"}});
+    const service=ops();
+    const pending=service.listApprovals("pending");
+    const snapshot=service.snapshot();
+    const rejected=service.reject({approval_id:pending[0]!.approval_id,actor:"catalog:account:12"});
+    expect(JSON.stringify([pending,snapshot,rejected])).not.toMatch(/signed_counter|private-hash|private-basis/);
+  });
+
   it("低于私有底价的批准被拦截；底价批准成功且重复批准 409", async () => {
     await rfq();
     await counter(70_000);

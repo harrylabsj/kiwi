@@ -35,7 +35,7 @@ describe("persisted owner follow-up", () => {
   let now: number;
 
   function open(compose?: WeixinOwnerConversationOptions["compose"], inventory?: WeixinOwnerConversationOptions["inventory"],
-    delivery: Pick<WeixinOwnerConversationOptions, "replyToOwner" | "agent"> = {},
+    delivery: Pick<WeixinOwnerConversationOptions, "replyToOwner" | "agent" | "conversationEntry"> = {},
     rangeStats?: ReturnType<typeof vi.fn<(since: number) => OwnerRangeStats>>) {
     const result = new WeixinOwnerConversation(dbPath, {
       enabled: true, workbenchOrigin: "https://merchant.example", ownerRevision: (p) => p === principal ? revision : undefined,
@@ -298,6 +298,60 @@ describe("persisted owner follow-up", () => {
     finish({ sku: "SKU-01", stock: 0, listingPaused: false, observedAt: now });
     await pending;
     expect(a.status(principal, scope).preview).toBeNull();
+  });
+
+  it("requires the exact owner epoch, consent, and a settled inbox for migration", async () => {
+    const c = open(undefined, undefined, { replyToOwner: true });
+    c.bind(principal, scope);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const epoch = db.prepare("SELECT epoch FROM owner_binding").get()!.epoch as string;
+      const current = () => c.migrationBinding(principal, epoch, scope);
+      const first = current();
+      expect(first).toMatch(/^[a-f0-9]{64}$/);
+      expect(c.migrationBinding("another", epoch, scope)).toBeUndefined();
+      expect(c.migrationBinding(principal, epoch, "changed")).toBeUndefined();
+      expect(c.migrationBinding(principal, "*", scope)).toBeUndefined();
+      revision = "new-owner";
+      expect(current()).toBeUndefined();
+      revision = "owner-credentials-v1";
+      admit(c, message("question", question));
+      expect(current()).toBeUndefined();
+      const send = vi.fn(async () => { throw Error("indeterminate"); });
+      await expect(c.process(scope, signal, send)).rejects.toThrow("indeterminate");
+      expect(current()).toBeUndefined();
+      expect(c.status(principal, scope).unknown_count).toBe(1);
+      db.exec("UPDATE owner_turn SET state='ready'");
+      expect(current()).toBeUndefined();
+      db.exec("UPDATE owner_turn SET state='accepted'");
+      expect(current()).toBe(first);
+      c.clear(principal, scope);
+      expect(current()).not.toBe(first);
+      c.revoke();
+      expect(current()).toBeUndefined();
+    } finally { db.close(); }
+  });
+
+  it("routes new and replayed owner replies through WorkBuddy without echoing a draft", async () => {
+    let chat = false;
+    const a = open(undefined, undefined, { replyToOwner: true, conversationEntry: () => chat });
+    a.bind(principal, scope);
+    const received: string[] = [];
+    const send = async ({ text }: { text: string }) => { received.push(text); };
+    admit(a, message("1", question), message("2", askDraft));
+    await a.process(scope, signal, send);
+    expect(received.at(-1)).toContain("/merchant/weixin");
+    chat = true;
+    admit(a, message("3", "刚才的回复再说一遍"), message("4", "查库存 SKU-01"), message("5", askDraft));
+    await a.process(scope, signal, send);
+    expect(received).toHaveLength(5);
+    for (const text of received.slice(2)) {
+      expect(text).toContain("WorkBuddy");
+      expect(text).not.toMatch(/工作台|merchant|您好|SKU-/);
+    }
+    expect(received[2]).toContain("查看店主微信草稿");
+    expect(received[4]).toContain("尚未发送给买家");
+    expect(a.listDrafts(principal)).toHaveLength(2);
   });
 
   it("does not read exact stock on the simulated outbound path", async () => {

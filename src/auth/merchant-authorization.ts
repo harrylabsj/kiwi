@@ -27,6 +27,7 @@
  * 审批候选生成）。本轮接入校验；tools/list 按 scope 过滤留给后续波次。
  */
 
+import { createHash } from "node:crypto";
 import type { MerchantOAuthStore } from "./merchant-oauth.js";
 import type {
   MerchantMcpAuthContext,
@@ -43,6 +44,14 @@ export interface MerchantAuthorization {
   principal_id: string;
   merchant_id: string;
   scopes: string[];
+}
+
+// Keep the grant reference out of the serializable actor, audit and MCP
+// responses. Only the verifier may associate a request with a live token.
+const requestGrants=new WeakMap<MerchantAuthorization,string>();
+export function requestGrant(actor:MerchantAuthorization){return requestGrants.get(actor);}
+export function grantReference(accessDigest:string){
+  return createHash("sha256").update("kiwi-readback-v1:").update(accessDigest).digest("hex");
 }
 
 export class MerchantOAuthVerifier implements MerchantMcpAuthVerifier {
@@ -79,13 +88,10 @@ export class MerchantOAuthVerifier implements MerchantMcpAuthVerifier {
     if (this.expectedMerchantId !== undefined && token.merchant_id !== this.expectedMerchantId) {
       return { ok: false, reason: "token merchant 不属于本实例（租户越权拒绝）" };
     }
-    return {
-      ok: true,
-      authorization: {
-        principal_id: token.principal_id,
-        merchant_id: token.merchant_id,
-        scopes: token.scope,
-      },
+    const authorization:MerchantAuthorization={
+      principal_id:token.principal_id,merchant_id:token.merchant_id,scopes:token.scope,
     };
+    requestGrants.set(authorization,grantReference(createHash("sha256").update(match[1]!).digest("hex")));
+    return {ok:true,authorization};
   }
 }

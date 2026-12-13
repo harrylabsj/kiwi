@@ -1,0 +1,975 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import {
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { PassThrough } from "node:stream";
+import { readAdapterReceipt } from "../kiwi-merchant-instance-stdio/opening-result.mjs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { singleSheetXlsx } from "../../../../dist/fs/office-xml.js";
+import {
+  openingReadiness,
+  installationState,
+} from "../kiwi-merchant-instance-stdio/opening-readiness.mjs";
+import { waitForOwner, ownerLocation } from "../kiwi-merchant-instance-stdio/opening-owner.mjs";
+import { hostFixture } from "../../../../scripts/fixtures/opening-host.mjs";
+
+const scratch = [];
+const shop = "临时商家";
+async function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "kiwi-opening-"));
+  scratch.push(root);
+  return hostFixture(root);
+}
+afterEach(() => {
+  while (scratch.length) rmSync(scratch.pop(), { force: true, recursive: true });
+});
+async function prepared() {
+  const f = await fixture();
+  const result = await f.open().prepare(shop);
+  assert.equal(result.status, "prepared");
+  return { ...f, result };
+}
+test("same account and reserved application reuse one prepared tree without secrets", async () => {
+  const f = await prepared();
+  assert.equal(f.custody.length, 1);
+  assert.ok(f.custody[0].reference.every((n) => n === 0));
+  assert.equal(existsSync(join(f.source, "admin-bootstrap.json")), false);
+  assert.deepEqual(await f.open().prepare(shop), { ...f.result, replay: true });
+  assert.equal((await f.open().prepare("另一店")).code, "INSTALLATION_MISMATCH");
+  assert.equal(f.custody.length, 1);
+  const journal = readFileSync(join(f.privateDir, "opening", "prepared.json"), "utf8");
+  assert.doesNotMatch(journal, /bootstrap|password|sharecode|merchant-|xsel_/);
+  assert.equal(f.publications.length, 0);
+});
+test("missing owner custody cannot be bypassed or regenerated on restart", async () => {
+  const f = await fixture();
+  let attempts = 0;
+  f.providers.storeCredential = async () => {
+    attempts++;
+    return false;
+  };
+  assert.equal((await f.open().prepare(shop)).code, "OWNER_CUSTODY_REQUIRED");
+  assert.equal((await f.open().prepare(shop)).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal((await f.open().submitOnce()).status, "blocked");
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.publications, []);
+});
+test("unverified host, previous store or modified program cannot enter preparation", async () => {
+  for (const change of [
+    (f) => {
+      delete f.providers.verifiedApplication;
+    },
+    (f) => {
+      f.app.a2a = false;
+    },
+    (f) => {
+      f.app.persistentStorage = false;
+    },
+    (f) => {
+      f.app.newStore = false;
+    },
+    (f) => {
+      f.app.origin = "https://other.example";
+    },
+    (f) => {
+      f.app.appId = "another";
+    },
+    (f) => writeFileSync(join(f.target, "cloud.config.json"), "{}"),
+    (f) => writeFileSync(join(f.source, "prepare.mjs"), 'throw Error("untrusted code")'),
+    (f) => writeFileSync(f.marker, "appId: " + f.app.appId + "\nlocalDir: ../package\n"),
+    (f) =>
+      writeFileSync(
+        f.marker,
+        "appId: " + f.app.appId + "\nappId: " + f.app.appId + "\nlocalDir: publish\n",
+      ),
+    (f) => {
+      f.release.artifactSha256 = "sha256:" + "0".repeat(64);
+    },
+    (f) => {
+      f.providers.privateDir = f.target;
+    },
+  ]) {
+    const f = await fixture();
+    change(f);
+    assert.equal((await f.open().prepare(shop)).status, "blocked");
+    assert.deepEqual(f.custody, []);
+    assert.deepEqual(f.publications, []);
+  }
+});
+test("authorization is bound to the original app, account, directory and deployment bytes", async () => {
+  for (const change of [
+    () => false,
+    (f) => {
+      f.app.accountScope = "sha256:" + "2".repeat(64);
+      return true;
+    },
+    (f) => {
+      f.app.origin = "https://different.app.workbuddy.host";
+      return true;
+    },
+    (f) => {
+      writeFileSync(join(f.result.directory, "index.js"), "changed");
+      return true;
+    },
+    (f) => {
+      writeFileSync(join(f.target, "index.js"), "changed");
+      return true;
+    },
+    (f) => {
+      symlinkSync(f.source, join(f.result.directory, "unexpected"));
+      return true;
+    },
+  ]) {
+    const f = await prepared();
+    f.providers.authorizePublication = async () => change(f);
+    assert.equal((await f.open().submitOnce()).status, "blocked");
+    assert.deepEqual(f.publications, []);
+  }
+});
+test("lost and concurrent responses cannot publish a second copy", async () => {
+  const f = await prepared();
+  const original = f.providers.publishOriginal;
+  f.providers.publishOriginal = async (input) => {
+    await original(input);
+    throw Error("private data");
+  };
+  const results = await Promise.all([f.open().submitOnce(), f.open().submitOnce()]);
+  assert.equal(f.publications.length, 1);
+  assert.ok(results.some((r) => r.code === "CHECK_ORIGINAL_DEPLOYMENT"));
+  assert.doesNotMatch(JSON.stringify(results), /private data/);
+  assert.deepEqual(await f.open().submitOnce(), { status: "awaiting_deployment", replay: true });
+  assert.equal(f.publications.length, 1);
+});
+test("withhold desktop access on mismatched or incomplete deployment evidence", async () => {
+  const f = await prepared();
+  let attempts = 0;
+  f.providers.startAdapter = () => {
+    attempts++;
+    throw Error("unexpected");
+  };
+  assert.equal((await f.open().handoff()).status, "blocked");
+  assert.equal((await f.open().submitOnce()).status, "awaiting_deployment");
+  const deployment = { ...f.deployed };
+  for (const change of [
+    { ready: false },
+    { reused: false },
+    { appId: "other" },
+    { origin: "https://renamed.app.workbuddy.host" },
+    { digest: "sha256:" + "0".repeat(64) },
+    { accountScope: "sha256:" + "2".repeat(64) },
+    { shareLink: "https://wrong.app.workbuddy.host/?sharecode=private" },
+    { shareLink: f.app.origin + "/?sharecode=s1&sharecode=s2" },
+  ]) {
+    f.providers.verifiedDeployment = async () => ({ ...deployment, ...change });
+    assert.equal((await f.open().handoff()).status, "blocked");
+  }
+  f.providers.verifiedDeployment = async () => deployment;
+  assert.equal((await f.open().handoff("/file.xlsx")).status, "blocked");
+  writeFileSync(join(f.target, "pilot", "merchant.yaml"), "changed");
+  assert.equal((await f.open().handoff()).status, "blocked");
+  assert.equal(attempts, 0);
+});
+test("private pipe transports only the original install, scoped access and optional selection", async () => {
+  const f = await prepared();
+  assert.equal((await f.open().submitOnce()).status, "awaiting_deployment");
+  let exited;
+  const id = "xsel_" + "7".repeat(48);
+  f.providers.startAdapter = () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import {Socket} from "node:net";
+      const pipe=new Socket({fd:3,readable:true,writable:false});let raw="";
+      for await(const chunk of pipe)raw+=chunk;
+      const data=JSON.parse(raw);
+      if(Object.keys(data).sort().join()!=="excel_selection,opening,share_link"||
+          data.excel_selection!=="${id}"||data.opening.store_name!=="${shop}"||
+          !data.share_link.includes("isolated-share-access")||/password|bootstrap|privateDir/.test(raw))process.exitCode=2;
+    `,
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "pipe"], env: {}, timeout: 5000 },
+    );
+    exited = once(child, "close");
+    return child;
+  };
+  assert.deepEqual(await f.open().handoff(id), { status: "handed_off" });
+  assert.equal((await exited)[0], 0);
+});
+
+function exampleWorkbook(f) {
+  const workbook = join(f.privateDir, "首批测试.xlsx");
+  writeFileSync(
+    workbook,
+    singleSheetXlsx(
+      "商品",
+      '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>测试扳手</t></is></c><c r="B4"><v>37.58</v></c></row></sheetData></worksheet>',
+    ),
+  );
+  return workbook;
+}
+test("single launch rejects ambiguous intent or invalid workbook before storing any credential", async () => {
+  const f = await fixture();
+  const workbook = join(f.privateDir, "invalid.xlsx");
+  writeFileSync(workbook, "not XLSX");
+  for (const input of [
+    undefined,
+    {},
+    { storeName: shop, accountScope: f.app.accountScope },
+    { storeName: shop, worksheet: "商品" },
+    { storeName: shop, workbook, worksheet: "  " },
+    { storeName: shop, workbook, worksheet: ["商品"] },
+    { storeName: shop, workbook: "relative.xlsx" },
+    { storeName: shop, excelSelection: "xsel_" + "a".repeat(48) },
+  ]) {
+    assert.equal((await f.open().openStore(input)).code, "INVALID_OPENING_REQUEST");
+  }
+  assert.equal((await f.open().openStore({ storeName: shop, workbook })).status, "invalid");
+  assert.equal((await f.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+  assert.equal((await f.open().resumeStore(workbook)).code, "INVALID_OPENING_REQUEST");
+  assert.equal(f.custody.length, 0);
+  assert.equal(existsSync(join(f.privateDir, "opening")), false);
+  assert.equal(f.publications.length, 0);
+});
+test("one call rechecks the exact workbook after approval and cannot resume an unsubmitted change", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  let approvals = 0;
+  f.providers.authorizePublication = async (r) => {
+    approvals++;
+    assert.equal(r.publishFirstWorkbook, true);
+    assert.equal(r.storeName, shop);
+    assert.doesNotMatch(JSON.stringify(r), /首批测试|测试扳手|37\.58|xsel_/);
+    writeFileSync(workbook, "changed");
+    return true;
+  };
+  const result = await f.open().openStore({ storeName: shop, workbook });
+  assert.deepEqual(result, { status: "blocked", code: "FILE_CHANGED" });
+  assert.equal((await f.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+  assert.equal((await f.open().submitOnce()).status, "blocked");
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "INSTALLATION_MISMATCH");
+  assert.equal(approvals, 1);
+  assert.equal(f.publications.length, 0);
+});
+test("withdraw before deployment, then authorize only the original store without its workbook", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => false;
+  const decisions = [];
+  f.providers.authorizePublication = async (r) => {
+    decisions.push(r.publishFirstWorkbook);
+    assert.equal((await f.open().cancelFirstWorkbook()).status, "opening_in_progress");
+    return decisions.length > 1;
+  };
+  const prepared = join(f.privateDir, "opening", "prepared.json");
+  const selection = join(f.providers.desktopDir, "first-excel.enc");
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "PUBLICATION_NOT_AUTHORIZED",
+  );
+  const before = JSON.parse(readFileSync(prepared, "utf8"));
+  assert.equal(existsSync(selection), true);
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "INSTALLATION_MISMATCH");
+  assert.deepEqual(await f.open().cancelFirstWorkbook(), {
+    status: "cancelled",
+    uploaded: false,
+    deployment_submitted: false,
+  });
+  assert.equal(existsSync(selection), false);
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "NO_FIRST_WORKBOOK");
+  assert.equal((await f.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+  assert.equal((await f.open().resumeStoreOnly()).code, "NO_SUBMITTED_OPENING");
+  assert.deepEqual(decisions, [true]);
+  assert.deepEqual(f.publications, []);
+  rmSync(workbook);
+  f.providers.verifiedDeployment = async () => {
+    throw Error("offline");
+  };
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "CHECK_ORIGINAL_OPENING");
+  assert.deepEqual(decisions, [true, false]);
+  assert.deepEqual(f.publications, [before.digest]);
+  assert.equal(f.custody.length, 1);
+  const after = JSON.parse(readFileSync(prepared, "utf8"));
+  assert.deepEqual(after, {
+    ...before,
+    intent: { desktop: before.intent.desktop, source: null, privateOwner: true },
+  });
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "INSTALLATION_MISMATCH",
+  );
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "NO_FIRST_WORKBOOK");
+  assert.equal(f.publications.length, 1);
+});
+test("withdrawal cannot cross account, desktop, installation, time limit or an unfinished host lock", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => false;
+  f.providers.authorizePublication = async () => false;
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "PUBLICATION_NOT_AUTHORIZED",
+  );
+  const prepared = join(f.privateDir, "opening", "prepared.json");
+  const selection = join(f.providers.desktopDir, "first-excel.enc");
+  const before = [prepared, selection].map((p) => readFileSync(p));
+  const token = join(f.providers.desktopDir, "token.enc");
+  writeFileSync(token, "already bound");
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "CHECK_ORIGINAL_STORE");
+  rmSync(token);
+  const account = f.app.accountScope;
+  f.app.accountScope = "sha256:" + "a".repeat(64);
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "INSTALLATION_MISMATCH");
+  f.app.accountScope = account;
+  const desktop = f.providers.desktopDir;
+  f.providers.desktopDir = (await fixture()).providers.desktopDir;
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "INSTALLATION_MISMATCH");
+  f.providers.desktopDir = desktop;
+  f.app.newStore = false;
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "HOST_VERIFICATION_REQUIRED");
+  f.app.newStore = true;
+  const clock = Date.now;
+  try {
+    Date.now = () => clock() + 31 * 60000;
+    assert.equal((await f.open().cancelFirstWorkbook()).code, "OPENING_EXPIRED");
+  } finally {
+    Date.now = clock;
+  }
+  writeFileSync(join(f.target, "index.js"), "changed");
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "INSTALLATION_MISMATCH");
+  assert.deepEqual(
+    [prepared, selection].map((p) => readFileSync(p)),
+    before,
+  );
+  assert.equal(f.publications.length, 0);
+});
+test("correction uses new bytes, a new selection and fresh consent, preserving the original credential and application", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => false;
+  let approvals = 0;
+  f.providers.authorizePublication = async (r) => {
+    approvals++;
+    assert.equal(r.publishFirstWorkbook, true);
+    if (approvals === 1) writeFileSync(workbook, "changed");
+    return approvals === 1;
+  };
+  assert.equal((await f.open().openStore({ storeName: shop, workbook })).code, "FILE_CHANGED");
+  const file = join(f.privateDir, "opening", "prepared.json");
+  const read = () => JSON.parse(readFileSync(file, "utf8"));
+  const before = read();
+  const correction = join(f.privateDir, "corrected.xlsx");
+  writeFileSync(correction, "not a spreadsheet");
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook: correction })).code,
+    "INSTALLATION_MISMATCH",
+  );
+  assert.equal((await f.open().cancelFirstWorkbook()).status, "cancelled");
+  assert.equal(
+    (await f.open().openStore({ storeName: "other", workbook: correction })).code,
+    "INSTALLATION_MISMATCH",
+  );
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook: correction })).status,
+    "invalid",
+  );
+  assert.equal(read().intent.withdrawn, true);
+  assert.equal(approvals, 1);
+  writeFileSync(correction, readFileSync(exampleWorkbook(f)));
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook: correction })).code,
+    "PUBLICATION_NOT_AUTHORIZED",
+  );
+  assert.equal(approvals, 2);
+  const now = read();
+  assert.notEqual(now.intent.selection, before.intent.selection);
+  assert.notEqual(now.intent.source, before.intent.source);
+  assert.deepEqual({ ...now, intent: before.intent }, before);
+  assert.doesNotMatch(JSON.stringify(now), /corrected|首批测试|扳手|37\.58/);
+  assert.equal(f.custody.length, 1);
+  assert.equal(f.publications.length, 0);
+});
+test("interrupted withdrawal is not reported as a new cancellation and never grants publication", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => false;
+  let approvals = 0;
+  f.providers.authorizePublication = async () => {
+    approvals++;
+    return false;
+  };
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "PUBLICATION_NOT_AUTHORIZED",
+  );
+  const file = join(f.privateDir, "opening", "prepared.json");
+  const prior = readFileSync(file);
+  const selected = join(f.providers.desktopDir, "first-excel.enc");
+  const verify = f.providers.verifiedApplication;
+  f.providers.verifiedApplication = async () => {
+    if (!existsSync(selected)) throw Error("connection lost after clearing the local selection");
+    return verify();
+  };
+  assert.deepEqual(await f.open().cancelFirstWorkbook(), {
+    status: "blocked",
+    code: "CHECK_ORIGINAL_OPENING",
+  });
+  assert.equal(existsSync(selected), false);
+  assert.deepEqual(readFileSync(file), prior);
+  f.providers.verifiedApplication = verify;
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "SELECTION_NOT_ACTIVE",
+  );
+  assert.deepEqual(await f.open().cancelFirstWorkbook(), {
+    status: "inactive",
+    deployment_submitted: false,
+  });
+  assert.equal((await f.open().resumeStoreOnly()).code, "NO_SUBMITTED_OPENING");
+  assert.equal(approvals, 1);
+  assert.equal(f.custody.length, 1);
+  assert.deepEqual(f.publications, []);
+});
+test("refused or unverified applications never publish; resume cannot request approval", async () => {
+  const f = await fixture();
+  f.app.newStore = false;
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "HOST_VERIFICATION_REQUIRED");
+  assert.equal(f.custody.length, 0);
+  f.app.newStore = true;
+  let approvals = 0;
+  f.providers.authorizePublication = async () => {
+    approvals++;
+    return false;
+  };
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "PUBLICATION_NOT_AUTHORIZED");
+  assert.equal((await f.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+  assert.equal(approvals, 1);
+  assert.equal(f.publications.length, 0);
+});
+test("restart requires the exact account, desktop, workbook and deployment record; a lost reply cannot resubmit", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  const publish = f.providers.publishOriginal;
+  let approvals = 0,
+    launches = 0;
+  f.providers.authorizePublication = async () => {
+    approvals++;
+    return true;
+  };
+  f.providers.publishOriginal = async (r) => {
+    await publish(r);
+    f.app.newStore = false;
+    throw Error("lost reply");
+  };
+  const verify = f.providers.verifiedDeployment;
+  f.providers.verifiedDeployment = async () => {
+    throw Error("unavailable");
+  };
+  f.providers.startAdapter = () => {
+    launches++;
+    throw Error("not available");
+  };
+  assert.equal((await f.open().openStore({ storeName: shop, workbook })).status, "blocked");
+  assert.equal(
+    (await f.open().openStore({ storeName: "另一店", workbook })).code,
+    "INSTALLATION_MISMATCH",
+  );
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook: workbook + ".xlsx" })).code,
+    "INSTALLATION_MISMATCH",
+  );
+  f.providers.verifiedDeployment = verify;
+  const old = f.app.accountScope;
+  f.app.accountScope = "sha256:" + "1".repeat(64);
+  assert.equal((await f.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+  f.app.accountScope = old;
+  const desktop = f.providers.desktopDir;
+  f.providers.desktopDir = (await fixture()).providers.desktopDir;
+  assert.equal((await f.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+  f.providers.desktopDir = desktop;
+  f.app.newStore = true;
+  assert.equal((await f.open().handoff("xsel_" + "c".repeat(48))).code, "INSTALLATION_MISMATCH");
+  const path = join(f.privateDir, "opening", "prepared.json");
+  const doc = JSON.parse(readFileSync(path, "utf8"));
+  assert.doesNotMatch(JSON.stringify(doc), /首批测试|测试扳手|37\.58|sharecode|bootstrap/);
+  doc.intent.selection = "xsel_" + "c".repeat(48);
+  writeFileSync(path, JSON.stringify(doc));
+  assert.equal((await f.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+  assert.equal(launches, 0);
+  assert.equal(approvals, 1);
+  assert.equal(f.publications.length, 1);
+});
+test("same pending deployment is polled, while another host cannot prompt or submit twice", async () => {
+  const f = await fixture();
+  const verify = f.providers.verifiedDeployment;
+  let polls = 0,
+    approvals = 0;
+  f.providers.verifiedDeployment = async () => ({ ...(await verify()), ready: ++polls === 2 });
+  f.providers.authorizePublication = async () => {
+    approvals++;
+    assert.equal((await f.open().openStore({ storeName: shop })).status, "opening_in_progress");
+    return true;
+  };
+  let exited;
+  f.providers.startAdapter = ({ desktopDir }) => {
+    assert.equal(desktopDir, realpathSync(f.providers.desktopDir));
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import {Socket} from "node:net";
+      const pipe=new Socket({fd:3,readable:true,writable:false});let raw="";
+      for await(const chunk of pipe)raw+=chunk;
+      const data=JSON.parse(raw);
+      if(data.excel_selection||data.opening.store_name!=="${shop}")process.exitCode=2;
+    `,
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "pipe"], env: {}, timeout: 5000 },
+    );
+    exited = once(child, "close");
+    return child;
+  };
+  assert.deepEqual(await f.open().openStore({ storeName: shop }), { status: "handed_off" });
+  assert.equal((await exited)[0], 0);
+  assert.equal(approvals, 1);
+  assert.equal(f.publications.length, 1);
+  assert.equal(polls, 2);
+});
+
+test("private resume and dispatch have distinct identity checks with no transfer of host details", async () => {
+  const sent = [];
+  const child = Object.assign(new EventEmitter(), {
+    connected: true,
+    send(message) {
+      sent.push(message);
+    },
+  });
+  let count = 0;
+  const run = waitForOwner(child);
+  const nonce = "x".repeat(43);
+  child.emit("message", { kind: "kiwi.check", stage: "resume", nonce });
+  assert.equal(
+    await run({
+      firstBatch: true,
+      verifyCurrent: async () => {
+        count++;
+        if (count > 1) throw Error("sensitive deployment or account changed");
+      },
+    }),
+    true,
+  );
+  assert.deepEqual(sent, [{ kind: "kiwi.checked", stage: "resume", nonce, ok: true }]);
+  const next = "n".repeat(43);
+  child.emit("message", { kind: "kiwi.check", stage: "dispatch", nonce: next });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.at(-1), {
+    kind: "kiwi.checked",
+    stage: "dispatch",
+    nonce: next,
+    ok: false,
+  });
+  assert.equal(child.listenerCount("message"), 0);
+  assert.equal(child.listenerCount("disconnect"), 0);
+  assert.equal(count, 2);
+});
+test("no confirmation for a stale resume event, extra routing fields or overlapping checks", async () => {
+  const nonce = "g".repeat(43);
+  const resume = { kind: "kiwi.check", stage: "resume", nonce };
+  for (const event of [
+    { kind: "kiwi.resume" },
+    { ...resume, origin: "other" },
+    { ...resume, nonce: "bad" },
+    { ...resume, stage: "dispatch" },
+  ]) {
+    const sent = [];
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      send(m) {
+        sent.push(m);
+      },
+    });
+    const run = waitForOwner(child);
+    child.emit("message", event);
+    assert.equal(await run({ firstBatch: true, verifyCurrent: async () => assert.fail() }), false);
+    assert.deepEqual(sent, [{ kind: "kiwi.abort" }]);
+  }
+  const sent = [];
+  const child = Object.assign(new EventEmitter(), {
+    connected: true,
+    send(m) {
+      sent.push(m);
+    },
+  });
+  let release;
+  const verifying = new Promise((resolve) => {
+    release = resolve;
+  });
+  const run = waitForOwner(child);
+  child.emit("message", resume);
+  const result = run({ firstBatch: true, verifyCurrent: async () => verifying });
+  await new Promise((resolve) => setImmediate(resolve));
+  child.emit("message", resume);
+  release();
+  assert.equal(await result, false);
+  assert.deepEqual(sent, [{ kind: "kiwi.abort" }]);
+});
+test("protected browser only receives the exact original OAuth request, scope and loopback callback", () => {
+  const token = "v".repeat(43);
+  const origin = "https://test.app.workbuddy.host";
+  const callback = "http://127.0.0.1:37811/oauth/callback";
+  const url = new URL(origin + "/oauth/authorize");
+  url.search = new URLSearchParams({
+    response_type: "code",
+    client_id: "mcp_client_" + token,
+    code_challenge: token,
+    code_challenge_method: "S256",
+    redirect_uri: callback,
+    scope: "merchant:read merchant:excel-publish",
+    state: "kw_first_excel_" + token,
+  });
+  assert.equal(ownerLocation(url.href, origin, callback, true), url.href);
+  assert.throws(() => ownerLocation(url.href, origin, callback, false));
+  for (const wrong of [
+    url.href.replace("test.", "other."),
+    url.href.replace("/oauth/authorize", "/admin/login"),
+    url.href.replace("https://", "https://attacker@"),
+    url.href + "#token",
+    url.href + "&sharecode=secret",
+    url.href + "&state=" + token,
+    url.href + "&scope=merchant:owner",
+    url.href + "&next=foreign",
+  ]) {
+    assert.throws(() => ownerLocation(wrong, origin, callback, true));
+  }
+  for (const [key, value] of [
+    ["scope", "merchant:read merchant:owner"],
+    ["redirect_uri", callback.replace("37811", "12345")],
+    ["code_challenge_method", "plain"],
+    ["response_type", "token"],
+    ["client_id", "arbitrary"],
+    ["state", "not-first-excel"],
+  ]) {
+    const copy = new URL(url.href);
+    copy.searchParams.set(key, value);
+    assert.throws(() => ownerLocation(copy.href, origin, callback, true));
+  }
+  url.searchParams.set("state", token);
+  assert.equal(ownerLocation(url.href, origin, callback, false), url.href);
+});
+test("private opening cannot downgrade to a public authorization link on resume", async () => {
+  const f = await fixture();
+  let approvals = 0,
+    adapters = 0;
+  f.providers.authorizePublication = async () => {
+    approvals++;
+    return true;
+  };
+  f.providers.presentOwnerAuthorization = async () => {
+    throw Error("unexpected");
+  };
+  f.providers.startAdapter = () => {
+    adapters++;
+    throw Error("must not launch");
+  };
+  f.providers.verifiedDeployment = async () => {
+    throw Error("not yet visible");
+  };
+  const first = await f.open().openStore({ storeName: shop });
+  assert.equal(first.code, "CHECK_ORIGINAL_OPENING");
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody[0].identity.accountScope, f.app.accountScope);
+  assert.equal(f.custody[0].identity.digest, f.publications[0]);
+  assert.equal(f.custody[0].identity.loginPath, "/admin/login");
+  assert.ok(f.custody[0].reference.every((byte) => byte === 0));
+  delete f.providers.presentOwnerAuthorization;
+  f.providers.verifiedDeployment = async () => f.deployed;
+  assert.equal((await f.open().resumeStore()).code, "PRIVATE_OWNER_REQUIRED");
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "PRIVATE_OWNER_REQUIRED");
+  assert.equal(adapters, 0);
+  assert.equal(approvals, 1);
+});
+test("missing IPC never forwards the private opening to an ordinary stdout launcher", async () => {
+  const f = await fixture();
+  f.providers.presentOwnerAuthorization = async () => {
+    throw Error("unexpected");
+  };
+  let exited;
+  f.providers.startAdapter = ({ privateOwner }) => {
+    assert.equal(privateOwner, true);
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+     import {Socket} from "node:net";
+     const pipe=new Socket({fd:3,readable:true,writable:false});
+     for await(const bytes of pipe)if(bytes.length)process.exitCode=1;
+   `,
+      ],
+      { env: {}, timeout: 5000, stdio: ["ignore", "ignore", "ignore", "pipe"] },
+    );
+    exited = once(child, "close");
+    return child;
+  };
+  assert.equal((await f.open().openStore({ storeName: shop })).code, "PRIVATE_OWNER_REQUIRED");
+  assert.equal((await exited)[0], 0);
+});
+
+test("withdrawal is bound to the exact submitted store and cannot trigger publication or authorization", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => {
+    throw Error("unexpected");
+  };
+  const verify = f.providers.verifiedDeployment;
+  f.providers.verifiedDeployment = async () => {
+    throw Error("offline");
+  };
+  const current = () => existsSync(join(f.providers.desktopDir, "first-excel.enc"));
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "NO_SUBMITTED_OPENING");
+  assert.equal((await f.open().resumeStoreOnly()).code, "NO_SUBMITTED_OPENING");
+  assert.equal(
+    (await f.open().openStore({ storeName: shop, workbook })).code,
+    "CHECK_ORIGINAL_OPENING",
+  );
+  assert.equal(current(), true);
+  f.providers.verifiedDeployment = verify;
+  assert.equal((await f.open().resumeStoreOnly()).code, "FIRST_WORKBOOK_PENDING");
+  assert.equal((await f.open().cancelFirstWorkbook("other")).code, "INVALID_OPENING_REQUEST");
+  assert.equal((await f.open().resumeStoreOnly(workbook)).code, "INVALID_OPENING_REQUEST");
+  const original = f.app.accountScope;
+  f.app.accountScope = "sha256:" + "1".repeat(64);
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "INSTALLATION_MISMATCH");
+  f.app.accountScope = original;
+  const originalDesktop = f.providers.desktopDir;
+  f.providers.desktopDir = (await fixture()).providers.desktopDir;
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "INSTALLATION_MISMATCH");
+  f.providers.desktopDir = originalDesktop;
+  assert.equal(current(), true);
+  f.providers.verifiedDeployment = async () => {
+    throw Error("offline");
+  };
+  assert.deepEqual(await f.open().cancelFirstWorkbook(), { status: "cancelled", uploaded: false });
+  assert.equal(current(), false);
+  assert.equal((await f.open().cancelFirstWorkbook()).code, "SELECTION_NOT_ACTIVE");
+  f.providers.verifiedDeployment = verify;
+  assert.deepEqual(await f.open().resumeStore(), {
+    status: "blocked",
+    code: "SELECTION_NOT_ACTIVE",
+    next_action: "resume_store_only",
+  });
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody.length, 1);
+});
+test("an expired submitted request cannot mint a fresh installation, authorize or resume the workbook", async () => {
+  const f = await fixture(),
+    workbook = exampleWorkbook(f);
+  f.providers.presentOwnerAuthorization = async () => {
+    throw Error("unexpected");
+  };
+  const verify = f.providers.verifiedDeployment;
+  f.providers.verifiedDeployment = async () => {
+    throw Error("offline");
+  };
+  await f.open().openStore({ storeName: shop, workbook });
+  f.providers.verifiedDeployment = verify;
+  const clock = Date.now;
+  let attempts = 0;
+  f.providers.startAdapter = () => {
+    attempts++;
+    throw Error("unexpected");
+  };
+  try {
+    Date.now = () => clock() + 31 * 60000;
+    for (const held of [
+      await f.open().resumeStoreOnly(),
+      await f.open().resumeStore(),
+      await f.open().openStore({ storeName: shop, workbook }),
+    ])
+      assert.deepEqual(held, {
+        status: "blocked",
+        code: "OPENING_EXPIRED",
+        next_action: "check_original_store",
+      });
+  } finally {
+    Date.now = clock;
+  }
+  assert.equal(attempts, 0);
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody.length, 1);
+});
+
+test("installation evidence is distinct from a store with quotable inventory", () => {
+  assert.equal(installationState({ installState: "installed" }), "installed");
+  assert.equal(installationState({ ready: true }), "installed");
+  assert.equal(installationState({ ready: false }), "pending");
+  for (const value of [
+    {},
+    null,
+    { installState: "failed" },
+    { ready: false, installState: "installed" },
+    { ready: true, installState: "pending" },
+  ])
+    assert.equal(installationState(value), undefined);
+});
+test("only an empty product table may defer readiness until the first publication", async () => {
+  const origin = "https://shop.app.workbuddy.host";
+  const report = {
+    ready: false,
+    checked_at: new Date().toISOString(),
+    checks: {
+      identity: { ok: true },
+      storage: { ok: true },
+      policy: { ok: true },
+      products: { ok: false, code: "PRODUCTS_NOT_CONFIGURED" },
+    },
+  };
+  const probe = (ready, status = 503, live = Response.json({ ok: true, node: "v22.19.0" })) =>
+    openingReadiness(origin, "private", (url, options) => {
+      assert.equal(options.method, "GET");
+      assert.equal(options.redirect, "manual");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.headers["x-share-code"], "private");
+      if (url === origin + "/livez") return live;
+      assert.equal(url, origin + "/readyz");
+      return Response.json(ready, { status });
+    });
+  assert.equal(await probe(report), "empty");
+  assert.equal(
+    await probe(
+      { ...report, ready: true, checks: { ...report.checks, products: { ok: true } } },
+      200,
+    ),
+    "ready",
+  );
+  assert.equal(await probe(report, 200), "unhealthy");
+  for (const key of ["identity", "storage", "policy", "products"]) {
+    const checks = { ...report.checks, [key]: { ok: false, code: "UNAVAILABLE" } };
+    assert.equal(await probe({ ...report, checks }), "unhealthy");
+  }
+  assert.equal(await probe({ ...report, checked_at: "2001-01-01T00:00:00.000Z" }), "invalid");
+  assert.equal(
+    await probe({ ...report, checks: { ...report.checks, unknown: { ok: false } } }),
+    "invalid",
+  );
+  assert.equal(
+    await probe(report, 503, Response.json({ ok: true, node: "v22.13.1" })),
+    "unsupported",
+  );
+  assert.equal(await probe(report, 503, new Response(null, { status: 502 })), "starting");
+  for (const response of [
+    Response.redirect("https://other.invalid"),
+    new Response("Pod alive"),
+    Response.json({ ok: true, node: process.version, extra: "a".repeat(9000) }),
+  ])
+    assert.equal(await probe(report, 503, response), "invalid");
+});
+test("bad runtime or changed account cannot expose owner login, republish or accept conflicting evidence", async () => {
+  const f = await fixture();
+  let prompts = 0,
+    starts = 0;
+  f.providers.startAdapter = () => {
+    starts++;
+    throw Error("disabled");
+  };
+  f.providers.presentOwnerAuthorization = () => {
+    prompts++;
+    return true;
+  };
+  const normal = f.providers.fetchImpl;
+  f.providers.fetchImpl = async (url, init) =>
+    url.endsWith("/livez")
+      ? normal(url, init)
+      : Response.json(
+          {
+            ready: false,
+            checked_at: new Date().toISOString(),
+            checks: {
+              identity: { ok: true },
+              storage: { ok: false },
+              policy: { ok: true },
+              products: { ok: false, code: "PRODUCTS_NOT_CONFIGURED" },
+            },
+          },
+          { status: 503 },
+        );
+  assert.deepEqual(await f.open().openStore({ storeName: shop }), {
+    status: "blocked",
+    code: "RUNTIME_NOT_READY",
+  });
+  f.deployed.installState = "installed";
+  assert.equal((await f.open().resumeStore()).code, "DEPLOYMENT_NOT_VERIFIED");
+  delete f.deployed.ready;
+  f.providers.fetchImpl = async (url, init) => {
+    if (url.endsWith("/readyz")) f.app.accountScope = "sha256:" + "7".repeat(64);
+    return normal(url, init);
+  };
+  assert.equal((await f.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+  assert.equal(f.publications.length, 1);
+  assert.equal(prompts + starts, 0);
+});
+
+test("a specific worksheet remains pinned after a declined deployment and is not exposed to providers", async () => {
+  const f = await fixture(), workbook = exampleWorkbook(f);
+  let decisions = 0;
+  f.providers.authorizePublication = async (input) => {
+    decisions++;
+    assert.equal(input.publishFirstWorkbook, true);
+    assert.doesNotMatch(JSON.stringify(input), /worksheet|首批测试|测试扳手|37\.58/);
+    return false;
+  };
+  const launch = (worksheet) => f.open().openStore({storeName:shop,workbook,worksheet});
+  assert.equal((await launch("其他")).code, "WORKSHEET_SELECTION");
+  assert.equal(f.custody.length, 0);
+  await launch("商品");
+  assert.equal(decisions, 1);
+  assert.equal((await launch("改用另一页")).code, "INSTALLATION_MISMATCH");
+  assert.equal((await f.open().openStore({storeName:shop,workbook})).code, "INSTALLATION_MISMATCH");
+  assert.equal(decisions, 1);
+  assert.equal(f.publications.length, 0);
+});
+
+test("private result requires the owner channel before preparing or publishing", async () => {
+  const f = await fixture();
+  f.providers.waitForReceipt = true;
+  assert.deepEqual(await f.open().openStore({storeName: shop}), {status:"blocked",code:"PRIVATE_OWNER_REQUIRED"});
+  assert.equal(f.custody.length,0);
+  assert.equal(f.publications.length,0);
+});
+
+test("private result requires one complete bounded JSON line and a consistent exit", async () => {
+  const read = async (line, code) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+    const reply = readAdapterReceipt(child);
+    const bytes = Buffer.from(line);
+    child.stdout.write(bytes.subarray(0,3));
+    child.stdout.end(bytes.subarray(3));
+    child.emit("exit",code);
+    return reply;
+  };
+  const one = '{"status":"connected"}\n';
+  assert.deepEqual(await read(one,0),{status:"connected"});
+  const blocked = {status:"blocked",code:"AUTHORIZATION_DENIED"};
+  assert.deepEqual(await read(JSON.stringify({...blocked,secret:"do-not-echo"})+"\n",2), blocked);
+  for(const [text,code] of [[one,2],[one,null],[one+one,0],[one.trim(),0],["log\n"+one,0],
+      ['{"status":"blocked","status":"connected"}\n',0],['{"status":"connected","row":"'+"X".repeat(65536)+'"}\n',0],
+      ['{"status":"blocked","code":"TOKEN_DO_NOT_ECHO"}\n',2],['{"status":"handed_off"}\n',0]]){
+    assert.deepEqual(await read(text,code),{status:"unknown",code:"CHECK_ORIGINAL_RECEIPT"});
+  }
+  assert.throws(()=>readAdapterReceipt({stdout:null}));
+});

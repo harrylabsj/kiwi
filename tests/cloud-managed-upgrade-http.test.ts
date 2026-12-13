@@ -170,6 +170,7 @@ describe("merchant workbench managed upgrade HTTP", () => {
     data: object,
     origin = ORIGIN,
     csrf = session.csrf,
+    entry?: string,
   ) {
     return fetch(base + UPGRADE + path, {
       method: "POST",
@@ -177,6 +178,7 @@ describe("merchant workbench managed upgrade HTTP", () => {
         origin,
         cookie: session.cookie,
         "x-csrf-token": csrf,
+        ...(entry ? {"x-kiwi-upgrade-entry":entry}:{}),
         "content-type": "application/json",
       },
       body: JSON.stringify(data),
@@ -253,6 +255,32 @@ describe("merchant workbench managed upgrade HTTP", () => {
     expect(absentOrigin.status).toBe(403);
     expect((await post("/prepare", direct, { idempotency_key: "first" })).status).toBe(403);
     expect((await post("/apply", direct, { operation_id: OPERATION_ID })).status).toBe(403);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("pins the conversation return path to a one-use owner authorization, never a caller URL",async()=>{
+    await listen(feature);
+    const owner=await login(),other=await login();
+    const session=await get("/merchant/api/session",owner.cookie);
+    expect(await session.json()).toMatchObject({can_manage_runtime_upgrade:true});
+    const gateway=await login("merchant:"+MERCHANT);
+    expect(await (await get("/merchant/api/session",gateway.cookie)).json()).not.toHaveProperty("can_manage_runtime_upgrade");
+    const route="/workbuddy/authorize";
+    const begin=(flag:string)=>post(route,owner,{bootstrapToken:BOOTSTRAP},ORIGIN,owner.csrf,flag);
+    expect((await begin("https://wrong.test")).status).toBe(400);
+    expect((await post(route,owner,{bootstrapToken:BOOTSTRAP,next:"/merchant/"})).status).toBe(400);
+    const response=await begin("conversation");
+    expect(response.status).toBe(200);
+    const {authorization_url}=await response.json() as {authorization_url:string};
+    const state=new URL(authorization_url).searchParams.get("state")!;
+    expect(authorization_url).not.toContain("trusted/upgrade");
+    expect((await callback(state,other.cookie)).status).toBe(403);
+    expect((await get(WORKBUDDY_UPGRADE_CALLBACK_PATH+"?state="+state+"&code=x&next=/merchant/",owner.cookie)).status).toBe(400);
+    const back=await callback(state,owner.cookie);
+    expect(back.status).toBe(303);
+    expect(back.headers.get("location")).toBe("/merchant/trusted/upgrade");
+    expect((await callback(state,owner.cookie)).status).toBe(403);
     expect(prepare).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AuthContext } from "../src/a2a/server/types.js";
+import {createStoreQuestions} from "../src/mcp/store-questions.js";
 import { BuyerFollowups } from "../src/merchant-core/support/buyer-followups.js";
 import { expect, it } from "vitest";
 import { readBuyerFollowup } from "../src/buyer-core/a2a-buyer-followups.js";
@@ -214,7 +215,9 @@ it("exposes a signed A2A clarification and the merchant's later answer to the bu
   const signer = new OpenInquirySessionSigner();
   const queue = new BuyerFollowups(dir, "shop_test", now);
   const sku = "sku-001";
+  let paused=false;
   const stack = await startTestA2aStack({
+    serviceAvailability:{check:()=>paused?{accepting:false,state:"PAUSED",reason:"test"}:{accepting:true}},
     now, productSource: { getProduct: async () => ({ price: 189, currency: "CNY", unit: "piece", stock: 120, source_evidence: { system: "fixture" } }) },
     buyerProductQa: { merchantId: "shop_test", read: async () => ({ ...facts, sku }) }, buyerFollowups: () => queue,
     buyerNegotiationAssist: true, merchantPolicy: { max_auto_discount_percent: 10 },
@@ -250,9 +253,26 @@ it("exposes a signed A2A clarification and the merchant's later answer to the bu
     const query = { task_id: quote.task_id, candidate_id: step.merchant_extensions?.candidate_id, case_ref: ref };
     expect(await call("kiwi_get_merchant_followup", query)).toMatchObject({ status: "pending" });
     expect(await call("kiwi_get_merchant_followup", { ...query, candidate_id: "other-candidate" })).toEqual({ status: "unavailable" });
-    queue.changeOwner("fixture-owner", String(ref), 1, { kind: "claim" });
-    queue.changeOwner("fixture-owner", String(ref), 2, { kind: "answer", answer: "支持单色丝印" });
+    const chat=createStoreQuestions({queue,ownerPrincipalId:"fixture-owner",merchantId:"shop_test"});
+    const change=(args:Record<string,unknown>)=>chat(args,"fixture-owner","shop_test",true);
+    const item=queue.chatCase(String(ref))!;
+    const target={case_ref:item.case_ref,sku:item.sku,version:item.version,topic:item.topic,quantity:item.quantity};
+    const preview={action:"preview",decision:"answer",...target,answer:"支持单色丝印"};
+    const review=change(preview);
+    expect(review.status).toBe("preview");
+    expect(queue.chatCase(item.case_ref)?.status).toBe("pending");
+    const request={...preview,action:"apply",review_id:review.review_id};
+    expect(change(request)).toMatchObject({status:"applied",item:{version:3,status:"answered"}});
+    expect(change(request)).toMatchObject({status:"applied",replay:true});
+    paused=true;
     expect(await call("kiwi_get_merchant_followup", query)).toMatchObject({ status: "answered", answer: "支持单色丝印" });
+    const retract={action:"preview",decision:"withdraw",...target,version:3};
+    expect(change({...retract,action:"apply",review_id:change(retract).review_id})).toMatchObject({status:"applied",item:{status:"closed_without_answer"}});
+    const closed=await call("kiwi_get_merchant_followup", query);
+    expect(closed).toMatchObject({status:"closed_without_answer"});
+    expect(JSON.stringify(closed)).not.toContain("支持单色丝印");
+    expect(change(request)).toMatchObject({status:"blocked"});
+    paused=false;
     const counter = await call("kiwi_negotiate", { task_id: quote.task_id, action: "counter_offer", summary: "如果改买100件，交期可以放宽吗？" });
     expect(counter.step).toMatchObject({ merchant_extensions: { candidate_id: query.candidate_id, next_step: {
       kind: "new_rfq", sku, quantity: { value: 100, unit: "piece" }, requires_buyer_confirmation: true,

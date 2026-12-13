@@ -15,6 +15,39 @@
   },
   "tools": [
     {
+      "name": "kiwi_merchant_store_activity",
+      "description": "只读本店待审批、经营计划、销售机会、跟进和订单状态。",
+      "inputSchema": { "type":"object", "required":["section"], "additionalProperties":false, "properties":{
+        "section":{"type":"string","enum":["approvals","plans","opportunities","followups","orders"]},
+        "candidate_id":{"type":"string","pattern":"^act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "order_ref":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
+        "record_id":{"type":"string","pattern":"^ord_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "evidence_source":{"type":"string","enum":["manual_report","csv_import","external_verified"]},
+        "cursor":{"type":"string","pattern":"^(0|[1-9][0-9]{0,8})$"},
+        "limit":{"type":"integer","minimum":1,"maximum":20}
+      } }
+    },
+    {
+      "name": "kiwi_merchant_store_status",
+      "description": "核对本店营业、名片、商品、名额、待审批及发布授权。缺少回执时不能宣称已上线。",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "kiwi_merchant_list_products",
+      "description": "读取本店接待使用的文件商品表，按页返回。库存未知保持为空。",
+      "inputSchema": { "type": "object", "properties": { "title":{"type":"string","maxLength":120}, "expires_within_days":{"type":"integer","minimum":0}, "cursor": { "type": "string", "pattern": "^[0-9]+$" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "additionalProperties": false }
+    },
+    {
+      "name": "kiwi_merchant_get_product",
+      "description": "按 SKU 查看本店商品和计价单位。",
+      "inputSchema": { "type": "object", "properties": { "sku": { "type": "string" } }, "required": ["sku"], "additionalProperties": false }
+    },
+    {
+      "name": "kiwi_merchant_get_inventory",
+      "description": "按 SKU 核对本店库存和读取时间。",
+      "inputSchema": { "type": "object", "properties": { "sku": { "type": "string" } }, "required": ["sku"], "additionalProperties": false }
+    },
+    {
       "name": "kiwi_merchant_connection_status",
       "description": "读取本机绑定的固定商家实例与授权状态（不含 token/sharecode）。",
       "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }

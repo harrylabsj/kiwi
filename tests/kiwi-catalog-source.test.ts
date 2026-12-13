@@ -22,6 +22,7 @@ import {
   KiwiCatalogSource,
 } from "../src/discovery/index.js";
 import { DESTINATION_TYPES } from "../src/handoff/destination.js";
+import { searchStoreAsBuyer } from "../src/cloud/listing-buyer-check.js";
 import { PRODUCT_VERSION } from "../src/product-cli.js";
 
 type FetchInput = Parameters<typeof fetch>[0];
@@ -564,6 +565,61 @@ function listingFixture(overrides: Record<string, unknown> = {}): Record<string,
     ...(overrides.searchResult as Record<string, unknown> | undefined),
   };
 }
+
+describe("整批商品的公开可见性",()=>{
+  const binding={agent_id:"cagt_01JABC",merchant_id:"mrc_01JABC",binding_id:"private-binding",key_id:"private-key",runtime_origin:"https://one.example"};
+  const catalogUrl="https://catalog.example";
+  const original=Array.from({length:100},(_,i)=>({sku:"private-ref-"+i,id:"lst_"+i,title:"同名型号",digest:"d".repeat(64)}));
+  const item=(i:number,changes:Record<string,unknown>={})=>listingFixture({listing:{
+    listing_id:original[i]!.id,title:original[i]!.title,source_product_ref:original[i]!.sku,listing_digest:original[i]!.digest,...changes
+  }});
+  it("100 件只读两页，按同一商家、接待身份、商品、标题、编号和版本精确核对，不发送商品内容与凭据",async()=>{
+    const calls:Array<{url:URL;init?:FetchInit}>=[];
+    const fetchImpl:typeof fetch=async(input,init)=>{
+      const url=new URL(String(input));calls.push({url,init});
+      const second=url.searchParams.get("cursor")==="second";
+      const results=Array.from({length:50},(_,i)=>item(i+(second?50:0)));
+      if(second){
+        results[1]=item(51,{listing_digest:"b".repeat(64)});
+        results[2]=item(52,{title:"其他型号"});
+        results[3]=item(53,{listing_id:"lst_another"});
+        results.pop();
+      }
+      return Response.json({ok:true,results:results.reverse(),next_cursor:second?"":"second"});
+    };
+    const state=await searchStoreAsBuyer({catalogUrl,binding,fetchImpl},original);
+    expect(calls).toHaveLength(2);
+    for(const {url,init} of calls){
+      expect(url.pathname).toBe("/v1/listings/search");
+      expect(url.searchParams.get("owner_agent_id")).toBe(binding.agent_id);
+      expect(url.searchParams.get("merchant_id")).toBe(binding.merchant_id);
+      expect(url.searchParams.has("q")).toBe(false);
+      expect(url.href).not.toMatch(/private|lst_/);
+      expect(init?.method??"GET").toBe("GET");
+      expect(init?.body).toBeUndefined();
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      expect(new Headers(init?.headers).has("x-kiwi-binding-jws")).toBe(false);
+    }
+    expect([...state.values()].filter(x=>x==="found")).toHaveLength(96);
+    expect(state.get(original[99]!.sku)).toBe("not_found");
+    for(const i of [51,52,53])expect(state.get(original[i]!.sku)).toBe("changed");
+  });
+  it.each(["wrong-owner","wrong-merchant","disabled","duplicate","duplicate-sku","cycle","missing-cursor","timeout","broken","over-limit"])("结果冲突或不完整不能当作没搜到 %s",async mode=>{
+     let calls=0;
+     const fetchImpl:typeof fetch=async()=>{
+       calls++;
+       if(mode==="timeout")throw Error("unavailable");
+       if(mode==="broken")return new Response(null,{status:503});
+       const row=item(0,mode==="wrong-owner"?{owner_agent_id:"other"}:mode==="wrong-merchant"?{merchant_id:"other"}:{});
+       if(mode==="disabled")row.agent={...(row.agent as object),administrative_state:"revoked"};
+       const results=mode==="duplicate"?[row,row]:mode==="duplicate-sku"?[row,item(1,{source_product_ref:original[0]!.sku})]:
+         mode==="cycle"||mode==="over-limit"?[]:[row];
+       return Response.json({ok:true,results,...(mode==="missing-cursor"?{}:{next_cursor:mode==="cycle"?"again":mode==="over-limit"?String(calls):""})});
+     };
+     await expect(searchStoreAsBuyer({catalogUrl,binding,fetchImpl},original)).rejects.toThrow();
+     expect(calls).toBe(mode==="cycle"?2:mode==="over-limit"?20:1);
+  });
+});
 
 describe("KiwiCatalogSource listing methods (v0.4 / CD #22-#24)", () => {
   it("searchListings parses results and keeps CD #24 constants", async () => {

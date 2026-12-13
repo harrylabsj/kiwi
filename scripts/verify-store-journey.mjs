@@ -1,0 +1,1926 @@
+// One disposable store, real local Runtime, owner OAuth, desktop and Catalog.
+// Only platform allocation, release provenance, account consent and issuance
+// are simulated. No pre-seeding of Runtime identity, bindings, products or grants.
+import assert from "node:assert/strict";
+import { spawn, execFile } from "node:child_process";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { once } from "node:events";
+import { promisify } from "node:util";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { A2AClient } from "../dist/a2a/client/client.js";
+import { OpenInquirySessionSigner } from "../dist/a2a/open-inquiry-session.js";
+import { createOpenInquiryTransport } from "../dist/a2a/client/open-inquiry-transport.js";
+import { finalizeEnvelope } from "../dist/negotiation/domain/envelope.js";
+import { readBuyerFollowup } from "../dist/buyer-core/a2a-buyer-followups.js";
+import { envelopeToMessage } from "../dist/buyer-core/a2a-knp.js";
+import {
+  newMessageId,
+  newExchangeId,
+  newNegotiationId,
+} from "../dist/negotiation/domain/identifiers.js";
+import { tmpdir } from "node:os";
+import { developmentProgram, installCloud, startCloud } from "./fixtures/installed-cloud.mjs";
+import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
+import { hostFixture } from "./fixtures/opening-host.mjs";
+import { bootstrapCloudRuntime } from "../dist/cloud/bootstrap.js";
+import { namedWorkbook } from "./fixtures/worksheet-selection.mjs";
+import { singleSheetXlsx } from "../dist/fs/office-xml.js";
+import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
+import { publicKeyThumbprint, jwkThumbprint } from "../dist/trust/binding/thumbprint.js";
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const catalogRepo = resolve(process.env.KIWI_CATALOG_REPO ?? join(repo, "../kiwi-catalog"));
+const python = process.env.KIWI_CATALOG_PYTHON ?? join(catalogRepo, ".venv/bin/python");
+const root = mkdtempSync(join(repo, ".journey-"));
+const origin = "https://kiwi-fixture.app.workbuddy.host",
+  catalog = "https://catalog.example";
+const installedRuntime = process.argv.includes("--installed-runtime");
+let installedReport;
+const state = join(root, "state"),
+  desktop = join(root, "desktop"),
+  artifact = installedRuntime
+    ? mkdtempSync(join(tmpdir(), "kiwi-installed-runtime-"))
+    : join(root, "runtime");
+const shop = "本机开店测试",
+  title = "青山工具箱";
+const cli = process.env.KIWI_TEST_ADAPTER_CLI ?? join(repo, "dist/workbuddy-adapter/cli.js");
+const socket = createServer();
+await new Promise((ok) => socket.listen(0, "127.0.0.1", ok));
+const port = socket.address().port;
+await new Promise((ok) => socket.close(ok));
+const base = "http://127.0.0.1:" + port;
+const systemFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  const target = new URL(String(url));
+  if (target.hostname !== "127.0.0.1" || target.protocol !== "http:")
+    throw Error("External network disabled");
+  return systemFetch(target, init);
+};
+const authority = generateKeyPairSync("ed25519");
+const config = {
+  issuer: join(root, "issuer.pem"),
+  db: join(root, "catalog.sqlite"),
+  openingDir: join(root, "approvals"),
+  openingPublicKey: Buffer.from(
+    authority.publicKey.export({ format: "jwk" }).x,
+    "base64url",
+  ).toString("hex"),
+  loopbackRuntimePort: port,
+};
+const configFile = join(root, "bridge.json");
+const save = (path, value) => writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+const events = [];
+const rowRetry = process.argv.includes("--retry-excel");
+const attempts = [];
+let ownerCookie, ownerPassword, instance, adapter, ownerAccount, opening, device, observedCard;
+let selfReads = 0;
+const pending = new Set();
+async function bridge(method, path, body, headers = {}, signedMessage) {
+  const child = spawn(python, [join(repo, "scripts/fixtures/enrollment-bridge.py"), configFile], {
+    cwd: catalogRepo,
+    env: {
+      PATH: process.env.PATH,
+      PYTHONPATH: catalogRepo,
+      PYTHONDONTWRITEBYTECODE: "1",
+      HOME: root,
+    },
+    timeout: 20000,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "",
+    stderr = "";
+  child.stdout.on("data", (b) => (stdout += b));
+  child.stderr.on("data", (b) => (stderr += b));
+  const closed = once(child, "close");
+  child.stdin.end(
+    JSON.stringify({
+      method,
+      path,
+      body,
+      signedMessage,
+      headers: { "content-type": "application/json", ...headers },
+    }),
+  );
+  if ((await closed)[0] !== 0)
+    throw Error(
+      "Bridge failed: " + (stderr.match(/\b\w+(?:Error|Exception)\b/g)?.at(-1) ?? "transport"),
+    );
+  const result = JSON.parse(stdout.trim().split("\n").at(-1));
+  events.push({ method, route: path.split("?")[0], status: result.status });
+  return result;
+}
+async function account() {
+  const post = async (path, body) => {
+    const response = await bridge("POST", "/v1/accounts/register" + path, body);
+    assert.equal(response.status, 200);
+    return response;
+  };
+  const email = "isolated-owner@example.com";
+  const code = JSON.parse((await post("/code", { email })).text).verification_code;
+  const ticket = JSON.parse((await post("/verify", { email, code })).text).verification_ticket;
+  const created = await post("", {
+    email,
+    verification_ticket: ticket,
+    merchant_name: shop,
+    password: "isolated-merchant-password",
+    phone: "+86 138 0000 0000",
+  });
+  const cookie = created.headers["set-cookie"].split(";")[0];
+  const profile = await bridge("GET", "/v1/accounts/me", undefined, { cookie });
+  assert.equal(profile.status, 200);
+  return {
+    accountId: JSON.parse(created.text).account_id,
+    merchantId: JSON.parse(profile.text).merchant_id,
+  };
+}
+function grant() {
+  assert.ok(device && observedCard && opening);
+  assert.equal(device.body.binding.runtime_origin, opening.origin);
+  assert.equal(device.body.public_preview.name, shop);
+  assert.equal(contentDigest(device.body.public_preview), contentDigest(observedCard));
+  assert.equal(device.body.binding.key_id, observedCard.securitySchemes["kiwi-signature"].keyid);
+  assert.equal(
+    jwkThumbprint(device.body.binding.key_jwk),
+    publicKeyThumbprint(observedCard.securitySchemes["kiwi-signature"].publicKeyPem),
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const approval = {
+    purpose: "kiwi.open-new-store.v1",
+    audience: catalog,
+    account_id: ownerAccount.accountId,
+    merchant_id: ownerAccount.merchantId,
+    app_id: opening.app_id,
+    enrollment_id: device.id,
+    runtime_origin: origin,
+    key_thumbprint: jwkThumbprint(device.body.binding.key_jwk),
+    card_digest: contentDigest(observedCard),
+    generation: 1,
+    service_epoch: 1,
+    actions: ["runtime:bind", "card:publish", "heartbeat"],
+    issued_at: now,
+    expires_at: now + 120,
+  };
+  assert.equal(
+    device.body.public_profile_revision,
+    contentDigest({
+      purpose: "kiwi.workbuddy-opening-profile.v1",
+      app_id: opening.app_id,
+      runtime_origin: origin,
+      key_thumbprint: approval.key_thumbprint,
+      generation: 1,
+      service_epoch: 1,
+      card_digest: approval.card_digest,
+    }),
+  );
+  const signature = sign(null, Buffer.from(canonicalize(approval)), authority.privateKey).toString(
+    "hex",
+  );
+  save(join(config.openingDir, device.id + ".json"), { approval, signature });
+}
+async function forward(input, init = {}) {
+  const url = new URL(String(input)),
+    method = init.method ?? "GET";
+  if (url.origin === origin) {
+    assert.equal(method, "GET");
+    assert.equal(url.pathname, "/.well-known/agent-card.json");
+    selfReads++;
+    if (selfReads === 1 && process.argv.includes("--cold-start"))
+      return new Response(null, { status: 503 });
+    const response = await fetch(base + url.pathname, init);
+    observedCard = await response.clone().json();
+    return response;
+  }
+  assert.equal(url.origin, catalog);
+  const body = init.body ? JSON.parse(init.body) : undefined;
+  if (process.argv.includes("--saved-products") && method==="POST" && url.pathname==="/v1/listings/publish" &&
+      String(body.source_product_ref).startsWith("OLD-")) {
+    const signed = new Headers(init.headers).get("x-kiwi-binding-jws");
+    const fields = JSON.parse(Buffer.from(signed.split(".")[1],"base64url").toString("utf8"));
+    assert.equal(fields.publication_intent,"create_only");
+    assert.ok(["OLD-A","OLD-B"].includes(body.source_product_ref));
+    assert.doesNotMatch(JSON.stringify(body),/private-field|supply_note|stock|price/);
+  }
+  if (rowRetry && method === "POST" && url.pathname === "/v1/listings/publish") {
+    const sku = body.source_product_ref;
+    const key = new Headers(init.headers).get("idempotency-key");
+    assert.ok(key);
+    attempts.push({ sku, key });
+    if (sku === "SKU7" && attempts.filter((a) => a.sku === sku).length === 1)
+      return Response.json({ error: "LISTINGS_CAPACITY_EXCEEDED" }, { status: 410 });
+    if (sku === "SKU12") return new Response(null, { status: 503 });
+  }
+  const result = await bridge(
+    method,
+    url.pathname + url.search,
+    body,
+    Object.fromEntries(new Headers(init.headers)),
+  );
+  if (url.pathname === "/v1/enrollments/device" && result.status < 300) {
+    assert.ok(!device, "duplicate enrollment");
+    device = { id: JSON.parse(result.text).enrollment_id, body };
+  }
+  return new Response(result.text || null, { status: result.status, headers: result.headers });
+}
+function transport(input, init) {
+  const work = forward(input, init);
+  pending.add(work);
+  work.then(
+    () => pending.delete(work),
+    () => pending.delete(work),
+  );
+  return work;
+}
+const env = {
+  PATH: process.env.PATH,
+  KIWI_WORKBUDDY_ADAPTER_DIR: desktop,
+  KIWI_FIXTURE_TARGET: base,
+};
+const args = ["--import", join(repo, "scripts/fixtures/opening-transport.mjs"), cli];
+let entryChecks = 0;
+async function assertConversationEntry(cookie) {
+  const headers = cookie ? { cookie } : {};
+  for (const route of [
+    "/",
+    "/merchant",
+    "/merchant/",
+    "/merchant/product-help.html",
+    "/merchant/weixin",
+    "/merchant/pending",
+    "/admin",
+    "/admin/pending",
+    "/admin/onboarding",
+    "/admin/rfq",
+  ]) {
+    const response = await local(base + route + "?sharecode=never-echo", { headers });
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.match(body, /WorkBuddy/);
+    assert.doesNotMatch(body, /工作台|never-echo|<script|href=|<form|本机开店测试|青山工具箱/);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+  for (const [method, route] of [
+    ["GET", "/merchant/api/onboarding"],
+    ["POST", "/merchant/api/onboarding/intents"],
+    ["GET", "/merchant/api/v1/catalog/connect/pairing"],
+    ["POST", "/merchant/api/v1/catalog/connect/begin"],
+    ["POST", "/merchant/api/v1/catalog/connect/owner-proof"],
+    ["POST", "/pairing/redeem"],
+  ]) {
+    assert.equal((await local(base + route, { method, headers })).status, 404);
+  }
+  assert.equal(
+    (await local(base + "/merchant/api/session", { headers })).status,
+    cookie ? 200 : 401,
+  );
+  assert.equal((await local(base + "/merchant/trusted/register")).status, 200);
+  const login = await local(base + "/admin/login?next=%2Fmerchant%2F");
+  const html = await login.text();
+  assert.doesNotMatch(html, /工作台|href="\/merchant\/"/);
+  assert.match(html, /name="next" value="\/"/);
+  entryChecks++;
+}
+async function start() {
+  if (installedRuntime) {
+    instance = await startCloud({ artifact, state, port, transport, report: installedReport });
+    await assertConversationEntry();
+    return;
+  }
+  instance = await bootstrapCloudRuntime({
+    artifactRoot: artifact,
+    env: {
+      PORT: String(port),
+      KIWI_CLOUD_BIND_HOST: "127.0.0.1",
+      KIWI_CLOUD_CONFIG: join(artifact, "cloud.config.json"),
+      KIWI_CLOUD_DATA_DIR: state,
+      KIWI_CLOUD_PRODUCTS_FILE: join(state, "products.json"),
+      KIWI_CLOUD_PROFILE: join(artifact, "pilot/merchant.yaml"),
+      KIWI_CATALOG_URL: catalog,
+      ...(process.argv.includes("--no-quote-queue") ? { KIWI_BUYER_FOLLOWUPS: "0" } : {}),
+    },
+    log: () => {},
+    catalogFetchImpl: transport,
+  });
+  await assertConversationEntry();
+}
+async function stop() {
+  await instance?.close();
+  instance = undefined;
+  await Promise.allSettled([...pending]);
+}
+const later = async (check, timeout = 45000) => {
+  const deadline = Date.now() + timeout;
+  do {
+    if (await check()) return;
+    await delay(200);
+  } while (Date.now() < deadline);
+  throw Error("Expected stage not reached");
+};
+const counts = () => ({
+  device: events.filter((e) => e.route === "/v1/enrollments/device").length,
+  binding: events.filter((e) => e.route.endsWith("/runtime-bindings") && e.method === "POST")
+    .length,
+  card: events.filter((e) => e.route.endsWith("/card-publications") && e.method === "POST").length,
+  listing: events.filter((e) => e.route === "/v1/listings/publish").length,
+});
+const local = (url, init = {}) => fetch(url, { ...init, redirect: "manual" });
+// Simulated native owner UI and vault, confined to the loopback test store.
+// Production host code never reads back a password or chooses a decision.
+async function consent(request, onlyStore, denied, switchDuringCallback) {
+  const auth = new URL(request.authorizationUrl);
+  const expectedCallback = new URL(auth.searchParams.get("redirect_uri"));
+  assert.equal(expectedCallback.hostname, "127.0.0.1");
+  assert.equal(expectedCallback.pathname, "/oauth/callback");
+  assert.equal(auth.origin, origin);
+  assert.equal(auth.pathname, "/oauth/authorize");
+  assert.equal(auth.searchParams.has("sharecode"), false);
+  const submit = (path, data, headers = {}) =>
+    local(base + path, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+      body: new URLSearchParams(data),
+    });
+  const next = auth.pathname + auth.search;
+  if (!ownerCookie) {
+    const login = await local(base + next);
+    const signIn = new URL(login.headers.get("location"), origin);
+    assert.equal(signIn.pathname, "/admin/login");
+    assert.equal(signIn.searchParams.get("next"), next);
+    const signed = await submit("/admin/login", { password: ownerPassword.toString(), next });
+    ownerPassword.fill(0);
+    assert.equal(signed.status, 303);
+    ownerCookie = signed.headers.get("set-cookie").split(";")[0];
+  }
+  const cookie = ownerCookie;
+  await assertConversationEntry(cookie);
+  const page = await local(base + next, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  if (onlyStore) assert.doesNotMatch(html, /同意授权并上架/);
+  else assert.match(html, /同意授权并上架/);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1];
+  assert.ok(csrf);
+  const back = await submit(
+    "/oauth/authorize",
+    { csrf, decision: denied ? "deny" : "approve" },
+    { cookie },
+  );
+  const redirect = new URL(back.headers.get("location"));
+  assert.equal(redirect.origin, expectedCallback.origin);
+  assert.equal(redirect.pathname, expectedCallback.pathname);
+  switchDuringCallback?.();
+  const response = await local(redirect);
+  if (switchDuringCallback) {
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /未能核对原店/);
+    return;
+  }
+  if (denied) {
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /未授权/);
+    return;
+  }
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), onlyStore ? /已授权|店铺已连接/ : /正在等待新店就绪/);
+}
+async function extendOwner(feature, scope, label, limit) {
+  const auth = spawn(process.execPath, [...args, "authorize", feature, ...(limit === undefined ? [] : [String(limit)])], {
+    env,
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 60000,
+  });
+  try {
+    const closed = once(auth, "close");
+    const lines = createInterface({ input: auth.stdout })[Symbol.asyncIterator]();
+    const ticket = JSON.parse((await lines.next()).value);
+    assert.equal(ticket.status, "awaiting_owner");
+    const redirect = await local(ticket.authorization_url);
+    const url = new URL(redirect.headers.get("location"));
+    assert.equal(url.origin, origin);
+    assert.equal(url.pathname, "/oauth/authorize");
+    const page = await local(base + url.pathname + url.search, {
+      headers: { cookie: ownerCookie },
+    });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, label);
+    if (feature === "manual-quotes") {
+      assert.match(html, /允许查看本店买家待确认问题/);
+      assert.match(html, /7 天内可查询/);
+      assert.doesNotMatch(html, /merchant:questions-manage/);
+    }
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1];
+    assert.ok(csrf);
+    const back = await local(base + "/oauth/authorize", {
+      method: "POST",
+      headers: { cookie: ownerCookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, decision: "approve" }),
+    });
+    const callback = new URL(back.headers.get("location"));
+    assert.equal(callback.origin, new URL(ticket.authorization_url).origin);
+    const response = await local(callback);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /本店授权已更新/);
+    const result = JSON.parse((await lines.next()).value);
+    assert.deepEqual(result, {
+      status: "authorized",
+      added: Array.isArray(scope) ? scope : [scope],
+    });
+    assert.equal((await closed)[0], 0);
+  } finally {
+    if (auth.exitCode === null) auth.kill();
+  }
+}
+async function verifyInquiry() {
+  const puts = () =>
+    events.filter((e) => e.method === "PUT" && e.route.endsWith("/public-inquiry-consent")).length;
+  const prior = puts();
+  const run = async (input, code = 0) => {
+    const child = spawn(process.execPath, [...args, "inquiry"], {
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 45000,
+    });
+    const closed = once(child, "close");
+    child.stdin.end(JSON.stringify(input));
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const line = (await lines.next()).value;
+    const result = JSON.parse(line);
+    assert.doesNotMatch(line, /access_token|sharecode|https?:|binding_id|private-local/);
+    console.log("Inquiry", input.action, result.status, result.channel_state ?? result.code);
+    assert.equal((await closed)[0], code);
+    return result;
+  };
+  const check = () => run({ action: "status" });
+  const readOnly = await check();
+  assert.equal(readOnly.channel_state, "ready");
+  assert.equal(readOnly.can_manage, false);
+  assert.equal(readOnly.review_id, undefined);
+  assert.equal(
+    (await run({ action: "pause", review_id: "inq_" + "0".repeat(48) }, 2)).code,
+    "INQUIRY_AUTHORIZATION_REQUIRED",
+  );
+  await extendOwner("inquiry", "merchant:public-inquiry-control", /暂停或开启本店开放询价/);
+  const active = await check();
+  assert.equal(active.next_action, "pause");
+  assert.equal(puts(), prior);
+  const pause = { action: "pause", review_id: active.review_id };
+  assert.equal((await run(pause)).channel_state, "paused");
+  assert.equal((await run(pause)).replayed, true);
+  const session = read(join(state, "merchant-enrollments.json")).sessions.find(
+    (s) => s.status === "published",
+  );
+  const info = await bridge("GET", "/v1/agents/" + session.catalog_agent_id + "/public-inquiry");
+  assert.equal(info.status, 404);
+  await stop();
+  await start();
+  const paused = await check();
+  assert.equal(paused.channel_state, "paused");
+  assert.equal(paused.service_state, "OPERATING");
+  assert.equal(paused.next_action, "enable");
+  assert.equal(puts(), prior + 1);
+  const current = JSON.parse(
+    (await promisify(execFile)(process.execPath, [...args, "store"], { env, timeout: 30000 }))
+      .stdout,
+  );
+  assert.equal(current.active_products, 1);
+  assert.equal(current.card_verified, true);
+  assert.equal(
+    (
+      await run({
+        action: "enable",
+        review_id: paused.review_id,
+        terms_version: paused.terms_version,
+      })
+    ).channel_state,
+    "ready",
+  );
+  assert.equal((await check()).channel_state, "ready");
+  assert.equal(puts(), prior + 2);
+  assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
+  return {
+    owner_scope: true,
+    passive_read: true,
+    pause_persisted: true,
+    public_route_when_paused: info.status,
+    store_operating: true,
+    consent_writes: puts() - prior,
+  };
+}
+// The private cost 12.73 can also occur in ISO seconds, e.g. :12.731Z.
+// Exclude only canonical, round-tripping timestamps. Still check every other
+// byte, including private values embedded in the buyer-facing text.
+function assertPrivateValuesAbsent(text) {
+  const payload = text.replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (stamp) =>
+    Number.isFinite(Date.parse(stamp)) && new Date(stamp).toISOString() === stamp
+      ? "[timestamp]"
+      : stamp,
+  );
+  assert.doesNotMatch(payload, /12\.73|private-local|xsel_|sharecode|device_code|access_token/);
+}
+// Repeat in new CLI processes, without changing the desktop binding or keys.
+async function verifySavedStore(workbook, worksheet) {
+  const stored = join(desktop,"token.enc");
+  const before = readFileSync(stored);
+  const pointer = readFileSync(join(desktop,"recent-excel.enc"));
+  for(const file of [stored, join(desktop,"binding.json")])
+    assert.doesNotMatch(readFileSync(file,"utf8"),/PUBLIC KEY|bindingVersion|runtime_identity|cagt_/);
+  async function run(label,command,fail=0) {
+    const trace = join(root,"proof-"+label);
+    const { stdout,code=0 } = await promisify(execFile)(process.execPath,[...args,...command],{
+      env:{...env,KIWI_FIXTURE_PROOF_TRACE:trace,KIWI_FIXTURE_FAIL_PROOF:String(fail)},timeout:30000,
+    }).catch(error=>({stdout:error.stdout,code:error.code}));
+    assert.equal(code,fail?2:0);
+    assert.doesNotMatch(stdout,/PUBLIC KEY|bindingVersion|runtime_identity|cagt_|x-share-code|access_token/);
+    const reply=JSON.parse(stdout);
+    const calls=readFileSync(trace,"utf8").trim().split("\n");
+    assert.equal(calls[0],"proof");
+    assert.equal(calls.includes("publish"),false);
+    if (fail) {
+      assert.deepEqual(reply,{status:"blocked",code:"ORIGINAL_ENDPOINT_UNVERIFIED"});
+      if (fail===1) assert.deepEqual(calls,["proof"]);
+      else {
+        assert.ok(calls.includes("authenticated"));
+        assert.equal(calls.at(-1),"proof");
+      }
+    } else {
+      assert.equal(reply.status,"ready_for_excel");
+      assert.equal(reply.local_products,1);
+    }
+  }
+  await run("store",["store"],1);
+  await run("orders",["activity","orders"],1);
+  await run("upload",["publish-excel","--file",workbook,...(worksheet?["--sheet",worksheet]:[])],2);
+  assert.ok(before.equals(readFileSync(stored)));
+  assert.ok(pointer.equals(readFileSync(join(desktop,"recent-excel.enc"))));
+  await run("restored",["store"]);
+  assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:1});
+  return { store_held:true, orders_held:true, stopped_before_upload:true, retained_receipt:true, restored_without_login:true };
+}
+
+async function verifyOriginalEndpoint() {
+  const { CloudCardSource } = await import("../dist/discovery/catalog-source/cloud-card.js");
+  const { resolveOriginalStore } = await import("../dist/workbuddy-adapter/recovery.js");
+  const session = read(join(state, "merchant-enrollments.json")).sessions.find(s => s.status === "published");
+  assert.ok(session);
+  const trusted = createPublicKey(readFileSync(config.issuer));
+  const source = new CloudCardSource({
+    baseUrl: catalog,
+    trust: { resolveIssuerKey: kid => kid === "cross-test-issuer" ? trusted : undefined },
+    fetchImpl: transport,
+  });
+  const status = {
+    account: {merchant_id: ownerAccount.merchantId, email_verified: true},
+    onboarding: {status: session.status},
+    card: {agent_id:session.catalog_agent_id, published:true, origin},
+  };
+  const proof = origin + "/control/challenge";
+  const nonces = new Set();
+  let previous;
+  const fetchProof = async (url, init) => {
+    assert.equal(url, proof);
+    assert.equal(init.method, "POST");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.credentials, "omit");
+    assert.deepEqual([...new Headers(init.headers).keys()].sort(), ["accept","cache-control","content-type"]);
+    const {challenge} = JSON.parse(init.body);
+    assert.equal(challenge.agent_id, session.catalog_agent_id);
+    assert.equal(challenge.merchant_id, ownerAccount.merchantId);
+    assert.ok(!nonces.has(challenge.nonce));
+    nonces.add(challenge.nonce);
+    const res = await local(base + "/control/challenge",init);
+    assert.equal(res.status,200);
+    previous = await res.json();
+    return Response.json(previous);
+  };
+  const first = await resolveOriginalStore(status,source,Date.now,fetchProof);
+  assert.equal(first.binding.instanceOrigin,origin);
+  assert.ok(first.id.startsWith("bound_"));
+  await assert.rejects(resolveOriginalStore(status,source,Date.now,async (url,init)=>{
+    assert.equal(url,proof);
+    assert.ok(!nonces.has(JSON.parse(init.body).challenge.nonce));
+    return Response.json(previous);
+  }),{code:"ORIGINAL_ENDPOINT_UNVERIFIED"});
+  const second=await resolveOriginalStore(status,source,Date.now,fetchProof,first.id);
+  assert.equal(second.id,first.id);
+  assert.equal(nonces.size,2);
+  assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:1});
+  return { live_runtime_proofs:nonces.size, replay_rejected:true, credentials_sent:false, original_store_unchanged:true };
+}
+
+async function verifySingleLaunch() {
+  const {verifyChatProduct}=await import("./fixtures/chat-product.mjs");
+  const result=await verifyChatProduct({args,env,state,desktop,counts,stop,start,verifyBuyer});
+  if (installedReport) {
+    await stop();
+    assert.equal(installedReport.starts, installedReport.shutdowns);
+  }
+  console.log(JSON.stringify({result:"PASS",chat_product:result,...counts(),
+    ...(installedReport?{installed_runtime:installedReport}:{})}));
+}
+
+async function verifyBuyer(sku, manual = false, amount = 2990) {
+  const endpoint = origin + "/a2a";
+  const session = read(join(state, "merchant-enrollments.json")).sessions.find(
+    (s) => s.status === "published",
+  );
+  assert.ok(session);
+  const catalogAgentId = session.catalog_agent_id;
+  const route = "/v1/agents/" + catalogAgentId + "/public-inquiry";
+  const info = await bridge("GET", route);
+  assert.equal(info.status, 200);
+  assert.equal(JSON.parse(info.text).available, true);
+  const relay = createOpenInquiryTransport({
+    catalogOrigin: catalog,
+    catalogAgentId,
+    merchantEndpoint: endpoint,
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), catalog + route);
+      assert.equal(init.method, "POST");
+      const signed = Buffer.from(init.body).toString("base64");
+      const response = await bridge(
+        "POST",
+        route,
+        undefined,
+        Object.fromEntries(new Headers(init.headers)),
+        signed,
+      );
+      return new Response(response.text, { status: response.status, headers: response.headers });
+    },
+  });
+  const client = new A2AClient({
+    url: endpoint,
+    signer: new OpenInquirySessionSigner(),
+    fetchImpl: relay,
+    timeoutMs: 12000,
+  });
+  const envelope = finalizeEnvelope({
+    capability: "com.harrylabsj.kiwi.shopping.negotiation",
+    protocol_version: "1.0",
+    negotiation_id: newNegotiationId(),
+    exchange_id: newExchangeId(),
+    message_id: newMessageId(),
+    actor: "buyer",
+    action: "inquiry",
+    created_at: new Date().toISOString(),
+    public_message: "请问这个商品的单价是多少？",
+    payload: { type: "inquiry", subject: { sku }, questions: [{ code: "price.list" }] },
+  });
+  const requests = () => events.filter((e) => e.route === route && e.method === "POST").length;
+  const prior = requests();
+  const result = await client.sendMessage(envelopeToMessage(envelope));
+  const reply = JSON.stringify(result);
+  assert.equal(requests(), prior + 1);
+  if (manual) {
+    assertPrivateValuesAbsent(reply);
+    assert.doesNotMatch(reply, /29\.9|amount_minor|unit_price/);
+    assert.match(reply, /本店已关闭自动报价/);
+    if (process.argv.includes("--no-quote-queue")) {
+      assert.match(reply, /本次未登记待办/);
+      assert.doesNotMatch(reply, /qa_[0-9a-f]{32}|kiwi_buyer_followup/);
+      return;
+    }
+    const entries = result.artifacts
+      ?.flatMap((a) => a.parts)
+      .filter((p) => p.kind === "data" && p.data.type === "kiwi_buyer_followup");
+    assert.equal(entries?.length, 1);
+    const receipt = entries[0].data;
+    assert.equal(receipt.topic, "quote_request");
+    assert.equal(receipt.sku, sku);
+    assert.equal(receipt.status, "pending");
+    assert.match(receipt.case_ref, /^qa_[0-9a-f]{32}$/);
+    assert.doesNotMatch(JSON.stringify(receipt), /buyer_identity|buyer_message|sender_identity/);
+    const original = { case_ref: receipt.case_ref, negotiation_id: envelope.negotiation_id };
+    return { ref: receipt.case_ref, check: () => readBuyerFollowup(client, original) };
+  }
+  assert.ok(
+    reply.includes((amount/100).toFixed(2)) || reply.includes(String(amount/100)+" 元") ||
+      reply.includes('"amount_minor":'+amount),
+  );
+  assertPrivateValuesAbsent(reply);
+  assert.equal(requests(), prior + 1);
+  console.log("PASS signed buyer inquiry through Catalog to the original Runtime after restart");
+}
+async function verifyRenewal(table) {
+  const file = join(state, "products.json");
+  const sku = table.products[0].sku;
+  const invoke = async (command, input, exit = 0) => {
+    const child = spawn(process.execPath, [...args, command], {
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 60000,
+    });
+    const done = once(child, "close");
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    child.stdin.end(JSON.stringify(input));
+    const line = (await lines.next()).value;
+    assert.equal(typeof line, "string");
+    assertPrivateValuesAbsent(line);
+    const result = JSON.parse(line);
+    assert.equal((await done)[0], exit, command + " " + result.status + " " + (result.code ?? ""));
+    return result;
+  };
+  // This is a throwaway store. Simulate elapsed time without expiring its
+  // identity, signing material, session or OAuth tokens.
+  const expired = new Date(Date.now() - 86400000).toISOString();
+  const before = { ...table.products[0], valid_until: expired };
+  save(file, { ...table, products: [before] });
+  const notReady = await local(base + "/readyz");
+  assert.equal(notReady.status, 503);
+  assert.match(await notReady.text(), /PRODUCT_EXPIRED/);
+  const past = await invoke("product", { expires_within_days: 0 });
+  assert.equal(past.expired_count, 1);
+  assert.equal(past.items[0].sku, sku);
+  assert.equal(past.items[0].expired, true);
+  const product = (await invoke("product", { sku })).product;
+  assert.equal(product.valid_until, expired);
+  const request = { sku, expected_revision: product.revision, extend_days: 30 };
+  assert.equal((await invoke("renew-product", request, 2)).code, "RENEWAL_AUTHORIZATION_REQUIRED");
+  assert.deepEqual(read(file).products, [before]);
+  await extendOwner("renew", "merchant:product-renewal", /延长商品资料有效期/);
+  const startAt = Date.now();
+  const receipt = await invoke("renew-product", request);
+  const deadline = Date.parse(receipt.valid_until);
+  assert.equal(receipt.status, "succeeded");
+  assert.equal(receipt.paused, false);
+  assert.equal(receipt.replay, false);
+  assert.equal(receipt.previous_valid_until, expired);
+  assert.equal(receipt.catalog_sync, "not_needed");
+  assert.ok(deadline >= startAt + 30 * 86400000 && deadline <= Date.now() + 30 * 86400000);
+  const updated = read(file).products[0];
+  assert.equal(updated.valid_until, receipt.valid_until);
+  assert.deepEqual(
+    { ...updated, updated_at: before.updated_at, valid_until: before.valid_until },
+    before,
+  );
+  assert.equal((await local(base + "/readyz")).status, 200);
+  await stop();
+  await start();
+  const future = await invoke("product", { expires_within_days: 31 });
+  assert.equal(future.expired_count, 0);
+  assert.equal(future.expiring_count, 1);
+  assert.equal(future.items[0].valid_until, receipt.valid_until);
+  const replay = await invoke("renew-product", request);
+  assert.deepEqual(replay, { ...receipt, replay: true });
+  assert.equal(
+    (await invoke("renew-product", { ...request, extend_days: 45 }, 2)).code,
+    "PRODUCT_CHANGED",
+  );
+  assert.deepEqual(read(file).products, [updated]);
+  await verifyBuyer(sku);
+  assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
+  return {
+    expired_before: past.expired_count,
+    expired_after: future.expired_count,
+    expired_readiness: 503,
+    restored_readiness: 200,
+    days: 30,
+    renewal_without_grant_blocked: true,
+    repeated_after_restart: true,
+    stale_version_blocked: true,
+    additional_listing_writes: 0,
+    kept_original_product: true,
+    restored_quote_cny: "29.90",
+  };
+}
+async function verifyAutoQuote(sku) {
+  const invoke = async (input, expected = 0, command = "auto-quote") => {
+    const child = spawn(process.execPath, [...args, command], {
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 45000,
+    });
+    const closed = once(child, "close");
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    child.stdin.end(JSON.stringify(input));
+    const line = (await lines.next()).value;
+    assertPrivateValuesAbsent(line);
+    assert.doesNotMatch(line, /price_floor|auto_negotiate|digest|buyer_identity|buyer_message/);
+    const res = JSON.parse(line);
+    assert.equal((await closed)[0], expected);
+    return res;
+  };
+  const initial = await invoke({ action: "read" });
+  assert.equal(initial.authorized, false);
+  assert.equal(initial.enabled, true);
+  assert.equal(
+    (await invoke({ action: "disable", review_id: "aq_" + "9".repeat(48) }, 2)).code,
+    "AUTO_QUOTE_AUTHORIZATION_REQUIRED",
+  );
+  const available = !process.argv.includes("--no-quote-queue");
+  assert.equal(initial.followups, available);
+  assert.equal(initial.can_read_cases, false);
+  if (available)
+    await extendOwner(
+      "manual-quotes",
+      ["merchant:auto-quote-control", "merchant:questions-read"],
+      /关闭或开启全店自动报价/,
+    );
+  else await extendOwner("auto-quote", "merchant:auto-quote-control", /关闭或开启全店自动报价/);
+  const enabled = await invoke({ action: "read" });
+  assert.equal(enabled.authorized, true);
+  assert.equal(enabled.followups, available);
+  assert.equal(enabled.can_read_cases, available);
+  const request = { action: "disable", review_id: enabled.review_id };
+  const off = await invoke(request);
+  assert.equal(off.enabled, false);
+  assert.equal(off.version, initial.version + 1);
+  assert.equal((await invoke(request)).replay, true);
+  await stop();
+  await start();
+  const current = await invoke({ action: "read" });
+  assert.equal(current.enabled, false);
+  assert.equal(current.version, off.version);
+  assert.equal((await invoke(request, 2)).code, "REVIEW_EXPIRED");
+  const receipt = await verifyBuyer(sku, true);
+  if (available) {
+    const { ref, check } = receipt;
+    const cases = await invoke({ action: "list" }, 0, "questions");
+    const matches = cases.items.filter(
+      (i) =>
+        i.case_ref === ref &&
+        i.sku === sku &&
+        i.topic === "quote_request" &&
+        i.status === "pending",
+    );
+    assert.equal(matches.length, 1);
+    const transition = async (item, decision, expected) => {
+      const { case_ref, sku, topic, quantity, version } = item;
+      const input = { case_ref, sku, topic, quantity, version, decision, action: "preview" };
+      const preview = await invoke(input, 0, "questions");
+      assert.equal(preview.status, "preview");
+      const command = { ...input, action: "apply", review_id: preview.review_id };
+      const result = await invoke(command, 0, "questions");
+      assert.equal(result.status, "applied");
+      assert.equal(result.item.status, expected);
+      assert.equal(result.item.case_ref, case_ref);
+      assert.equal(result.item.version, version + 1);
+      assert.equal((await invoke(command, 0, "questions")).replay, true);
+      return result.item;
+    };
+    const { case_ref, topic, quantity, version } = matches[0];
+    const unauth = await invoke(
+      { action: "preview", case_ref, topic, sku, quantity, version, decision: "claim" },
+      2,
+      "questions",
+    );
+    assert.equal(unauth.code, "QUESTION_AUTHORIZATION_REQUIRED");
+    await extendOwner("replies", "merchant:questions-manage", /允许认领、关闭/);
+    const claimed = await transition(matches[0], "claim", "in_progress");
+    await stop();
+    await start();
+    const restored = await invoke({ action: "status", case_ref: ref }, 0, "questions");
+    assert.deepEqual(restored.item, claimed);
+    assert.equal((await check())?.status, "in_progress");
+    await transition(claimed, "close", "closed_without_answer");
+    const closed = await check();
+    assert.equal(closed?.status, "closed_without_answer");
+    assert.equal(closed.answer, undefined);
+    assert.equal((await invoke({ action: "list" }, 0, "questions")).items.length, 0);
+    console.log(
+      "PASS one quote follow-up claimed and closed across restart and read back by original buyer",
+    );
+  }
+  const fresh = await invoke({ action: "read" });
+  const back = await invoke({ action: "enable", review_id: fresh.review_id });
+
+  assert.equal(back.enabled, true);
+  assert.equal(back.version, off.version + 1);
+  await verifyBuyer(sku);
+  assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
+  return {
+    prior_unauthorized_blocked: true,
+    off_after_restart: true,
+    manual_case_matched: available,
+    ...(available
+      ? {
+          one_combined_read_grant: true,
+          write_required_separately: true,
+          claim_survived_restart: true,
+          closed_without_price: true,
+          original_buyer_readback: true,
+          duplicate_action_replayed: true,
+        }
+      : { explicitly_disabled: true, missing_case_not_promised: true }),
+    automatic_price_hidden: true,
+    replay_single_change: true,
+    old_review_rejected: true,
+    restored_quote_cny: "29.90",
+    policy_changes: back.version - initial.version,
+  };
+}
+async function run() {
+  const sampleTime = "2026-12-13T06:41:12.731Z";
+  assertPrivateValuesAbsent(JSON.stringify({ created_at: sampleTime }));
+  for (const cost of [12.73, "成本 12.73", "12.730", sampleTime + " 12.73"]) {
+    assert.throws(() =>
+      assertPrivateValuesAbsent(JSON.stringify({ created_at: sampleTime, cost })),
+    );
+  }
+  mkdirSync(config.openingDir, { mode: 0o700 });
+  writeFileSync(
+    config.issuer,
+    generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }),
+    { mode: 0o600 },
+  );
+  save(configFile, config);
+  ownerAccount = await account();
+  const host = await hostFixture(root, origin, installedRuntime ? developmentProgram : undefined);
+  const inline = process.argv.includes("--inline-receipt");
+  const switchAtReturn = process.argv.includes("--switch-at-return");
+  const lostFirstReceipt = process.argv.includes("--lost-first-receipt");
+  if (lostFirstReceipt) assert.ok(inline);
+  if (switchAtReturn) assert.ok(inline);
+  host.providers.waitForReceipt = inline;
+  let startupFailure;
+  const starts = [];
+  host.providers.fetchImpl = async (url, init) => {
+    assert.ok(url === origin + "/livez" || url === origin + "/readyz");
+    assert.equal(init.headers["x-share-code"], "isolated-share-access");
+    assert.equal(init.redirect, "manual");
+    const path = new URL(url).pathname;
+    if (process.argv.includes("--cold-start") && !starts.length) {
+      starts.push("transient");
+      return new Response(null, { status: 502 });
+    }
+    const response = await local(base + path, init);
+    starts.push(path + "=" + response.status);
+    assert.equal(response.url, base + path);
+    assert.equal(response.redirected, false);
+    return new Response(response.body, { status: response.status, headers: response.headers });
+  };
+  let credentialTarget,
+    ownerRequest,
+    presentations = 0;
+  const recheckOwner = process.argv.includes("--owner-recheck");
+  const changeAtDispatch = process.argv.includes("--change-at-dispatch");
+  if (changeAtDispatch) assert.ok(inline && !recheckOwner && !switchAtReturn && !lostFirstReceipt);
+  const originalAccount = host.app.accountScope;
+  const differentAccount = "sha256:" + "d".repeat(64);
+  assert.notEqual(originalAccount, differentAccount);
+  const ownerChecks = [];
+  const retryStore = process.argv.includes("--retry-store-only");
+  const withdraw = process.argv.includes("--withdraw-first");
+  const denied = retryStore || process.argv.includes("--deny-owner");
+  const switched = process.argv.includes("--switch-owner");
+  const missingUI = process.argv.includes("--owner-ui-unavailable");
+  let credentialStores = 0;
+  host.providers.storeCredential = async (target, bytes) => {
+    credentialStores++;
+    credentialTarget = target;
+    ownerPassword = Buffer.from(bytes);
+    return true;
+  };
+  const workbook = join(root, "private-local.xlsx");
+  const multiSheet = process.argv.includes("--named-worksheet");
+  const worksheet = "春季 & 新品";
+  writeFileSync(
+    workbook,
+    (multiSheet ? namedWorkbook : singleSheetXlsx)(
+      multiSheet ? worksheet : "商品",
+      '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>' +
+        title +
+        '</t></is></c><c r="B4"><v>29.90</v></c><c r="C4"><v>12.73</v></c></row></sheetData></worksheet>',
+    ),
+  );
+  const direct = process.argv.includes("--excel-direct");
+  const useForm = direct || process.argv.includes("--excel-form");
+  let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
+  let responseLost = false;
+  host.providers.presentOwnerAuthorization = async (request) => {
+    presentations++;
+    if (recheckOwner) assert.ok(presentations <= 2);
+    else assert.equal(presentations, retryStore && onlyStore ? 2 : 1);
+    assert.ok(Object.isFrozen(request) && Object.isFrozen(request.target));
+    assert.deepEqual(request.target, credentialTarget);
+    assert.equal(request.target.accountScope, host.app.accountScope);
+    assert.equal(request.target.appId, opening.app_id);
+    assert.equal(request.target.origin, opening.origin);
+    assert.equal(request.target.owner, opening.runtime_owner);
+    assert.equal(request.target.digest, host.publications[0]);
+    assert.equal(request.target.loginPath, "/admin/login");
+    assert.equal(request.publishFirstWorkbook, !onlyStore);
+    assert.doesNotMatch(
+      JSON.stringify(request),
+      /sharecode|device_code|access_token|private-local|xsel_|password/,
+    );
+    assert.ok(!JSON.stringify(request).includes(ownerPassword.toString()));
+    if (missingUI) return false;
+    ownerRequest = request;
+    return true;
+  };
+  const publish = host.providers.publishOriginal;
+  host.providers.publishOriginal = async (request) => {
+    assert.equal(request.storeName, shop);
+    assert.equal(request.publishFirstWorkbook, !onlyStore);
+    assertPrivateValuesAbsent(JSON.stringify(request));
+    await publish(request);
+    delete host.deployed.ready;
+    host.deployed.installState = "pending";
+    try {
+      cpSync(host.target, artifact, { recursive: true });
+      if (installedRuntime) {
+        installedReport = installCloud({ artifact, root });
+        console.log(
+          "PASS installed locked dependencies outside the repository",
+          installedReport.installed,
+        );
+      }
+      const preparedConfig = read(join(artifact, "cloud.config.json"));
+      assert.equal(preparedConfig.workbuddy_entry, "conversation");
+      opening = preparedConfig.workbuddy_opening;
+      assert.equal(existsSync(state), false);
+      await start();
+      const empty = await local(base + "/readyz");
+      assert.equal(empty.status, 503);
+      const readiness = await empty.json();
+      assert.equal(readiness.ready, false);
+      assert.equal(readiness.checks.products.code, "PRODUCTS_NOT_CONFIGURED");
+      for (const key of ["storage", "identity", "policy"])
+        assert.equal(readiness.checks[key].ok, true);
+      host.deployed.installState = "installed";
+      if (installedReport) installedReport.empty_store_before_first_listing = true;
+    } catch (error) {
+      startupFailure = error;
+      throw error;
+    }
+    console.log(
+      "PASS real Runtime started with empty persistent data and host-prepared credentials",
+    );
+    host.app.newStore = false;
+    if (process.argv.includes("--lost-deployment")) {
+      responseLost = true;
+      throw Error("simulated publication response loss");
+    }
+  };
+  let output, closed;
+  host.providers.startAdapter = ({ desktopDir, privateOwner }) => {
+    assert.equal(privateOwner, true);
+    if (switched) host.app.accountScope = "sha256:" + "c".repeat(64);
+    assert.equal(desktopDir, desktop);
+    adapter = spawn(process.execPath, [...args, "finish-opening"], {
+      env: { ...env, KIWI_OPENING_LINK_FD: "3",
+        ...(lostFirstReceipt ? {KIWI_FIXTURE_LOSE_FIRST_RECEIPT:"1"} : {}) },
+      stdio: ["ignore", "pipe", "ignore", "pipe", "ipc"],
+      timeout: 125000,
+    });
+    if (recheckOwner || changeAtDispatch)
+      adapter.on("message", (message) => {
+        if (message.kind === "kiwi.check") {
+          assert.deepEqual(Object.keys(message).sort(), ["kind", "nonce", "stage"]);
+          ownerChecks.push(message.stage);
+          // The selected sheet has been parsed. Replace it before the host
+          // replies to the last private owner challenge.
+          if (changeAtDispatch && message.stage === "dispatch") {
+            writeFileSync(
+              workbook,
+              (multiSheet ? namedWorkbook : singleSheetXlsx)(
+                multiSheet ? worksheet : "商品",
+                '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="8"><c r="A8" t="inlineStr"><is><t>修正收纳盒</t></is></c><c r="B8"><v>18.40</v></c><c r="C8"><v>12.73</v></c></row></sheetData></worksheet>',
+              ),
+            );
+          }
+        }
+      });
+    closed = once(adapter, "close");
+    if (!inline) output = createInterface({ input: adapter.stdout })[Symbol.asyncIterator]();
+    if (switchAtReturn && presentations === 0)
+      adapter.once("exit", () => { host.app.accountScope = differentAccount; });
+    return adapter;
+  };
+  const next = async () => {
+    const line = await output.next();
+    assert.ok(!line.done);
+    assertPrivateValuesAbsent(line.value);
+    assert.doesNotMatch(line.value, /authorization_url|https?:|oauth\/authorize/);
+    return JSON.parse(line.value);
+  };
+  const lookupDeployment = host.providers.verifiedDeployment;
+  host.providers.verifiedDeployment = async () => {
+    if (startupFailure) throw Error("Local deployment failed");
+    return lookupDeployment();
+  };
+  const interrupted = process.argv.includes("--interrupt-before-authorization");
+  const verify = host.providers.verifiedDeployment;
+  if (interrupted)
+    host.providers.verifiedDeployment = async () => {
+      throw Error("receipt unavailable");
+    };
+  const correctBeforeDeployment = process.argv.includes("--correct-before-deployment");
+  const approvals = [];
+  if (correctBeforeDeployment) {
+    assert.equal(onlyStore, false);
+    const original = join(root, "private-local-old.xlsx");
+    writeFileSync(
+      original,
+      singleSheetXlsx(
+        "商品",
+        '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c></row><row r="8"><c r="A8" t="inlineStr"><is><t>旧商品已撤回</t></is></c><c r="B8"><v>91.50</v></c></row></sheetData></worksheet>',
+      ),
+    );
+    const authorize = host.providers.authorizePublication;
+    host.providers.authorizePublication = async (request) => {
+      assert.equal(request.publishFirstWorkbook, true);
+      assertPrivateValuesAbsent(JSON.stringify(request));
+      approvals.push(request.digest);
+      if (approvals.length === 1) writeFileSync(original, "changed during approval");
+      return authorize(request);
+    };
+    assert.deepEqual(await host.open().openStore({ storeName: shop, workbook: original }), {
+      status: "blocked",
+      code: "FILE_CHANGED",
+    });
+    assert.equal(host.publications.length, 0);
+    assert.equal(credentialStores, 1);
+    assert.equal(presentations, 0);
+    assert.equal(
+      (await host.open().openStore({ storeName: shop, workbook })).code,
+      "INSTALLATION_MISMATCH",
+    );
+    rmSync(original);
+    assert.deepEqual(await host.open().cancelFirstWorkbook(), {
+      status: "cancelled",
+      uploaded: false,
+      deployment_submitted: false,
+    });
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), false);
+    assert.equal((await host.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+    assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+    assert.equal(approvals.length, 1);
+    console.log("PASS withdrawn before deployment without the old workbook");
+  }
+  if (multiSheet) {
+    assert.ok(!onlyStore && !correctBeforeDeployment);
+    const ambiguous = await host.open().openStore({ storeName: shop, workbook });
+    assert.equal(ambiguous.code, "WORKSHEET_REQUIRED");
+    assert.equal(ambiguous.uploaded, false);
+    assert.equal(host.publications.length, 0);
+    assert.equal(credentialStores, 0);
+    assert.doesNotMatch(JSON.stringify(ambiguous), /私有采购|禁止上传|春季|private-local/);
+  }
+  // The trusted host owns stdout in this mode. The simulated person uses
+  // the protected consent UI while one openStore call remains outstanding.
+  const launch = host.open().openStore({
+    storeName: shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
+  });
+  let opened;
+  if (inline) {
+    let returned = false;
+    launch.then(() => { returned = true; });
+    await later(() => returned || !!ownerRequest, 90000);
+    assert.equal(returned, false);
+    assert.equal(output, undefined);
+  } else opened = await launch;
+  if (correctBeforeDeployment) {
+    assert.equal(credentialStores, 1);
+    assert.deepEqual(approvals, [host.publications[0], host.publications[0]]);
+    assert.equal(host.publications.length, 1);
+  }
+  if (startupFailure) throw startupFailure;
+  assert.equal(responseLost, process.argv.includes("--lost-deployment"));
+  if (interrupted) {
+    assert.deepEqual(opened, { status: "blocked", code: "CHECK_ORIGINAL_OPENING" });
+    assert.equal(adapter, undefined);
+    assert.equal(host.publications.length, 1);
+    host.providers.verifiedDeployment = verify;
+    // The original caller and its file handle are gone. No allocation,
+    // new credential, path, name or publication is available during recovery.
+    const forbidden = async () => {
+      throw Error("must not repeat");
+    };
+    host.providers.verifiedRelease = forbidden;
+    host.providers.storeCredential = forbidden;
+    host.providers.authorizePublication = forbidden;
+    host.providers.publishOriginal = forbidden;
+    opened = await host.open().resumeStore();
+  }
+  if (switched || missingUI) {
+    assert.deepEqual(opened, { status: "blocked", code: "PRIVATE_OWNER_REQUIRED" });
+    assert.equal(presentations, switched ? 0 : 1);
+    assert.equal(ownerRequest, undefined);
+    assert.deepEqual(await next(), { status: "blocked", code: "PRIVATE_OWNER_REQUIRED" });
+    assert.equal((await Promise.race([closed, delay(5000, [], { ref: false })]))[0], 2);
+    const wrongAccount = host.app.accountScope;
+    host.app.accountScope = "sha256:" + "0".repeat(64);
+    assert.equal((await host.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+    host.app.accountScope = wrongAccount;
+    assert.equal(existsSync(join(desktop, "token.enc")), false);
+    assert.equal(existsSync(join(desktop, "binding.json")), false);
+    assert.equal(counts().listing, 0);
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        one_call: true,
+        owner_switched: switched,
+        ui_unavailable: missingUI,
+        presentations,
+        authorization_saved: false,
+        listing: 0,
+      }),
+    );
+    return;
+  }
+  if (!inline) assert.deepEqual(opened, { status: "handed_off" });
+  assert.deepEqual(await host.open().resumeStore(), { status: "opening_in_progress" });
+  assert.equal(presentations, 1);
+  assert.deepEqual(starts.slice(-2), ["/livez=200", "/readyz=503"]);
+  if (recheckOwner) {
+    assert.equal(onlyStore, false);
+    assert.equal(denied, false);
+    const prior = ownerRequest;
+    await consent(ownerRequest, false, false, () => {
+      host.app.accountScope = differentAccount;
+    });
+    assert.deepEqual(await next(), { status: "blocked", code: "OWNER_CONTEXT_UNVERIFIED" });
+    assert.equal((await closed)[0], 2);
+    assert.deepEqual(ownerChecks, ["bind"]);
+    for (const file of ["binding.json", "token.enc", "recent-excel.enc"])
+      assert.equal(existsSync(join(desktop, file)), false);
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
+    assert.equal(counts().listing, 0);
+    assert.equal((await host.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+    host.app.accountScope = originalAccount;
+    assert.deepEqual(await host.open().resumeStore(), { status: "handed_off" });
+    assert.equal(presentations, 2);
+    assert.deepEqual(ownerRequest.target, prior.target);
+    assert.notEqual(ownerRequest.authorizationUrl, prior.authorizationUrl);
+    console.log(
+      "PASS changed account at callback: no credentials saved, original deployment reused",
+    );
+  }
+  await consent(ownerRequest, onlyStore, denied);
+  if (recheckOwner) host.app.accountScope = differentAccount;
+  if (denied) {
+    assert.deepEqual(await (inline ? launch : next()), { status: "blocked", code: "AUTHORIZATION_DENIED" });
+    assert.equal((await closed)[0], 2);
+    for (const file of ["first-excel.enc", "token.enc", "binding.json"])
+      assert.equal(existsSync(join(desktop, file)), false);
+    assert.equal(counts().listing, 0);
+    if (retryStore) {
+      const prior = ownerRequest;
+      assert.deepEqual(await host.open().resumeStore(), {
+        status: "blocked",
+        code: "SELECTION_NOT_ACTIVE",
+        next_action: "resume_store_only",
+      });
+      assert.equal(presentations, 1);
+      onlyStore = true;
+      writeFileSync(workbook, "file no longer available");
+      assert.deepEqual(await host.open().resumeStoreOnly(), { status: "handed_off" });
+      assert.equal(presentations, 2);
+      assert.notEqual(ownerRequest.authorizationUrl, prior.authorizationUrl);
+      assert.equal(ownerRequest.publishFirstWorkbook, false);
+      assert.deepEqual(ownerRequest.target, prior.target);
+      await consent(ownerRequest, true, false);
+    } else {
+      console.log(
+        JSON.stringify({
+          result: "PASS",
+          one_call: true,
+          owner_denied: true,
+          ...(inline ? { inline_receipt: true } : {}),
+          authorization_saved: false,
+          listing: 0,
+          presentations,
+        }),
+      );
+      return;
+    }
+  }
+  if (withdraw) {
+    assert.equal(existsSync(join(desktop, "binding.json")), true);
+    assert.deepEqual(await host.open().cancelFirstWorkbook(), {
+      status: "cancelled",
+      uploaded: false,
+    });
+    assert.equal((await host.open().cancelFirstWorkbook()).code, "SELECTION_NOT_ACTIVE");
+    assert.equal(existsSync(join(desktop, "token.enc")), true);
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), false);
+  }
+  assert.equal(counts().listing, 0);
+  console.log("PASS first owner authorization happened before automatic binding");
+  const replaced = process.argv.includes("--replace-file");
+  if (replaced)
+    writeFileSync(workbook, singleSheetXlsx("另一份", "<worksheet><sheetData/></worksheet>"));
+  await later(() => !!device, 22000);
+  if (process.argv.includes("--cold-start")) assert.ok(selfReads >= 2);
+  assert.equal(counts().binding, 0);
+  if (process.argv.includes("--restart")) {
+    await stop();
+    await start();
+    console.log("PASS restarted an unactivated store");
+  }
+  grant();
+  await later(
+    () =>
+      counts().card === 1 &&
+      read(join(state, "merchant-enrollments.json")).sessions.some((s) => s.status === "published"),
+  );
+  console.log("PASS real challenge, enrollment, binding and card publication");
+  if (recheckOwner) {
+    const stopped = await next();
+    assert.equal((await closed)[0], 0);
+    assert.equal(stopped.status, "connected");
+    assert.deepEqual(stopped.publication, { status: "blocked", code: "OWNER_CONTEXT_UNVERIFIED" });
+    assert.deepEqual(ownerChecks, ["bind", "bind", "dispatch"]);
+    assert.equal(existsSync(join(desktop, "recent-excel.enc")), false);
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
+    assert.equal(read(join(state, "products.json")).products.length, 0);
+    assert.equal(counts().listing, 0);
+    assert.equal((await host.open().resumeStore()).code, "INSTALLATION_MISMATCH");
+    host.app.accountScope = originalAccount;
+    assert.deepEqual(await host.open().resumeStore(), { status: "handed_off" });
+    assert.equal(presentations, 2);
+    assert.equal(host.publications.length, 1);
+    assert.equal(credentialStores, 1);
+    console.log("PASS changed account before dispatch: no file sent, resumed on original account");
+  }
+  let result = await (inline ? launch : next());
+  assert.equal((await closed)[0], 0);
+  if (switchAtReturn) {
+    assert.deepEqual(result, {status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
+    assert.deepEqual(counts(), { device:1, binding:1, card:1, listing:1 });
+    host.app.accountScope = originalAccount;
+    result = await host.open().resumeStore();
+    assert.equal(result.publication?.local_replay,true);
+    assert.equal(presentations,1);
+  }
+  if (inline) {
+    assertPrivateValuesAbsent(JSON.stringify(result));
+    assert.doesNotMatch(JSON.stringify(result), /https?:|operation|retry_ref|binding_id|store_name|商品名称|春季|worksheet|token/);
+  }
+  assert.equal(result.status, onlyStore ? "ready_for_excel" : "connected");
+  assert.equal(result.card_verified, true);
+  assert.equal(host.publications.length, 1);
+  assert.ok(!events.some((e) => e.route.includes("/accounts/enrollments/")));
+  if (withdraw) {
+    assert.deepEqual(result.publication, { status: "blocked", code: "SELECTION_NOT_ACTIVE" });
+    assert.deepEqual(await host.open().resumeStoreOnly(), { status: "handed_off" });
+    const resumed = await next();
+    assert.equal((await closed)[0], 0);
+    assert.equal(presentations, 1);
+    assert.equal(resumed.card_verified, true);
+    assert.equal(resumed.local_products, 0);
+    assert.equal(resumed.publication, undefined);
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 0 });
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        one_call: true,
+        withdrawn_while_waiting: true,
+        authorization_preserved: true,
+        card_verified: true,
+        deployments: host.publications.length,
+        presentations,
+        ...counts(),
+      }),
+    );
+    return;
+  }
+  if (onlyStore) {
+    assert.equal(result.publication, undefined);
+    assert.equal(result.local_products, 0);
+    assert.equal(result.entry_source, "new_store");
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), false);
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 0 });
+    if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+    if (rowRetry) {
+      const row = (n, values) =>
+        '<row r="' +
+        n +
+        '">' +
+        values
+          .map(
+            (v, i) =>
+              '<c r="' +
+              String.fromCharCode(65 + i) +
+              n +
+              '" t="inlineStr"><is><t>' +
+              v +
+              "</t></is></c>",
+          )
+          .join("") +
+        "</row>";
+      writeFileSync(
+        workbook,
+        singleSheetXlsx(
+          "商品",
+          "<worksheet><sheetData>" +
+            row(1, ["商品编号", "商品名", "价格", "成本"]) +
+            [3, 7, 12].map((n) => row(n, ["SKU" + n, "模拟商品" + n, "29.90", "12.73"])).join("") +
+            "</sheetData></worksheet>",
+        ),
+      );
+      const call = async (argv, body, expected = 0) => {
+        const child = spawn(process.execPath, [...args, ...argv], {
+          env,
+          stdio: ["pipe", "pipe", "ignore"],
+          timeout: 60000,
+        });
+        const closed = once(child, "close");
+        child.stdin.end(body ? JSON.stringify(body) : "");
+        let stdout = "";
+        for await (const chunk of child.stdout) stdout += chunk;
+        assertPrivateValuesAbsent(stdout);
+        const result = JSON.parse(stdout);
+        console.log(argv[0], result.status, result.code ?? "");
+        assert.equal((await closed)[0], expected);
+        return result;
+      };
+      const first = await call(["publish-excel", "--file", workbook], undefined, 2);
+      assert.deepEqual(
+        first.rows.map((r) => [r.row, r.status]),
+        [
+          [3, "succeeded"],
+          [7, "failed"],
+          [12, "pending"],
+        ],
+      );
+      const table = readFileSync(join(state, "products.json"));
+      rmSync(workbook);
+      await stop();
+      await start();
+      const searches = () =>
+        events.filter((e) => e.method === "GET" && e.route === "/v1/listings/search").length;
+      assert.equal(first.rows[0].visibility, "found");
+      assert.equal(first.rows[1].visibility, undefined);
+      assert.equal(first.rows[2].visibility, undefined);
+      const priorSearch = searches();
+      const history = await call(["excel-receipt", "--last"]);
+      assert.equal(history.visibility_checked_at, undefined);
+      assert.equal(searches(), priorSearch);
+      assert.equal(history.historical, true);
+      assert.equal(history.operation, first.operation);
+      assert.match(history.retry_ref, /^[a-f0-9]{64}$/);
+      const retry = { operation: history.operation, retry_ref: history.retry_ref, rows: [7] };
+      const refused = await call(["retry-excel"], { ...retry, rows: [3, 7, 12] }, 2);
+      assert.equal(refused.code, "ONLY_FAILED_ROWS");
+      assert.equal(attempts.length, 3);
+      const result = await call(["retry-excel"], retry);
+      assert.equal(result.operation, first.operation);
+      assert.deepEqual(result.retried_rows, [7]);
+      assert.deepEqual(
+        result.rows.map((r) => [r.row, r.status]),
+        [
+          [3, "succeeded"],
+          [7, "succeeded"],
+          [12, "pending"],
+        ],
+      );
+      assert.equal((await call(["retry-excel"], retry, 2)).code, "REVIEW_CURRENT_BATCH");
+      const historical = await call(["excel-receipt", "--last"]);
+      assert.equal(historical.visibility_checked_at, undefined);
+      assert.equal(searches(), priorSearch + 1);
+      const final = await call(["excel-receipt", "--last", "--visibility"]);
+      assert.equal(searches(), priorSearch + 2);
+      assert.equal(final.operation, first.operation);
+      assert.deepEqual(final.rows, result.rows);
+      assert.deepEqual(final.visibility_counts, { found: 2, not_found: 0, changed: 0, unknown: 0 });
+      assert.deepEqual(
+        final.rows.map((row) => row.visibility),
+        ["found", "found", undefined],
+      );
+      assert.equal(
+        events.filter((e) => e.method === "POST" && e.route.includes("public-inquiry")).length,
+        0,
+      );
+      assert.equal(final.retry_ref, undefined);
+      assert.deepEqual(
+        attempts.map((a) => a.sku),
+        ["SKU3", "SKU7", "SKU12", "SKU7"],
+      );
+      assert.equal(attempts[1].key, attempts[3].key);
+      assert.deepEqual(readFileSync(join(state, "products.json")), table);
+      console.log(
+        JSON.stringify({
+          result: "PASS",
+          workbook_removed: true,
+          restarted: true,
+          sent_rows: [3, 7, 12, 7],
+          reused_request_key: true,
+          stale_retry_blocked: true,
+          visibility_counts: final.visibility_counts,
+          visibility_checked_at: final.visibility_checked_at,
+          public_searches_per_recheck: 1,
+          historical_searches: 0,
+          inquiry_sent: false,
+          table_unchanged: true,
+          published: result.published,
+          failed: result.failed,
+          pending: result.pending,
+          rows: result.rows,
+        }),
+      );
+      return;
+    }
+    if (useForm) {
+      const form = await verifyWorkbookForm({ args, env, workbook, counts, direct });
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [...args, "excel-receipt", "--last"],
+        { env, timeout: 30000 },
+      );
+      const receipt = JSON.parse(stdout);
+      assert.equal(receipt.historical, true);
+      assert.equal(receipt.rows[0].row, 4);
+      assertPrivateValuesAbsent(stdout);
+      assert.equal(counts().listing, 1);
+      console.log(
+        JSON.stringify({ result: "PASS", form, cli_receipt_recovered: true, ...counts() }),
+      );
+      return;
+    }
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        entry_checks: entryChecks,
+        one_call: true,
+        store_only: true,
+        ...(inline ? { inline_receipt: true } : {}),
+        ...(retryStore
+          ? { resumed_after_denial: true, deployments: host.publications.length }
+          : {}),
+        private_owner: true,
+        presentations,
+        card_verified: true,
+        ...counts(),
+      }),
+    );
+    return;
+  }
+  if (changeAtDispatch) {
+    assert.deepEqual(ownerChecks, ["bind", "dispatch"]);
+    assert.deepEqual(result.publication, { status: "blocked", code: "FILE_CHANGED" });
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 0 });
+    assert.equal(read(join(state, "products.json")).products.length, 0);
+    for (const f of ["recent-excel.enc", "first-excel.enc"])
+      assert.equal(existsSync(join(desktop, f)), false);
+    assert.equal((await host.open().resumeStore()).code, "SELECTION_NOT_ACTIVE");
+    const binding = readFileSync(join(desktop, "binding.json"));
+    await stop();
+    await start();
+    const run = async (...params) => {
+      const { stdout } = await promisify(execFile)(process.execPath, [...args, ...params], {
+        env,
+        timeout: 35000,
+      });
+      assertPrivateValuesAbsent(stdout);
+      assert.doesNotMatch(stdout, /春季|私有采购|禁止上传|修正收纳盒/);
+      return JSON.parse(stdout);
+    };
+    const store = await run("store");
+    assert.equal(store.status, "ready_for_excel");
+    assert.equal(store.local_products, 0);
+    assert.equal(store.card_verified, true);
+    assert.equal(counts().listing, 0);
+    // Model a separate explicit instruction to publish the corrected workbook.
+    const sent = await run(
+      "publish-excel",
+      "--file",
+      workbook,
+      ...(multiSheet ? ["--sheet", worksheet] : []),
+      "--authorize-if-needed",
+    );
+    assert.equal(sent.status, "succeeded");
+    assert.equal(sent.published, 1);
+    assert.equal(sent.ignored_columns, 1);
+    assert.deepEqual(sent.rows, [
+      { row: 8, status: "succeeded", action: "added", visibility: "found" },
+    ]);
+    const products = read(join(state, "products.json")).products;
+    assert.equal(products.length, 1);
+    assert.equal(products[0].title, "修正收纳盒");
+    assert.equal(products[0].price, 18.4);
+    assertPrivateValuesAbsent(JSON.stringify(products));
+    rmSync(workbook);
+    const history = await run("excel-receipt", "--last", "--visibility");
+    assert.equal(history.historical, true);
+    assert.equal(history.operation, sent.operation);
+    assert.deepEqual(history.rows, sent.rows);
+    assert.deepEqual(readFileSync(join(desktop, "binding.json")), binding);
+    await verifyBuyer(products[0].sku, false, 1840);
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
+    assert.equal(presentations, 1);
+    assert.equal(credentialStores, 1);
+    assert.equal(host.publications.length, 1);
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+    }
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        changed_at_dispatch: true,
+        blocked: result.publication.code,
+        rows_before_new_instruction: 0,
+        prior_selection_inactive: true,
+        original_binding_preserved: true,
+        original_history_absent: true,
+        restarted: true,
+        deployments: host.publications.length,
+        presentations,
+        ...counts(),
+        corrected_rows: sent.rows,
+        history_after_removal: true,
+        buyer_price_cny: "18.40",
+        ...(installedReport ? { installed_runtime: installedReport } : {}),
+      }),
+    );
+    return;
+  }
+  if (replaced) {
+    assert.deepEqual(result.publication, { status: "blocked", code: "FILE_CHANGED" });
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 0 });
+    assert.equal(read(join(state, "products.json")).products.length, 0);
+    assert.equal(existsSync(join(desktop, "first-excel.enc")), false);
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        entry_checks: entryChecks,
+        one_call: true,
+        replaced_file: true,
+        private_owner: true,
+        presentations,
+        code: result.publication.code,
+        ...counts(),
+      }),
+    );
+    return;
+  }
+  assert.equal(result.publication?.status, "succeeded");
+  if (lostFirstReceipt) {
+    assert.equal(result.publication.historical, true);
+    assert.equal(result.publication.replay, true);
+    assert.equal(result.publication.local_replay, switchAtReturn ? true : undefined);
+  }
+  assert.equal((await host.open().cancelFirstWorkbook()).code, "ALREADY_DISPATCHED");
+  assert.equal((await host.open().resumeStoreOnly()).code, "ALREADY_DISPATCHED");
+  assert.equal(result.publication.published, 1);
+  assert.equal(result.publication.ignored_columns, 1);
+  if (installedReport) {
+    installedReport.public_searches = events.filter(
+      (e) => e.method === "GET" && e.route === "/v1/listings/search" && e.status === 200,
+    ).length;
+    assert.ok(installedReport.public_searches >= 1);
+  }
+  assert.equal(result.publication.buyer_search?.state, "found");
+  assert.equal(result.publication.buyer_search?.row, 4);
+  assert.equal(result.publication.rows[0].row, 4);
+  // A second host delivery after a full restart must return the first receipt,
+  // not another sign-in link and not a second listing request.
+  await stop();
+  await start();
+  const resumedHost = await host.open().resumeStore();
+  if (!inline) assert.deepEqual(resumedHost, { status: "handed_off" });
+  const replay = inline ? resumedHost : await next();
+  assert.deepEqual(starts.slice(-2), ["/livez=200", "/readyz=200"]);
+  assert.equal(presentations, recheckOwner ? 2 : 1);
+  assert.equal((await closed)[0], 0);
+  if (recheckOwner)
+    assert.deepEqual(ownerChecks, ["bind", "bind", "dispatch", "resume", "dispatch", "resume"]);
+  assert.deepEqual(replay.publication, { ...result.publication, local_replay: true });
+  assert.equal(host.publications.length, 1);
+  assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
+  const { stdout } = await promisify(execFile)(process.execPath, [...args, "store"], {
+    env,
+    timeout: 30000,
+  });
+  const status = JSON.parse(stdout);
+  assert.equal(status.entry_mode, "conversation");
+  assert.equal(status.entry_source, "new_store");
+  assert.equal(status.pilot_status, "off");
+  assert.equal(status.local_products, 1);
+  assert.equal(status.active_products, 1);
+  assert.equal(status.card_verified, true);
+  const table = read(join(state, "products.json"));
+  assert.equal(table.runtime_owner_id, opening.runtime_owner);
+  assert.equal(table.merchant_id, ownerAccount.merchantId);
+  assert.equal(table.products.length, 1);
+  assert.equal(table.products[0].price, 29.9);
+  if (multiSheet) {
+    assert.doesNotMatch(JSON.stringify([table, result.publication]), /私有采购|禁止上传|春季|private-local/);
+    const run = async (...params) => {
+      const output = await promisify(execFile)(process.execPath, [...args, ...params], { env, timeout: 30000 });
+      assert.doesNotMatch(output.stdout, /私有采购|禁止上传|春季|private-local/);
+      return JSON.parse(output.stdout);
+    };
+    const checked = await run("check-excel", "--file", workbook, "--sheet", worksheet);
+    assert.equal(checked.status, "checked");
+    assert.equal(checked.rows[0].row, 4);
+    const prior = await run("excel-receipt", "--file", workbook, "--sheet", worksheet, "--visibility");
+    if (inline) {
+      assert.equal(result.publication.operation, undefined);
+      assert.deepEqual(prior.rows, result.publication.rows);
+    } else assert.equal(prior.operation, result.publication.operation);
+    assert.equal(prior.historical, true);
+    assert.equal(prior.rows[0].visibility, "found");
+    assert.equal(counts().listing, 1);
+  }
+  if (correctBeforeDeployment) assert.doesNotMatch(JSON.stringify(table), /旧商品已撤回/);
+  assertPrivateValuesAbsent(JSON.stringify(table));
+  const ready = await local(base + "/readyz");
+  assert.equal(ready.status, 200);
+  assert.equal((await ready.json()).ready, true);
+  if (process.argv.includes("--chat-product")) return verifySingleLaunch();
+  if (process.argv.includes("--bulk")) {
+    const { verifyBulkRule } = await import("./fixtures/bulk-rule.mjs");
+    const bulk = await verifyBulkRule({ root, args, env, state, table, counts, stop, start, extendOwner, verifyBuyer });
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+    }
+    console.log(JSON.stringify({result:"PASS",bulk,...counts(),
+      ...(installedReport ? {installed_runtime:installedReport} : {})}));
+    return;
+  }
+  if (process.argv.includes("--saved-products")) {
+    const {verifySavedProducts}=await import("./fixtures/saved-products.mjs");
+    const saved = await verifySavedProducts({args,env,state,desktop,workbook,counts,stop,start,verifyBuyer});
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+    }
+    console.log(JSON.stringify({result:"PASS",saved,...counts(),
+      ...(installedReport?{installed_runtime:installedReport}:{})}));
+    return;
+  }
+  if (process.argv.includes("--existing-excel")) {
+    const { verifyAuthorizedWorkbook } = await import("./fixtures/authorized-workbook.mjs");
+    const existing = await verifyAuthorizedWorkbook({
+      origin,
+      base,
+      root,
+      desktop,
+      state,
+      args,
+      env,
+      cookie: ownerCookie,
+      counts,
+      multiSheet,
+      local,
+    });
+    assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 2 });
+    assert.equal(host.publications.length, 1);
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        deployments: host.publications.length,
+        ...counts(),
+        existing,
+        ...(multiSheet ? { named_worksheet: true, first_row: 4, ambiguous_before_deployment: true, receipt_verified: true, restart_replayed: true } : {}),
+      }),
+    );
+    return;
+  }
+  if (process.argv.includes("--renew-product")) {
+    const result = await verifyRenewal(table);
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+    }
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        ...result,
+        ...counts(),
+        ...(installedReport ? { installed_runtime: installedReport } : {}),
+      }),
+    );
+    return;
+  }
+  if (process.argv.includes("--auto-quote")) {
+    const result = await verifyAutoQuote(table.products[0].sku);
+    assert.deepEqual(read(join(state, "products.json")), table);
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+    }
+    console.log(
+      JSON.stringify({
+        result: "PASS",
+        ...result,
+        ...counts(),
+        unchanged_products: true,
+        ...(installedReport ? { installed_runtime: installedReport } : {}),
+      }),
+    );
+    return;
+  }
+  const inquiry = await verifyInquiry();
+  const savedCheck = process.argv.includes("--saved-proof") ?
+    await verifySavedStore(workbook, multiSheet ? worksheet : undefined) : undefined;
+  const proofCheck = process.argv.includes("--recovery-proof") ? await verifyOriginalEndpoint() : undefined;
+  await verifyBuyer(table.products[0].sku);
+  if (installedReport) {
+    await stop();
+    assert.equal(installedReport.starts, installedReport.shutdowns);
+    assert.ok(installedReport.starts >= 3);
+  }
+  console.log(
+    JSON.stringify({
+      result: "PASS",
+      ...(installedReport ? { installed_runtime: installedReport } : {}),
+      one_call: !correctBeforeDeployment && !recheckOwner,
+      ...(recheckOwner
+        ? {
+            owner_checks: ownerChecks,
+            changed_account_credentials_saved: false,
+            changed_account_uploads: 0,
+            retained_original_selection: true,
+            credential_stores: credentialStores,
+          }
+        : {}),
+      ...(correctBeforeDeployment
+        ? {
+            reselected_before_deployment: true,
+            blocked_original: "FILE_CHANGED",
+            prior_workbook_removed: true,
+            approvals: approvals.length,
+            credential_stores: credentialStores,
+            same_deployment_digest: true,
+          }
+        : {}),
+      deployment_response_lost: responseLost,
+      resumed_without_file_argument: interrupted,
+      deployments: host.publications.length,
+      private_owner: true,
+      presentations,
+      concurrent_resume_held: true,
+      cold_start: process.argv.includes("--cold-start"),
+      restart: process.argv.includes("--restart"),
+      ...counts(),
+      entry_source: status.entry_source,
+      entry_checks: entryChecks,
+      inquiry,
+      replay_after_restart: true,
+      late_withdrawal_blocked: true,
+      application_profile_matched: true,
+      host_startup_checks: starts,
+      runtime_ready: true,
+      ...(multiSheet ? { named_worksheet: true, ambiguous_before_deployment: true, receipt_verified: true } : {}),
+      ...(inline ? {
+        inline_receipt: true, returned_rows: result.publication.rows, same_receipt_after_restart: true,
+        switched_before_return: switchAtReturn, no_raw_identifiers: true,
+        lost_first_receipt_recovered: lostFirstReceipt
+      } : {}),
+      ...(proofCheck ? {recovery_proof: proofCheck} : {}),
+      ...(savedCheck ? {saved_endpoint: savedCheck} : {}),
+      buyer_price_cny: "29.90",
+      buyer_search: "found",
+      row: 4,
+    }),
+  );
+}
+try {
+  await run();
+} catch (error) {
+  const store = join(state, "merchant-enrollments.json");
+  console.error(
+    "FAIL",
+    error.name,
+    error.stack
+      .split("\n")
+      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("bulk-rule.mjs:"))
+      .slice(0, 2),
+    {
+      ...(installedRuntime
+        ? {
+            runtime_failure:
+              String(error.message).match(
+                /^(?:Runtime (?:startup|shutdown) failed [A-Z_]+|Missing offline npm dependency: [a-zA-Z0-9_@/.-]+)$/,
+              )?.[0] ??
+              error.code ??
+              "not_verified",
+            install_error: String(error.stderr ?? "").match(/npm error code ([A-Z0-9_]+)/)?.[1],
+          }
+        : {}),
+      selfReads,
+      events: events
+        .slice(-12)
+        .map((e) => [e.method, e.route.replace(/cagt_[^/]+/g, "agent"), e.status]),
+      ...counts(),
+      sessions: existsSync(store) ? read(store).sessions.map((s) => s.status) : [],
+    },
+  );
+  process.exitCode = 1;
+} finally {
+  ownerPassword?.fill(0);
+  if (adapter && adapter.exitCode === null) adapter.kill();
+  await stop();
+  globalThis.fetch = systemFetch;
+  if (installedRuntime) rmSync(artifact, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
+}

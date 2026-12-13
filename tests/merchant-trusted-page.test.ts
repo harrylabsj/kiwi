@@ -1,3 +1,4 @@
+import { Script } from "node:vm";
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -19,6 +20,12 @@ afterAll(async () => {
 });
 
 describe("trusted Workbench top-level pages", () => {
+  it("channel pages are opt-in", async () => {
+    for (const page of ["collection", "weixin", "upgrade"]) {
+      expect((await fetch(base + "/merchant/trusted/" + page)).status).toBe(404);
+    }
+  });
+
   it("registration page has strict CSP, no third-party assets and requires an enrollment code", async () => {
     const response = await fetch(`${base}/merchant/trusted/register`);
     expect(response.status).toBe(200);
@@ -32,6 +39,149 @@ describe("trusted Workbench top-level pages", () => {
     expect(html).not.toMatch(/https?:\/\//);
   });
 
+  it("单次商品拒绝入口不接受任意跳转，首次查看不准备决定，必须本人选择后再签名", async () => {
+    const id = "act_11111111-2222-3333-4444-555555555555";
+    const revision = "e".repeat(64);
+    const path = "/merchant/trusted/review?reject=" + id + "&revision=" + revision;
+    for (const url of [
+      path + "&next=other",
+      path + "&reject=" + id,
+      path.replace("reject", "approve"),
+      path.slice(0, -1),
+    ])
+      expect((await fetch(base + url)).status).toBe(404);
+    const response = await fetch(base + path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    const html = await response.text();
+    expect(html).not.toContain(id);
+    expect(html).not.toContain("innerHTML");
+    const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    const calls: Array<[string, { body?: string } | undefined]> = [];
+    const go = { disabled: true, onclick: undefined as undefined | (() => Promise<void>) };
+    const nodes = { go, target: { textContent: "" }, status: { textContent: "" } };
+    let destination = "";
+    script.runInNewContext({
+      window: {},
+      document: { getElementById: (id: keyof typeof nodes) => nodes[id] },
+      URLSearchParams,
+      location: {
+        pathname: "/merchant/trusted/review",
+        search: new URL(base + path).search,
+        replace: (next: string) => {
+          destination = next;
+        },
+      },
+      fetch: async (url: string, init?: { body?: string }) => {
+        calls.push([url, init]);
+        return Response.json(
+          url.endsWith("/session")
+            ? { csrf_token: "private" }
+            : { request_ref: "wcr_" + "x".repeat(43) },
+        );
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(nodes.target.textContent).toContain(id);
+    expect(calls.map(([path]) => path)).toEqual(["/merchant/api/session"]);
+    expect(go.disabled).toBe(false);
+    await go.onclick!();
+    expect(go.disabled).toBe(true);
+    expect(calls.at(-1)?.[0]).toBe("/merchant/api/v1/confirmations");
+    expect(JSON.parse(String(calls.at(-1)?.[1]?.body))).toEqual({
+      candidate_id: id,
+      decision: "reject",
+      rejection_review: revision,
+    });
+    expect(destination).toBe("/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43));
+  });
+  it("本人签名前可核对商品变更，金额保留两位小数，不展示授权材料或执行商品标题", async () => {
+    const html = await (
+      await fetch(base + "/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43))
+    ).text();
+    const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    for (const valid of [true, false]) {
+      const go = { disabled: true, textContent: "" };
+      const nodes = { go, snapshot: { textContent: "" }, status: { textContent: "" } };
+      const proposal = {
+        candidate_id: "act_1",
+        decision: "reject",
+        expires_at: "2099-01-01T00:00:00Z",
+        snapshot: {
+          merchant_id: "test-store",
+          candidate_id: valid ? "act_1" : "act_2",
+          decision: "reject",
+          tool: "kiwi_workbench_product_create_exact",
+          arguments: {
+            sku: "sku-1",
+            title: "<script>商品文本</script>",
+            money: { currency: "CNY", amount_minor: "2990" },
+            stock: 0,
+            authorization: { actor_id: "unrelated-data" },
+          },
+        },
+      };
+      script.runInNewContext({
+        window: {},
+        URLSearchParams,
+        location: { search: "?ref=wcr_" + "x".repeat(43) },
+        document: {
+          getElementById: (key: keyof typeof nodes) => nodes[key],
+          querySelector: () => ({ textContent: "" }),
+        },
+        fetch: async (url: string) => Response.json(url.endsWith("/session") ? {} : proposal),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(go.disabled).toBe(!valid);
+      if (valid) {
+        expect(nodes.snapshot.textContent).toContain("29.90 元");
+        expect(nodes.snapshot.textContent).toContain("库存 0");
+        expect(nodes.snapshot.textContent).toContain("<script>商品文本</script>");
+        expect(nodes.snapshot.textContent).not.toContain("unrelated-data");
+        expect(go.textContent).toContain("签名并拒绝");
+      } else expect(nodes.status.textContent).toContain("原商品申请信息不完整");
+    }
+  });
+  it("拒绝恢复接待时只展示原申请，不允许将其它申请拼接进确认页", async () => {
+    const html = await (
+      await fetch(base + "/merchant/trusted/confirm?ref=wcr_" + "x".repeat(43))
+    ).text();
+    const script = new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+    for (const valid of [true, false]) {
+      const go = { disabled: true, textContent: "" };
+      const nodes = { go, snapshot: { textContent: "" }, status: { textContent: "" } };
+      const proposal = {
+        candidate_id: "act_1",
+        decision: "reject",
+        expires_at: "2099-01-01T00:00:00Z",
+        snapshot: {
+          candidate_id: valid ? "act_1" : "act_2",
+          decision: "reject",
+          merchant_id: "fixture",
+          tool: "kiwi_workbench_service_resume",
+          arguments: { expected_revision: 2, reason: "hidden" },
+          preconditions: { state: "PAUSED", revision: 2 },
+        },
+      };
+      script.runInNewContext({
+        window: {},
+        URLSearchParams,
+        location: { search: "?ref=wcr_" + "x".repeat(43) },
+        document: {
+          getElementById: (key: keyof typeof nodes) => nodes[key],
+          querySelector: () => ({ textContent: "" }),
+        },
+        fetch: async (url: string) => Response.json(url.endsWith("/session") ? {} : proposal),
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(go.disabled).toBe(!valid);
+      if (valid) {
+        expect(go.textContent).toContain("拒绝恢复申请");
+        expect(nodes.snapshot.textContent).toContain("申请时接待版本 2");
+        expect(nodes.snapshot.textContent).not.toContain("hidden");
+      } else expect(nodes.status.textContent).toContain("无法核对");
+    }
+  });
   it("confirmation page treats request_ref only as a locator and renders snapshot with textContent", async () => {
     const response = await fetch(`${base}/merchant/trusted/confirm?ref=wcr_demo`);
     expect(response.status).toBe(200);
@@ -40,6 +190,17 @@ describe("trusted Workbench top-level pages", () => {
     expect(html).toContain("confirmations/by-ref/");
     expect(html).toContain("textContent=JSON.stringify(projection.snapshot");
     expect(html).toContain("navigator.credentials.get");
+    const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+    expect(script).toContain("批准本次报价");
+    expect(script).toContain("拒绝本次还价");
+    expect(script).toContain("拒绝旧版还价");
+    expect(script).toContain("旧版记录缺少买家签名");
+    expect(script).toContain("旧记录未注明到期时间");
+    expect(script).toContain("确认恢复接待");
+    expect(script).toContain("签名并拒绝恢复申请");
+    expect(script).toContain("登录原店，继续设备确认");
+    expect(script).not.toContain("location.href");
+    expect(() => new Script(script!)).not.toThrow();
     expect(html).not.toContain("innerHTML");
   });
 });

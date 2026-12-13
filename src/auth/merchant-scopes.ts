@@ -32,6 +32,48 @@ export const MERCHANT_WRITE_SCOPE = "merchant:write";
  */
 export const MERCHANT_OWNER_SCOPE = "merchant:owner";
 
+/** Separate owner opt-in. Existing read, write and amount scopes never grant publication. */
+/** An owner selects one integer ceiling per authorization. No implicit delegation. */
+export function pricingScope(percent:number):string {
+  if(!Number.isInteger(percent)||percent<0||percent>100)throw new Error("invalid discount ceiling");
+  return "merchant:discount-limit-"+percent;
+}
+export const PRICING_SCOPES=Array.from({length:101},(_,i)=>pricingScope(i));
+export function pricingCeiling(scopes?:readonly string[]):number|undefined {
+  const selected=scopes?.filter(scope=>PRICING_SCOPES.includes(scope));
+  return selected?.length===1 ? PRICING_SCOPES.indexOf(selected[0]!) : undefined;
+}
+/** Grant for the per-SKU quantity rule, independent of regular discount permissions. */
+export function bulkScope(percent:number):string {
+  if(!Number.isInteger(percent)||percent<0||percent>100)throw new Error("invalid bulk ceiling");
+  return "merchant:bulk-limit-"+percent;
+}
+export const BULK_SCOPES=Array.from({length:101},(_,i)=>bulkScope(i));
+export function bulkCeiling(scopes?:readonly string[]):number|undefined {
+  const selected=scopes?.filter(scope=>BULK_SCOPES.includes(scope));
+  return selected?.length===1 ? BULK_SCOPES.indexOf(selected[0]!) : undefined;
+}
+export const QUESTIONS_SCOPE="merchant:questions-read";
+export const RESPONSES_SCOPE="merchant:questions-manage";
+export const AUTO_QUOTE_SCOPE="merchant:auto-quote-control";
+export const QUOTE_TERMS_SCOPE="merchant:quote-terms";
+export const CHANNEL_READ_SCOPE="merchant:channels-read";
+export const INQUIRY_SCOPE="merchant:public-inquiry-control";
+export const RECEPTION_SCOPE="merchant:reception-control";
+export const LEGACY_COUNTER_SCOPE="merchant:legacy-counter-review";
+export const COUNTER_REVIEW_SCOPE="merchant:counter-review";
+export const LISTING_SCOPE = "merchant:listing-manage";
+export const PRODUCT_RENEW_SCOPE = "merchant:product-renewal";
+export const PRODUCT_EDIT_SCOPE = "merchant:product-edit";
+// A display hint in opaque OAuth state, not a scope or a grant. The desktop
+// only accepts the exact random state it issued for the selected workbook.
+export const FIRST_EXCEL_STATE_PREFIX="kw_first_excel_";
+export const EXISTING_EXCEL_STATE_PREFIX={add:"kw_store_add_",update:"kw_store_update_"} as const;
+export const EXCEL_PUBLISH_SCOPE = "merchant:excel-publish";
+export const ACTIVITY_MANAGE_SCOPE = "merchant:activity-manage";
+export const ACTIVITY_RECORD_SCOPE = "merchant:activity-record";
+export const ACTIVITY_READ_SCOPE = "merchant:activity-read";
+
 /** 单实例缺省 scope（与 MerchantOAuthServer 的历史默认一致）。 */
 export const DEFAULT_MERCHANT_SCOPES: readonly string[] = [
   MERCHANT_READ_SCOPE,

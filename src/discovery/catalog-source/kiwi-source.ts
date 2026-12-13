@@ -301,7 +301,16 @@ export class KiwiCatalogSource {
 
   /** 搜索 listing（v0.4 §8；rev1.5 CD #22/#24）。分页完整拉取，跨页去重；
    *  limit 是总返回上限而非页大小（历史教训：--limit N 曾返回全目录）。 */
-  async searchListings(query: KiwiListingSearchQuery = {}): Promise<ListingSearchResult[]> {
+  async searchListings(
+    query: KiwiListingSearchQuery = {},
+    options: ReadRequestOptions & { completeStore?: boolean } = {},
+  ): Promise<ListingSearchResult[]> {
+    // An exact visibility check cannot interpret a capped or interrupted
+    // result set as evidence that the remaining products are absent.
+    const complete = options.completeStore === true;
+    if (complete && (!query.owner_agent_id || !query.merchant_id || query.cursor !== undefined || query.limit !== undefined))
+      throw new CatalogSourceError("invalid_input", "complete store lookup requires an uncapped owner query");
+    const cursors = new Set<string>();
     const results: ListingSearchResult[] = [];
     const seen = new Set<string>();
     const limit = query.limit;
@@ -309,9 +318,9 @@ export class KiwiCatalogSource {
     for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
       // 先构造查询（buildListingSearchQuery 校验 limit 为正整数，fail-closed），
       // 再判总量封顶——提前 break 会绕过校验（limit=0 必须 reject）。
-      const qs = buildListingSearchQuery({ ...query, ...(cursor !== undefined ? { cursor } : {}) });
+      const qs = buildListingSearchQuery({ ...query, ...(complete ? {limit: 50} : {}), ...(cursor !== undefined ? { cursor } : {}) });
       if (limit !== undefined && results.length >= limit) break;
-      const raw = await this.getJson(`/v1/listings/search${qs.length > 0 ? `?${qs}` : ""}`);
+      const raw = await this.getJson(`/v1/listings/search${qs.length > 0 ? `?${qs}` : ""}`, options);
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
         throw new CatalogSourceError(
           "response_invalid",
@@ -325,15 +334,22 @@ export class KiwiCatalogSource {
           'kiwi-catalog listings search response is missing array field "results"',
         );
       }
+      if (complete && (body.ok !== true || body.results.length > 50 || typeof body.next_cursor !== "string" ||
+          body.next_cursor.length > 4096 || (body.next_cursor && (cursors.has(body.next_cursor) || page >= 19))))
+        throw new CatalogSourceError("response_invalid", "incomplete store results");
       for (const element of body.results) {
         if (limit !== undefined && results.length >= limit) break;
         const result = validateListingSearchResult(element);
-        if (seen.has(result.listing.listing_id)) continue;
+        if (seen.has(result.listing.listing_id)) {
+          if (complete) throw new CatalogSourceError("response_invalid", "duplicate listing across store pages");
+          continue;
+        }
         seen.add(result.listing.listing_id);
         results.push(result);
       }
       const next = body.next_cursor;
       if (typeof next !== "string" || next === "") break;
+      if (complete) cursors.add(next);
       cursor = next;
     }
     return limit !== undefined ? results.slice(0, limit) : results;

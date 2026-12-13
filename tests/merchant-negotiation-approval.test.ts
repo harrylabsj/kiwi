@@ -44,6 +44,7 @@ describe("merchant negotiation approval (B2)", () => {
   let collection: { version: string; enabled: boolean; recipient: string };
   let origin: string;
   let destination: string | undefined;
+  let availableStock: number;
 
   const buildHandler = () => createMerchantHandler({
     productSource: {
@@ -52,7 +53,7 @@ describe("merchant negotiation approval (B2)", () => {
           price: 850,
           currency: "CNY",
           unit: "piece",
-          stock: 1_000,
+          stock: availableStock,
           source_evidence: { system: "owned-test-fixture" },
           ...(destination !== undefined ? { handoff_destination: destination } : {}),
         };
@@ -73,6 +74,7 @@ describe("merchant negotiation approval (B2)", () => {
     collection = { version: COLLECTION_VERSION, enabled: true, recipient: "张三示例" };
     origin = "https://collections.kiwi.example";
     destination = undefined;
+    availableStock = 1000;
     ledger = new LedgerStore({ dir, now: () => clock });
     approvals = new NegotiationApprovalStore(dir, () => clock);
     handler = buildHandler();
@@ -239,6 +241,38 @@ describe("merchant negotiation approval (B2)", () => {
     expect(reopened.consume({ negotiation_id: NEGOTIATION_ID, sku: SKU, currency: "CNY", quantity: 10, unit: "piece" }))
       .toMatchObject({ approved_minor: 75_000, alipay_total_minor: 754_321 });
     expect(reopened.consume({ negotiation_id: NEGOTIATION_ID, sku: SKU })).toBeUndefined();
+  });
+
+  it("签名还价在缓存期内重读库存，错币种和缺货均不能消费已批准报价",async()=>{
+    await run(envelopeFor("rfq",{type:"rfq",items:[{sku:SKU,quantity:{value:10,unit:"piece"}}]}),true);
+    await run(counter(70_000),true);
+    const pending=approvals.list("pending")[0]!;
+    approvals.approve({approval_id:pending.approval_id,approved_minor:82_000,
+      committed_counter:{operationId:"same",expectedRecord:contentDigest(pending)}});
+    const wrong=envelopeFor("counter_offer",{type:"counter_offer",offer_id:"off_wrong",
+      proposed_terms:{currency:"CNY",items:[{sku:SKU,quantity:{value:10,unit:"piece"},unit_price:{currency:"USD",amount_minor:70000}}]}});
+    expect(await run(wrong,true)).toMatchObject({kind:"declined",reasonCode:"schema_invalid"});
+    availableStock=0;
+    expect(await run(counter(70_000),true)).toMatchObject({kind:"declined",reasonCode:"temporarily_unavailable"});
+    expect(approvals.list("consumed")).toHaveLength(0);
+  });
+
+  it.each([70_000,71_000])("签名会话专属批准价只应用于完全一致的还价 %i",async(retry)=>{
+    await run(envelopeFor("rfq",{type:"rfq",items:[{sku:SKU,quantity:{value:10,unit:"piece"}}]}),true);
+    expect(await run(counter(70_000),true)).toMatchObject({approvalStatus:"pending"});
+    const pending=approvals.list("pending")[0]!;
+    expect(pending.signed_counter?.buyer).toBe(contentDigest([NEGOTIATION_ID,"buyer:buyer-001"]));
+    approvals.approve({approval_id:pending.approval_id,approved_minor:82_000,
+      committed_counter:{operationId:"original",expectedRecord:contentDigest(pending)}});
+    const result=await run(counter(retry),true);
+    if(retry===70_000){
+      expect(offerPrice(result)).toBe(82_000);
+      expect(await run(counter(retry),true)).toMatchObject({approvalStatus:"consumed"});
+    }else{
+      expect(result).toMatchObject({approvalStatus:"pending"});
+      expect(approvals.list("expired")[0]?.approval_id).toBe(pending.approval_id);
+    }
+    expect(JSON.stringify(result)).not.toMatch(/signed_counter|decision_operation|floor_minor/);
   });
 
   const approvedCounter = async (input: { total?: number; retryMinor?: number; verified?: boolean } = {}) => {

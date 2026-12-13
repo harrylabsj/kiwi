@@ -43,6 +43,7 @@ import { validateAgentCard } from "../src/discovery/agent-card/validate.js";
 import { buildBindingClaims } from "../src/trust/binding/claims.js";
 import { signCompactJws, type JwsSigningIdentity } from "../src/trust/identity/jws.js";
 import { readEnrollmentStore } from "../src/cloud/binding/enrollment-challenge.js";
+import { createStoreOpening, parseNewStoreRequest } from "../src/cloud/store-opening.js";
 import { createMerchantConnectionService, type VerifiedBinding } from "../src/cloud/connect-service.js";
 import { accessModePath } from "../src/cloud/access/access-mode.js";
 import { OpenInquiryLocalPolicy } from "../src/cloud/access/open-inquiry-policy.js";
@@ -125,6 +126,7 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 
 interface CatalogStubOptions {
   failConsentReadOnce?: boolean;
+  failAfterChatConsent?:boolean;
   runtimeOrigin?: string;
   inMemory?: boolean;
   /** 第几次 poll 起返回 authorized（默认 0 = 第一次就 authorized）。 */
@@ -229,6 +231,7 @@ async function startCatalogStub(options: CatalogStubOptions = {}): Promise<Catal
         if (request.method === "PUT") {
           const body = JSON.parse(rawBody) as { consent: { granted: boolean } };
           openInquiryGranted = body.consent.granted;
+          if(options.failAfterChatConsent)failConsentRead=true;
           sendJson(response, 200, { granted: openInquiryGranted, terms_version: "open-inquiry-v1" });
           return;
         }
@@ -603,6 +606,101 @@ function expectNoCredentials(serialized: string): void {
 // ── 用例 ─────────────────────────────────────────────────────────────
 
 describe("connect-service 内核", () => {
+  it("一键开店首次启动自动接入，重启续办，撤回后不重新创建",async()=>{
+    const origin = "https://runtime.app.workbuddy.host";
+    const catalog = await startCatalogStub({runtimeOrigin:origin,inMemory:true});
+    const dataDir = makeDataDir();
+    const ownerId="merchant-"+"a".repeat(32);
+    const request=parseNewStoreRequest({app_id:"app-original",runtime_owner:ownerId,
+      origin,store_name:CARD.name,created_at:new Date().toISOString()});
+    const run=()=>{
+      const connection=createMerchantConnectionService({
+        dataDir,catalogUrl:catalog.origin,publicOrigin:origin,fetchImpl:catalog.fetch,
+        loadPublicCard:async()=>validateAgentCard({...CARD,url:origin,
+          supportedInterfaces:[{...CARD.supportedInterfaces[0],url:origin+"/a2a"}]}),
+      });
+      return createStoreOpening({request,connection,dataDir,ownerId,origin,
+        currentStoreName:()=>CARD.name,newTable:()=>true,operating:()=>true})();
+    };
+    expect(await run()).toMatchObject({published:false,status:"awaiting_confirmation"});
+    const opened = await run();
+    expect(opened.published).toBe(true);
+    expectNoCredentials(JSON.stringify(opened));
+    expect(catalog.counts.deviceCreates).toBe(1);
+    catalog.withdrawn=true;
+    expect((await run()).published).toBe(false);
+    expect(catalog.counts.deviceCreates).toBe(1);
+  });
+  it("冷启动公开只读请求失败后续办，实际发起时重新核对原店，未知创建结果不重新发送",async()=>{
+    const origin="https://runtime.app.workbuddy.host",ownerId="merchant-"+"a".repeat(32);
+    const dataDir=makeDataDir(),catalog=await startCatalogStub({runtimeOrigin:origin,inMemory:true});
+    const request=parseNewStoreRequest({app_id:"app-original",runtime_owner:ownerId,origin,
+      store_name:CARD.name,created_at:new Date().toISOString()});
+    let mode="unavailable",empty=true,probes=0;
+    const make=()=>{
+      const connection=createMerchantConnectionService({
+        dataDir,catalogUrl:catalog.origin,publicOrigin:origin,
+        fetchImpl:async(input,init)=>{
+          const answer=await catalog.fetch(input,init);
+          if(mode==="lost"&&String(input).endsWith("/v1/enrollments/device"))throw Error("response lost");
+          return answer;
+        },
+        loadPublicCard:async()=>{
+          probes++;
+          if(mode==="unavailable")throw Error("cold start");
+          if(mode==="different-card")return validateAgentCard({...CARD,name:"其他商家",url:origin,
+            supportedInterfaces:[{...CARD.supportedInterfaces[0],url:origin+"/a2a"}]});
+          if(mode==="populated")empty=false;
+          return validateAgentCard({...CARD,url:origin,supportedInterfaces:[{...CARD.supportedInterfaces[0],url:origin+"/a2a"}]});
+        },
+      });
+      return createStoreOpening({request,connection,dataDir,ownerId,origin,currentStoreName:()=>CARD.name,
+        newTable:()=>empty,operating:()=>true});
+    };
+    const marker=path.join(dataDir,"workbuddy-opening-started.json");
+    await expect(make()()).rejects.toThrow("cold start");
+    expect(existsSync(marker)).toBe(false);
+    mode="different-card";
+    await make()();
+    expect(existsSync(marker)).toBe(false);
+    mode="populated";
+    await make()();
+    expect(existsSync(marker)).toBe(false);
+    expect(catalog.counts.deviceCreates).toBe(0);
+    empty=true;mode="lost";
+    await expect(make()()).rejects.toThrow();
+    expect(existsSync(marker)).toBe(true);
+    expect(catalog.counts.deviceCreates).toBe(1);
+    mode="healthy";
+    await make()();
+    expect(catalog.counts.deviceCreates).toBe(1);
+    expect(probes).toBe(4);
+  });
+  it("开店配置不能用于旧店、错店、过期安装或自动重试结果未知的创建请求",async()=>{
+    const origin="https://runtime.app.workbuddy.host";
+    const ownerId="merchant-"+"b".repeat(32);
+    const request=parseNewStoreRequest({app_id:"app-original",runtime_owner:ownerId,
+      origin,store_name:"临时店",created_at:new Date().toISOString()});
+    expect(()=>parseNewStoreRequest({...request,origin:"https://somewhere.example"})).toThrow();
+    expect(()=>parseNewStoreRequest({...request,token:"injected"})).toThrow();
+    const dataDir=makeDataDir();
+    const base=createMerchantConnectionService({dataDir,catalogUrl:CATALOG_ORIGIN,publicOrigin:origin});
+    let creates=0;
+    const connection={getSummary:()=>base.getSummary(),reconcile:()=>base.getSummary(),
+      begin:async(claim?:(name:string)=>boolean)=>{if(!claim?.(request.store_name))return base.getSummary();creates++;throw new Error("unknown request outcome");}};
+    const input={request,connection,dataDir,ownerId,origin,currentStoreName:()=>"临时店",
+      newTable:()=>true,operating:()=>true};
+    for (const change of [{ownerId:"other"},{origin:"https://other.app.workbuddy.host"},
+      {currentStoreName:()=>"其他店"},{newTable:()=>false},{operating:()=>false},
+      {now:()=>Date.now()+3_600_000}]) {
+      await createStoreOpening({...input,...change})();
+    }
+    expect(creates).toBe(0);
+    await expect(createStoreOpening(input)()).rejects.toThrow("unknown request");
+    await createStoreOpening(input)();
+    expect(creates).toBe(1);
+  });
+
   it("免抄码证明只能在当前店铺的待确认窗口生成，且限定到名片摘要", async () => {
     const origin = "https://runtime.app.workbuddy.host";
     const catalog = await startCatalogStub({runtimeOrigin: origin, inMemory:true});
@@ -654,6 +752,56 @@ describe("connect-service 内核", () => {
     await restarted.setPublicInquiryConsent(false);
     await createMerchantConnectionService(options).reconcile();
     expect(await restarted.readPublicInquiryConsent()).toMatchObject({ granted: false, localEnabled: false });
+  });
+  it("会话开启遇到回读超时，查询和重启不自动开启，只有原请求可复核且不再次写入", async () => {
+    const h = await makeHarness({ failAfterChatConsent: true });
+    const service = createMerchantConnectionService(h.serviceOptions);
+    await service.begin();
+    expect((await service.reconcile()).status).toBe("published");
+    const review = "inq_" + "1".repeat(48);
+    await expect(
+      service.inspectPublicInquiry({ action: "enable", review, accept: () => true }),
+    ).rejects.toThrow();
+    const restart = createMerchantConnectionService(h.serviceOptions);
+    const read = await restart.inspectPublicInquiry();
+    expect(read).toMatchObject({
+      lastReview: review,
+      granted: true,
+      localEnabled: false,
+      confirmed: false,
+    });
+    await expect(
+      restart.inspectPublicInquiry({
+        action: "recheck",
+        review: "inq_" + "c".repeat(48),
+        accept: () => true,
+      }),
+    ).rejects.toThrow();
+    expect((await restart.inspectPublicInquiry()).localEnabled).toBe(false);
+    expect((await restart.readPublicInquiryConsent()).localEnabled).toBe(false);
+    const result = await restart.inspectPublicInquiry({
+      action: "recheck",
+      review,
+      accept: () => true,
+    });
+    expect(result).toMatchObject({ lastReview: review, localEnabled: true, confirmed: true });
+    await expect(
+      restart.inspectPublicInquiry({
+        action: "pause",
+        review: "inq_" + "f".repeat(48),
+        accept: () => false,
+      }),
+    ).rejects.toThrow();
+    expect((await restart.inspectPublicInquiry()).localEnabled).toBe(true);
+    const file = path.join(h.dataDir, "open-inquiry-policy.json");
+    const prior = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...prior, bindingVersion: prior.bindingVersion + 1 }));
+    expect((await restart.readPublicInquiryConsent()).localEnabled).toBe(false);
+    expect((await restart.inspectPublicInquiry()).lastReview).toBeUndefined();
+    await expect(
+      restart.inspectPublicInquiry({ action: "recheck", review, accept: () => true }),
+    ).rejects.toThrow();
+    expect((await restart.inspectPublicInquiry()).localEnabled).toBe(false);
   });
   it("开放询价授权回执不确定时本地关闭，权威状态确认后才恢复", async () => {
     const harness = await makeHarness({ failConsentReadOnce: true });

@@ -233,6 +233,19 @@ describe("工作台运行时升级入口", () => {
     ]);
   });
 
+  it.each(["different-operation","wrong-target","rollback-mismatch"])("版本或原单不一致不显示成功也不允许写入 %s",async mode=>{
+    const storage=new Map([[TRACKED,OPERATION.id]]);
+    const pane=startPage({available:true,storage},()=>Response.json({
+      verified:true,runtimeVersion:mode==="wrong-target"?"1.0.0":"1.0.1",
+      operation:{...OPERATION,id:mode==="different-operation"?"55d2d29f-60b7-49a2-b58b-d7310a77dbae":OPERATION.id,
+        state:mode==="rollback-mismatch"?"rolled_back":"succeeded"},
+    }));
+    await vi.waitFor(()=>expect(pane.report()).toContain("升级记录与运行版本不一致"));
+    expect(pane.buttons().map(b=>b.textContent)).toEqual(["刷新升级状态"]);
+    expect(pane.calls.every(c=>c.method==="GET")).toBe(true);
+    expect(storage.get(TRACKED)).toBe(OPERATION.id);
+  });
+
   it("刷新页面仍查询原操作，记录丢失时需手动查看最近的操作", async () => {
     const storage = new Map([[TRACKED, OPERATION.id]]);
     const pane = startPage({ available: true, storage }, ({ path }) => {

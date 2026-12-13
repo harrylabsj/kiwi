@@ -237,12 +237,13 @@ describe("目录工具（kiwi_catalog_*）", () => {
     expect(calls).toEqual([{ method: "fetchServiceStatus", token: CREDENTIAL }]);
   });
 
-  it("确认链接过期时不返回链接，提示回原实例工作台", async () => {
+  it("确认链接过期时不返回链接，沿用原店授权", async () => {
     const { bundle } = tools([], { expiresAt: NOW });
     const result = await bundle.call("kiwi_catalog_get_service_status", {}, ["catalog:read"]);
     const payload = JSON.parse(text(result));
     expect(payload.onboarding).toMatchObject({ authorization_url: "", expires_at: "" });
-    expect(payload.note).toContain("原实例工作台");
+    expect(payload.note).toContain("recover-store");
+    expect(payload.note).not.toMatch(/工作台|配对码/);
   });
 
   it("scope 不足时写工具被拒绝（不只靠 tools/list 过滤）", async () => {

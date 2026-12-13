@@ -28,11 +28,11 @@ export interface WorkBuddyUpgradeContext {
 
 export interface WorkBuddyUpgradeIdentity {
   needsBootstrap(context: WorkBuddyUpgradeContext): boolean;
-  begin(context: WorkBuddyUpgradeContext, input?: { bootstrapToken?: string }): string;
+  begin(context: WorkBuddyUpgradeContext, input?: { bootstrapToken?: string; conversation?: boolean }): string;
   finish(
     context: WorkBuddyUpgradeContext,
     input: { state: string; code?: string; error?: string; sessionActive?: () => boolean },
-  ): Promise<void>;
+  ): Promise<"conversation" | void>;
   verified(context: WorkBuddyUpgradeContext): boolean;
   revoke(context: WorkBuddyUpgradeContext): void;
   close(): void;
@@ -75,6 +75,7 @@ interface PendingAuthorization {
   verifier: string;
   expiresAt: number;
   bootstrap: boolean;
+  conversation: boolean;
   consumed: boolean;
 }
 
@@ -246,6 +247,7 @@ export function openWorkBuddyUpgradeIdentity(options: {
         verifier,
         expiresAt: timestamp + STATE_TTL_MS,
         bootstrap: !binding,
+        conversation: input?.conversation === true,
         consumed: false,
       });
       verifications.delete(key);
@@ -353,6 +355,9 @@ export function openWorkBuddyUpgradeIdentity(options: {
           }
         }
         verifications.set(key, timestamp + lifetime);
+        // The destination is fixed before redirect and bound to the one-use
+        // state, merchant, owner and admin session. Never trust a callback URL.
+        if (authorization.conversation) return "conversation";
       } finally {
         if (pending.get(key) === authorization) pending.delete(key);
       }

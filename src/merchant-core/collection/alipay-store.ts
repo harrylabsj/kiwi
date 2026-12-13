@@ -85,6 +85,11 @@ export class AlipayCollectionStore {
     });
   }
 
+  isEnabled(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM alipay_collection_config WHERE merchant_id=? AND enabled=1")
+      .get(this.merchantId);
+  }
+
   current(): AlipayCollectionConfig | undefined {
     const row = this.db.prepare(`
       SELECT version, enabled, recipient, account, qr_png_base64

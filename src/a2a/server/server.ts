@@ -571,29 +571,8 @@ export class A2AServer {
       }
       switch (method) {
         case METHOD_SEND_MESSAGE: {
-          // M4 §5.4/T012：暂停/撤回/故障时拒绝**新**询价。既有多轮会话（消息带着
-          // 一个既有任务的 contextId）继续处理——"停止受影响的新询价"不等于把在途
-          // 会话掐断。
-          const availability = this.serviceAvailability?.check();
-          if (availability !== undefined && !availability.accepting) {
-            const contextId = paramsContextId(params);
-            const continuing =
-              contextId !== undefined && this.pipeline.findTaskByContextId(contextId) !== undefined;
-            if (!continuing) {
-              const unavailable = new ServerProtocolError({
-                code: JSONRPC_CODES.UNAVAILABLE,
-                message: `service is not accepting new inquiries (state: ${availability.state})`,
-                data: { state: availability.state, reason: availability.reason },
-              });
-              if (availability.state !== "PAUSED" || caller.identityVerified !== true) {
-                throw unavailable;
-              }
-              // A signed read of a committed agreement is not a new sales inquiry.
-              // The KNP pipeline must validate and classify it before routing it.
-              return this.handleMessageSendV1(params, caller, ucpAgentProfile, unavailable);
-            }
-          }
-          return this.handleMessageSendV1(params, caller, ucpAgentProfile);
+          const paused = this.newInquiryGate(params, caller);
+          return this.handleMessageSendV1(params, caller, ucpAgentProfile, paused);
         }
         case METHOD_GET_TASK:
           return this.upperTaskState(await this.handleTasksGet(params, caller, ucpAgentProfile));
@@ -628,7 +607,7 @@ export class A2AServer {
     }
     switch (method) {
       case "message/send":
-        return this.handleMessageSend(params, caller, ucpAgentProfile);
+        return this.handleMessageSend(params, caller, ucpAgentProfile, this.newInquiryGate(params, caller));
       case "tasks/get":
         return this.handleTasksGet(params, caller, ucpAgentProfile);
       default:
@@ -637,6 +616,29 @@ export class A2AServer {
           message: `method ${method} not found`,
         });
     }
+  }
+
+  /** Apply the same service state to v1 and legacy messages. In-flight tasks stay available. */
+  private newInquiryGate(params: unknown, caller: Caller): ServerProtocolError | undefined {
+    const gate = this.serviceAvailability?.check();
+    if (!gate || gate.accepting) return undefined;
+    const signedPause = gate.state === "PAUSED" && caller.identityVerified === true;
+    if (!signedPause && this.ownsContext(params,caller)) return undefined;
+    const unavailable = new ServerProtocolError({
+      code: JSONRPC_CODES.UNAVAILABLE,
+      message: `service is not accepting new inquiries (state: ${gate.state})`,
+      data: { state: gate.state },
+    });
+    // Signed KNP continuations and agreement reads are checked against their actual owner downstream.
+    if (!signedPause) throw unavailable;
+    return unavailable;
+  }
+
+  private ownsContext(params:unknown, caller:Caller):boolean {
+    const contextId = paramsContextId(params);
+    return contextId !== undefined && this.pipeline.findTaskByContextId(contextId, {
+      identity: caller.identity, identityVerified: caller.identityVerified === true,
+    }) !== undefined;
   }
 
   /** 服务器自身声明的扩展 URI 集合（来自 Card capabilities.extensions）。 */
@@ -688,7 +690,7 @@ export class A2AServer {
     // merchant 已终态化的 taskId 是既有设计（interop 双边流），不受 A2A 通用
     // 消息语义约束。
     if (!hasKnp) {
-      if (pausedNewInquiry !== undefined) throw pausedNewInquiry;
+      if (pausedNewInquiry !== undefined && !this.ownsContext({message:rawMessage},caller)) throw pausedNewInquiry;
       if (typeof rawMessage.taskId === "string" && rawMessage.taskId.length > 0) {
         const existing = await this.pipeline.getTask(rawMessage.taskId, {
           identity: caller.identity,

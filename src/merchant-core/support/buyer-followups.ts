@@ -26,7 +26,12 @@ export interface CreateBuyerFollowup {
 
 /** 已验证 A2A 主体与商家明确确认之间的持久回执；不执行任何主动外发。 */
 export class BuyerFollowups {
-  constructor(private readonly directory: string, private readonly merchant: string, private readonly now: () => string) {}
+  constructor(private readonly directory: string, private readonly merchant: string, private readonly now: () => string,
+    private readonly quotesOnly = false) {}
+
+  // Keep both modes on the same store and preserve other cases across
+  // configuration changes. Page filtering happens before LIMIT and OFFSET.
+  private get topicFilter() { return this.quotesOnly ? " AND topic='quote_request'" : ""; }
 
   private use<T>(fn: (db: DatabaseSync, now: number) => T): T {
     const now = Date.parse(this.now());
@@ -64,6 +69,7 @@ export class BuyerFollowups {
   }
 
   create(input: CreateBuyerFollowup): { case_ref: string; status: Status } | undefined {
+    if(this.quotesOnly && input.topic!=="quote_request")return undefined;
     if (![input.buyer, input.negotiation, input.message, input.sku, input.topic, input.wireDigest].every((part) => bounded(part)) ||
         !Number.isSafeInteger(input.index) || input.index < 0 || input.index > 15 ||
         (input.quantity !== undefined && (!Number.isSafeInteger(input.quantity) || input.quantity < 1))) return undefined;
@@ -96,7 +102,7 @@ export class BuyerFollowups {
   readBuyer(buyer: string, negotiation: string, ref: string) {
     if (!REF.test(ref)) return undefined;
     return this.use((db, now) => {
-      const row = db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND ref=? AND buyer=? AND negotiation=?`)
+      const row = db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND ref=? AND buyer=? AND negotiation=?${this.topicFilter}`)
         .get(this.merchant, ref, buyer, negotiation) as unknown as Row | undefined;
       if (!row) return undefined;
       return { case_ref: row.ref, sku: row.sku, topic: row.topic,
@@ -107,25 +113,76 @@ export class BuyerFollowups {
   }
 
   listOwner() {
-    return this.use((db, now) => (db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND expires_at>? ORDER BY
+    return this.use((db, now) => (db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND expires_at>?${this.topicFilter} ORDER BY
       CASE WHEN status IN ('pending','in_progress') THEN 0 ELSE 1 END, created_at DESC LIMIT 200`).all(this.merchant, now) as unknown as Row[])
       .map((row) => ({ case_ref: row.ref, negotiation_id: row.negotiation, sku: row.sku, topic: row.topic, quantity: row.quantity, version: row.version, status: row.status })));
   }
 
+  belongsTo(merchant:string): boolean {return this.merchant===merchant;}
+
+  private summary(row:Row){
+    return {case_ref:row.ref,sku:row.sku,topic:row.topic,quantity:row.quantity,
+      version:row.version,status:row.status,expires_at:new Date(row.expires_at).toISOString()};
+  }
+
+  /** Chat reads are limited to facts needed to choose a case. Buyer identity,
+   * negotiation identifiers, previous answers and raw messages stay private. */
+  chatPage(filter:"open"|"answered"|"closed",start:number){
+    if(!Number.isSafeInteger(start)||start<0||start>10000)throw new BuyerFollowupError("invalid_input");
+    const condition=filter==="open"?"status IN ('pending','in_progress')":
+      filter==="answered"?"status='answered'":"status='closed_without_answer'";
+    return this.use((db,now)=>{
+      const rows=db.prepare(`SELECT ref,sku,topic,quantity,version,status,expires_at
+        FROM buyer_followup_case WHERE merchant=? AND expires_at>?${this.topicFilter} AND ${condition}
+        ORDER BY expires_at ASC,ref ASC LIMIT 11 OFFSET ?`).all(this.merchant,now,start) as unknown as Row[];
+      return {items:rows.slice(0,10).map(row=>this.summary(row)),next_cursor:rows.length>10?String(start+10):null};
+    });
+  }
+
+  chatCase(ref:string){
+    if(!REF.test(ref))throw new BuyerFollowupError("invalid_input");
+    return this.use((db,now)=>{
+      const row=db.prepare(`SELECT ref,sku,topic,quantity,version,status,expires_at
+        FROM buyer_followup_case WHERE merchant=? AND ref=? AND expires_at>?${this.topicFilter}`).get(this.merchant,ref,now) as unknown as Row|undefined;
+      return row?this.summary(row):undefined;
+    });
+  }
+
   changeOwner(actor: string, ref: string, version: number, change: Change): void {
+    this.transition(actor,ref,version,change);
+  }
+
+  /** Answering a pending question claims it atomically. The earlier web flow
+   * still requires a separate claim, and cannot treat a stale close as withdrawal. */
+  changeFromChat(actor:string,ref:string,version:number,change:Change,expected:Status){
+    return this.transition(actor,ref,version,change,expected);
+  }
+
+  private transition(actor: string, ref:string,version:number,change:Change,expected?:Status){
     if (!bounded(actor) || !REF.test(ref) || !Number.isSafeInteger(version) || version < 1 ||
         (change.kind === "answer" && !bounded(change.answer.trim(), 600))) throw new BuyerFollowupError("invalid_input");
-    this.use((db, now) => this.transaction(db, () => {
-      const row = db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND ref=?`).get(this.merchant, ref) as unknown as Row | undefined;
+    return this.use((db, now) => this.transaction(db, () => {
+      const row = db.prepare(`SELECT * FROM buyer_followup_case WHERE merchant=? AND ref=?${this.topicFilter}`).get(this.merchant, ref) as unknown as Row | undefined;
       if (!row) throw new BuyerFollowupError("not_found");
-      if (row.version !== version || row.expires_at <= now ||
-          (change.kind === "claim" ? row.status !== "pending" : row.status !== "in_progress" && !(change.kind === "close" && (row.status === "pending" || row.status === "answered")))) {
+      // A quote request is a task, never an authorization to publish a price as product Q&A.
+      if(row.topic==="quote_request" && change.kind==="answer")throw new BuyerFollowupError("invalid_input");
+      if(row.version!==version || row.expires_at<=now || (expected!==undefined&&row.status!==expected))
         throw new BuyerFollowupError("conflict");
-      }
-      const status = change.kind === "claim" ? "in_progress" : change.kind === "answer" ? "answered" : "closed_without_answer";
-      db.prepare(`UPDATE buyer_followup_case SET status=?, version=version+1, answer=? WHERE merchant=? AND ref=?`)
-        .run(status, change.kind === "answer" ? change.answer.trim() : null, this.merchant, ref);
-      db.prepare(`INSERT INTO buyer_followup_event VALUES (?,?,?,?,?,?)`).run(this.merchant, ref, version + 1, actor, status, now);
+      const advance=(status:Status,answer:string|null)=>{
+        const updated=db.prepare(`UPDATE buyer_followup_case SET status=?,version=version+1,answer=?
+          WHERE merchant=? AND ref=? AND version=? AND expires_at>?`)
+          .run(status,answer,this.merchant,ref,row.version,now);
+        if(updated.changes!==1)throw new BuyerFollowupError("conflict");
+        row.version++;
+        row.status=status;
+        db.prepare(`INSERT INTO buyer_followup_event VALUES (?,?,?,?,?,?)`).run(this.merchant,ref,row.version,actor,status,now);
+      };
+      if(change.kind==="answer"&&expected==="pending")advance("in_progress",null);
+      if(change.kind==="claim"&&row.status==="pending")advance("in_progress",null);
+      else if(change.kind==="answer"&&row.status==="in_progress")advance("answered",change.answer.trim());
+      else if(change.kind==="close"&&["pending","in_progress","answered"].includes(row.status))advance("closed_without_answer",null);
+      else throw new BuyerFollowupError("conflict");
+      return this.summary(row);
     }));
   }
 }

@@ -26,16 +26,18 @@ try {
   mkdirSync(out, { recursive: true });
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.1.1",
+    version: "0.2.54",
     private: true,
     type: "module",
     license: "Apache-2.0",
     bin: { "kiwi-workbuddy-adapter": "cli.mjs" },
     engines: { node: ">=22.19.0" },
-    files: ["cli.mjs", "README.md", "LICENSE"],
+    exports: {"./opening-host":"./opening-host.mjs"},
+    files: ["cli.mjs", "opening-host.mjs","mcp-excel.json", "README.md", "LICENSE"],
   };
   writeFileSync(join(stage, "package.json"), JSON.stringify(meta, null, 2) + "\n");
   copyFileSync(join(repo, "LICENSE"), join(stage, "LICENSE"));
+  copyFileSync(fileURLToPath(new URL("mcp-excel.json", import.meta.url)), join(stage, "mcp-excel.json"));
   copyFileSync(fileURLToPath(new URL("README.md", import.meta.url)), join(stage, "README.md"));
   await build({
     entryPoints: [join(repo, "src/workbuddy-adapter/cli.ts")],
@@ -46,6 +48,12 @@ try {
     format: "esm",
     legalComments: "inline",
   });
+  // The private host module belongs only in the adapter distribution, never
+  // the model-visible skill or expert. It has no shell command or auto-run path.
+  await build({
+    entryPoints:[fileURLToPath(new URL("opening-host.mjs",import.meta.url))],
+    outfile:join(stage,"opening-host.mjs"), bundle:true,platform:"node",target:"node22.19",format:"esm",
+  });
   chmodSync(join(stage, "cli.mjs"), 0o755);
   execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--json"], {
     cwd: stage,
@@ -55,6 +63,20 @@ try {
   const filename = `harrylabsj-kiwi-workbuddy-adapter-candidate-${meta.version}.tgz`;
   copyFileSync(join(stage, filename), join(out, filename), constants.COPYFILE_EXCL);
   console.log(join(out, filename));
+  const skill = join(stage, "kiwi-store");
+  mkdirSync(join(skill, "scripts"), { recursive: true });
+  copyFileSync(fileURLToPath(new URL("skills/kiwi-store/SKILL.md", import.meta.url)), join(skill, "SKILL.md"));
+  mkdirSync(join(skill,"references"));
+  for(const name of ["opening","excel","products","reception","activity","account"]){
+    const relative="references/"+name+".md";
+    copyFileSync(fileURLToPath(new URL("skills/kiwi-store/"+relative,import.meta.url)),join(skill,relative));
+  }
+  copyFileSync(join(stage, "cli.mjs"), join(skill, "scripts/merchant.mjs"));
+  copyFileSync(join(repo, "LICENSE"), join(skill, "LICENSE"));
+  const archive = "kiwi-store-" + meta.version + ".zip";
+  execFileSync("zip", ["-q", "-X", "-r", join(stage, archive), "SKILL.md", "scripts", "references", "LICENSE"], { cwd: skill });
+  copyFileSync(join(stage, archive), join(out, archive), constants.COPYFILE_EXCL);
+  console.log(join(out, archive));
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

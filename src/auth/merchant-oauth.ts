@@ -40,11 +40,30 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+import { grantReference } from "./merchant-authorization.js";
 import { isLoopbackHost } from "../a2a/client/url-policy.js";
 import { inImmediateTransaction } from "../merchant-core/storage/transaction.js";
 import { MERCHANT_THEME_CSS } from "../merchant-ui/theme.js";
 import {
   DEFAULT_MERCHANT_SCOPES,
+  PRODUCT_EDIT_SCOPE,
+  PRODUCT_RENEW_SCOPE,
+  QUESTIONS_SCOPE, RESPONSES_SCOPE,
+  AUTO_QUOTE_SCOPE,
+  QUOTE_TERMS_SCOPE,
+  CHANNEL_READ_SCOPE,
+  INQUIRY_SCOPE,
+  RECEPTION_SCOPE,
+  LEGACY_COUNTER_SCOPE,
+  COUNTER_REVIEW_SCOPE,
+  LISTING_SCOPE,
+  PRICING_SCOPES, BULK_SCOPES,
+  FIRST_EXCEL_STATE_PREFIX,
+  EXISTING_EXCEL_STATE_PREFIX,
+  EXCEL_PUBLISH_SCOPE,
+  ACTIVITY_READ_SCOPE,
+  ACTIVITY_MANAGE_SCOPE,
+  ACTIVITY_RECORD_SCOPE,
   MERCHANT_OWNER_SCOPE,
 } from "./merchant-scopes.js";
 
@@ -267,7 +286,9 @@ export class MerchantOAuthStore {
   private readonly db: DatabaseSync;
   private readonly now: () => string;
 
-  constructor(options: { db: DatabaseSync; now?: () => string }) {
+  private readonly onGrantRotation?: (previous:string,current:string)=>void;
+  constructor(options: { db: DatabaseSync; now?: () => string; onGrantRotation?:(previous:string,current:string)=>void }) {
+    this.onGrantRotation=options.onGrantRotation;
     this.db = options.db;
     this.now = options.now ?? (() => new Date().toISOString());
     this.db.exec(OAUTH_SCHEMA);
@@ -576,11 +597,13 @@ export class MerchantOAuthStore {
   ): { access_token: string; refresh_token: string; expires_in: number } | undefined {
     const digest = digestOf(refreshToken);
     const now = this.now();
-    return inImmediateTransaction(this.db, () => {
+    let prior:string|undefined;
+    const issued=inImmediateTransaction(this.db, () => {
       const row = this.db
         .prepare("SELECT * FROM oauth_tokens WHERE refresh_digest = ?")
         .get(digest) as
         | {
+            access_digest: string;
             client_id: string;
             principal_id: string;
             merchant_id: string;
@@ -611,6 +634,7 @@ export class MerchantOAuthStore {
         // 并发轮换：另一方先核销。UPDATE 零变更，提交空事务与 ROLLBACK 等价。
         return undefined;
       }
+      prior=row.access_digest;
       return this.issueTokenPair({
         client_id: row.client_id,
         principal_id: row.principal_id,
@@ -618,6 +642,13 @@ export class MerchantOAuthStore {
         scope: row.scope,
       });
     });
+    // Only a committed rotation carries desktop continuity forward. Never
+    // expose token bytes or let a local checkpoint failure lose the new pair.
+    if(prior&&issued&&this.onGrantRotation){
+      try{this.onGrantRotation(grantReference(prior),grantReference(digestOf(issued.access_token)));}
+      catch{ /* Old evidence will no longer match. The owner can recheck. */ }
+    }
+    return issued;
   }
 
   /** RFC 7009 撤销（access 或 refresh；幂等，未知 token 也视为成功）。 */
@@ -857,11 +888,32 @@ function canonicalScope(scopes: string): string {
 }
 
 /** OAuth scope 的中文说明（确认页逐条展示，避免只给技术代号）。 */
+const storeOnly = (scope:string) => scope===QUESTIONS_SCOPE || scope===RESPONSES_SCOPE || scope===AUTO_QUOTE_SCOPE || scope===QUOTE_TERMS_SCOPE || scope===ACTIVITY_MANAGE_SCOPE || scope===CHANNEL_READ_SCOPE || scope===INQUIRY_SCOPE || scope===RECEPTION_SCOPE || scope===LEGACY_COUNTER_SCOPE || scope===COUNTER_REVIEW_SCOPE || PRICING_SCOPES.includes(scope) || BULK_SCOPES.includes(scope) || scope === ACTIVITY_READ_SCOPE || scope === ACTIVITY_RECORD_SCOPE || scope === PRODUCT_RENEW_SCOPE || scope === PRODUCT_EDIT_SCOPE || scope === EXCEL_PUBLISH_SCOPE || scope === LISTING_SCOPE;
 const SCOPE_LABELS: Readonly<Record<string, string>> = {
-  "catalog:read": "读取目录里的公开资料",
+  ...Object.fromEntries(BULK_SCOPES.map((scope,pct)=>[scope,
+    "允许按店主指令修改或取消单品批量还价优惠，最多让利 "+pct+"%。只对达到指定数量的还价生效，不改变底价、普通折扣或限时活动。"])),
+  ...Object.fromEntries(PRICING_SCOPES.map((scope,pct)=>[scope,
+    "允许直接修改全店及单品自动让利上限，最多让利 "+pct+"%。不含私有底价、促销和报价审批权限。"])),
+  [ACTIVITY_MANAGE_SCOPE]: "允许管理本店商品经营计划及内部待办，包括改期、取消和标记完成。不授予对外报价、发信或支付权限。",
+  [ACTIVITY_RECORD_SCOPE]: "允许登记线下订单和创建店内跟进待办。不能代收付款、确认到账、发送客户消息或审批报价。",
+  [ACTIVITY_READ_SCOPE]: "只读本店待审批、经营计划、销售机会、跟进和订单状态，不包含金额、客户信息或审批执行权限。",
+  "catalog:read": "读取本账号的开店进度、店铺和发布状态、名额及目录统计",
   "catalog:write": "写入目录草稿、发布状态与撤回",
   "merchant:read": "读取商家实例的商品、报价规则与磋商",
   "merchant:write": "执行商家操作（仍需在商家应用内逐次确认）",
+  [QUESTIONS_SCOPE]: "允许查看本店买家待确认问题的商品、主题、数量、状态和有效期，不含买家身份和答复正文。",
+  [RESPONSES_SCOPE]: "允许认领、关闭、撤回答复，以及按你的明确指令将确认的商品事实提供给原买家查询。不主动发信。",
+  [AUTO_QUOTE_SCOPE]: "允许按你的指令关闭或开启全店自动报价和还价。关闭后，支持跟进的店铺会为已核验的买家和商品登记人工报价待办，7 天内可查询。开启后新询价可按当前规则自动应价。不能改价、改折扣、收款或开关店铺接待。",
+  [QUOTE_TERMS_SCOPE]: "允许修改全店到货交期和报价有效期，包括清除设置。影响新报价，旧报价可能需要重新核对。不授予改价和折扣权限。",
+  [CHANNEL_READ_SCOPE]: "只读本店支付宝收款开关和店主微信连接状态。不读取账号、二维码、对话或密钥，不可更改设置。",
+  [INQUIRY_SCOPE]: "允许按店主指令暂停或开启本店开放询价。开启后，未注册买家也可经 Kiwi 转发询价，Kiwi 将处理转发内容。不会恢复全店接待。",
+  [RECEPTION_SCOPE]: "允许按店主指令暂停本店新询价，不影响在途洽谈。可续办或拒绝原恢复申请，均须店主本人通过设备确认，恢复还须通过就绪检查。",
+  [LEGACY_COUNTER_SCOPE]: "允许查看本店旧版未签名人民币还价，准备逐笔拒绝。须店主本人在设备确认，不能批准报价或发送消息。",
+  [COUNTER_REVIEW_SCOPE]: "允许查看本店签名还价的商品、数量和金额，准备单笔审批。每次批准或拒绝都需要店主在可信设备确认。",
+  [LISTING_SCOPE]: "按店主指令下架商品、暂停该商品的新报价，或重新上架本人已撤回的商品并恢复报价。",
+  [PRODUCT_RENEW_SCOPE]: "仅在你明确指定商品和期限时延长商品资料有效期。过期的在架商品可能按原价和库存恢复自动报价。不改价、不调整库存、不重新上架。",
+  [PRODUCT_EDIT_SCOPE]: "仅编辑已在架商品的售价、库存、名称和类目。名称和类目会同步到公开目录，不新增或恢复商品。",
+  [EXCEL_PUBLISH_SCOPE]: "按店主指令上传 Excel 商品、在会话中新增单件商品或首次上架选定的店内商品，支持按指定编号更新并直接发布到目录，无需逐件确认。无类目时标为未分类，新品缺省人民币、每件、商品资料默认有效 30 天。",
   "merchant:owner": "读取本商家的真实报价金额（仅店主授权，且须客户端明确申请）",
 };
 
@@ -904,7 +956,8 @@ export class MerchantOAuthServer {
     this.connectorSource = options.connectorSource;
     this.merchantName = options.merchantName;
     this.merchantId = options.merchantId;
-    this.scopes = options.scopes ?? [...DEFAULT_MERCHANT_SCOPES];
+    this.scopes = (options.scopes ?? [...DEFAULT_MERCHANT_SCOPES])
+      .filter(scope => !storeOnly(scope) || options.merchantId !== undefined);
     this.loginPath = options.loginPath ?? "/admin/login";
     this.callbackPolicy = options.callbackPolicy ?? {};
     this.rememberConsent = options.rememberConsent === true;
@@ -941,6 +994,7 @@ export class MerchantOAuthServer {
           this.merchantId !== undefined && this.scopes.includes(MERCHANT_OWNER_SCOPE)
             ? this.scopes
             : this.scopes.filter((s) => s !== MERCHANT_OWNER_SCOPE),
+        ...(this.merchantId&&this.scopes.includes(EXCEL_PUBLISH_SCOPE)?{kiwi_first_excel_consent:true,kiwi_existing_excel_consent:true}:{}),
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
@@ -1063,7 +1117,7 @@ export class MerchantOAuthServer {
     }
     // owner 必须由客户端显式申请：缺省请求即使实例已启用 owner 也不包含它。
     const requestedScopes = (
-      query.scope ?? this.scopes.filter((s) => s !== MERCHANT_OWNER_SCOPE).join(" ")
+      query.scope ?? this.scopes.filter((s) => s !== MERCHANT_OWNER_SCOPE && !storeOnly(s)).join(" ")
     )
       .split(" ")
       .filter((s) => s !== "");
@@ -1071,6 +1125,16 @@ export class MerchantOAuthServer {
     const unknownScope = requestedScopes.find((s) => !this.scopes.includes(s));
     if (unknownScope !== undefined) {
       return redirectFail("invalid_scope", `不支持的 scope：${unknownScope}`);
+    }
+    if(requestedScopes.filter(s=>BULK_SCOPES.includes(s)).length>1){
+      return redirectFail("invalid_scope","每次授权只能选择一个批量优惠上限");
+    }
+    if(requestedScopes.filter(s=>PRICING_SCOPES.includes(s)).length>1){
+      return redirectFail("invalid_scope","每次授权只能选择一个折扣上限");
+    }
+    if (requestedScopes.some(storeOnly) &&
+        (session.role !== "owner" || !requestedScopes.includes("merchant:read") || !this.merchantId)) {
+      return redirectFail("invalid_scope", "店铺专属能力仅限店主明确授权本店，并须同时授予商品读取权限");
     }
     if (requestedScopes.includes(MERCHANT_OWNER_SCOPE)) {
       // 三重门：显式启用（scopes 白名单）+ 单商家实例 + owner 会话。
@@ -1100,6 +1164,7 @@ export class MerchantOAuthServer {
     // 记住授权：同一 client+merchant+scope 在有效期内直接签发，不再重复确认。
     if (
       this.rememberConsent &&
+      !requestedScopes.some(storeOnly) &&
       this.store.hasConsent({
         client_id: clientId,
         merchant_id: session.merchant_id,
@@ -1111,6 +1176,18 @@ export class MerchantOAuthServer {
       return this.authorizeSubmit({ csrf: rememberedCsrf, decision: "approve" }, session);
     }
     const csrf = createPending();
+    const storeAccess = requestedScopes.some(storeOnly);
+    const catalogRead = requestedScopes.length===1 && requestedScopes[0]==="catalog:read";
+    const brand = storeAccess || catalogRead || this.scopes.includes(EXCEL_PUBLISH_SCOPE) ? "店铺授权" : "商家工作台";
+    const excelOnly = storeAccess && requestedScopes.includes(EXCEL_PUBLISH_SCOPE) &&
+      requestedScopes.every(scope => scope === EXCEL_PUBLISH_SCOPE || scope === "merchant:read");
+    const firstExcel = excelOnly && query.state?.startsWith(FIRST_EXCEL_STATE_PREFIX) &&
+      /^[A-Za-z0-9_-]{43}$/.test(query.state.slice(FIRST_EXCEL_STATE_PREFIX.length));
+    const existingExcel = this.merchantId && requestedScopes.includes(EXCEL_PUBLISH_SCOPE) &&
+      (["add","update"] as const).find(mode => {
+        const prefix=EXISTING_EXCEL_STATE_PREFIX[mode];
+        return query.state?.startsWith(prefix) && /^[A-Za-z0-9_-]{43}$/.test(query.state.slice(prefix.length));
+      });
     return {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },
@@ -1119,13 +1196,16 @@ export class MerchantOAuthServer {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>授权确认 — Kiwi 商家工作台</title>
+<title>授权确认 — Kiwi ${brand}</title>
 <style>${MERCHANT_THEME_CSS}
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
   .auth-shell { width: 100%; max-width: 560px; }
   .auth-brand { margin-bottom: 18px; }
   .auth-card h1 { margin: 0 0 8px; font-size: 21px; line-height: 1.4; font-weight: 650; }
-  .auth-card .lead { color: #53665b; margin: 0 0 14px; }
+  .auth-card .lead { color: #53665b; margin: 0 0 14px; overflow-wrap: anywhere; }
+  .first-summary { font-size:14px; padding:10px 12px; background:#edf7f0; color:#1a563a; border-radius:8px; }
+  .auth-card details { margin:12px 0 18px; font-size:13px; overflow-wrap:anywhere; }
+  .auth-card summary { cursor:pointer; color:#226146; margin:8px 0; }
   .auth-scopes { margin: 0 0 18px; padding-left: 20px; }
   .auth-scopes li { margin: 4px 0; }
   .auth-actions { display: flex; align-items: center; gap: 12px; }
@@ -1136,19 +1216,29 @@ export class MerchantOAuthServer {
 </head>
 <body>
 <main class="auth-shell">
-  <div class="brand auth-brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">商家工作台</span></div>
+  <div class="brand auth-brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">${brand}</span></div>
   <section class="card auth-card">
-    <h1>授权连接器访问你的商家</h1>
-    <p class="lead">应用「${escapeHtml(client.client_name ?? query.client_id)}」（客户端自报名称）请求以商家「${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}」的身份访问：</p>
-    <p class="warn">客户端 ID：<code>${escapeHtml(client.client_id)}</code>（注册于 ${escapeHtml(client.created_at)}）。请核对该 ID 与连接器文档一致后再授权——client_name 为应用自报，不作为身份依据。</p>
+    <h1>${catalogRead?"授权读取目录账号和店铺状态":firstExcel ? "连接本店并上架首批商品" : existingExcel ? "授权并上架本次选定的商品" : excelOnly ? "授权连接本店和发布商品" : "授权连接器访问你的商家"}</h1>
+    ${existingExcel ? `
+    <p class="lead">授权后，桌面端会将本次指定的 Excel 商品发布到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
+    <p class="first-summary">${existingExcel==="update"?"本次可新增商品并按商品编号更新已有商品。表格未列出的商品保持不变。":"本次仅新增商品，不覆盖已有商品。"}文件变化时停止。</p>
+    <p class="warn">请核对店铺及以下持续授权。应用「${escapeHtml(client.client_name ?? query.client_id)}」的名称由客户端自报。未亲自发起上架时请选择拒绝。</p>
+    <p class="muted">客户端 ID <code>${escapeHtml(client.client_id)}</code></p>` : firstExcel ? `
+    <p class="lead">新店就绪后，桌面端会将你选定的 Excel 商品上架到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
+    <p class="first-summary">本次仅新增商品，不覆盖已有商品。文件变化时停止。</p>
+    <p class="lead">授权后，「${escapeHtml(client.client_name ?? query.client_id)}」可读取商品、报价规则与磋商，按你的指令新增或更新指定编号的商品并直接上架，无需逐件确认。</p>
+    <p class="muted">应用名称由客户端提供。若不是你刚发起的请求，请拒绝。</p>
+    <details><summary>查看客户端标识和权限详情</summary>
+      <p class="warn">客户端 ID <code>${escapeHtml(client.client_id)}</code>（注册于 ${escapeHtml(client.created_at)}）</p>` : `    <p class="lead">应用「${escapeHtml(client.client_name ?? query.client_id)}」（客户端自报名称）请求以商家「${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}」的身份访问：</p>
+    <p class="warn">客户端 ID：<code>${escapeHtml(client.client_id)}</code>（注册于 ${escapeHtml(client.created_at)}）。${storeAccess || catalogRead ? "请确认是本人刚发起的连接。应用名称由客户端提供，不能证明其身份。" : "请核对该 ID 与连接器文档一致后再授权。client_name 为应用自报，不作为身份依据。"}</p>`}
     <ul class="auth-scopes">
       ${requestedScopes.map((s) => `<li><code>${escapeHtml(s)}</code>：${escapeHtml(SCOPE_LABELS[s] ?? "未识别的权限")}</li>`).join("\n      ")}
     </ul>
-    <p class="muted">授权后可在目录门户拒绝或撤销；商家写操作仍需你在商家应用内逐次确认。</p>
+    ${firstExcel ? "</details>" : `    <p class="muted">${catalogRead?"本次为只读授权，不创建店铺、发布资料或更改商品。若要连接店铺，仍需向原店单独授权。" : excelOnly ? "授权后，桌面端可按你的指令发布商品，无需逐件确认。未发起本次连接请选择拒绝。" : storeAccess ? "请核对以上权限。获准的操作可按指令直接执行，注明需要设备确认的操作仍须本人签名。" : "授权后可在目录门户拒绝或撤销。商家写操作仍需你在商家应用内逐次确认。"}</p>`}
     <form method="post" action="/oauth/authorize">
       <input type="hidden" name="csrf" value="${escapeHtml(csrf)}">
       <div class="auth-actions">
-        <button type="submit" class="act primary" name="decision" value="approve">同意授权</button>
+        <button type="submit" class="act primary" name="decision" value="approve">${firstExcel || existingExcel ? "同意授权并上架" : "同意授权"}</button>
         <button type="submit" class="act" name="decision" value="deny">拒绝</button>
       </div>
     </form>
@@ -1213,6 +1303,11 @@ export class MerchantOAuthServer {
       session.principal_id !== pending.principal_id
     ) {
       return oauthError(403, "access_denied", "当前登录会话与授权请求主体不匹配");
+    }
+    const storeScopes = pending.scope.split(" ").filter(storeOnly);
+    if (storeScopes.length &&
+        (!this.merchantId || storeScopes.some(s=>!this.scopes.includes(s)) || session.role !== "owner")) {
+      return oauthError(403, "access_denied", "仅店主可授予本店专属权限");
     }
     if (pending.scope.split(" ").includes(MERCHANT_OWNER_SCOPE)) {
       // 二次校验：配置未启用、共享网关、非 owner 角色任一不满足都绝不下发。

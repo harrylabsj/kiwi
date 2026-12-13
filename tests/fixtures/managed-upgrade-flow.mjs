@@ -70,12 +70,19 @@ async function login(origin, cert, password) {
   const signedIn = await request("/admin/login", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ password, next: "/merchant/" }).toString(),
+    body: new URLSearchParams({ password, next: "/merchant/trusted/upgrade" }).toString(),
   });
   assert.equal(signedIn.status, 303);
+  assert.equal(signedIn.headers.location, "/merchant/trusted/upgrade");
   const cookie = signedIn.headers["set-cookie"][0].split(";")[0];
   const get = (path) => request(path, { headers: { cookie } });
+  const page = await get("/merchant/trusted/upgrade");
+  assert.equal(page.status, 200);
+  assert.match(page.body,/升级云端接待服务/);
+  assert.doesNotMatch(page.body,/工作台|<nav|alipay-form|weixin-panel/);
+  assert.match(page.headers["content-security-policy"],/frame-ancestors 'none'/);
   const session = await get("/merchant/api/session");
+  assert.equal(session.body.can_manage_runtime_upgrade,true);
   assert.equal(session.status, 200);
   assert.equal(typeof session.body.csrf_token, "string");
   const post = async (path, body) => {
@@ -90,6 +97,7 @@ async function login(origin, cert, password) {
         "sec-fetch-site": "same-origin",
         "content-type": "application/json",
         "x-csrf-token": current.body.csrf_token,
+        ...(path===API+"/workbuddy/authorize"?{"x-kiwi-upgrade-entry":"conversation"}:{}),
       },
       body: JSON.stringify(body),
     });
@@ -116,7 +124,9 @@ async function verifyWorkBuddy(client, origin, account, bootstrapToken) {
     "code",
     account + "." + authorization.searchParams.get("code_challenge"),
   );
-  return client.get(redirect.pathname + redirect.search);
+  const back=await client.get(redirect.pathname + redirect.search);
+  if(back.status===303)assert.equal(back.headers.location,"/merchant/trusted/upgrade");
+  return back;
 }
 
 async function waitFor(check, predicate) {

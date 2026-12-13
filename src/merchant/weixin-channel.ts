@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadCredentials, loadSyncState, saveCredentials, saveSyncState } from "../weixin/credentials.js";
 import { IlinkClient } from "../weixin/ilink-client.js";
 import { encodeQrMatrix } from "../weixin/qr.js";
-import { WeixinError, type BotCredentials } from "../weixin/types.js";
+import { ILINK_DEFAULT_BASE_URL, WeixinError, type BotCredentials, type GetUpdatesResult } from "../weixin/types.js";
 import { bindingFingerprint, OwnerConversationError, WeixinOwnerConversation, type FollowupStyle, type WeixinOwnerConversationOptions } from "./weixin-owner-conversation.js";
 import type { WeixinOwnerModelSettings } from "./weixin-owner-model-settings.js";
 
@@ -68,6 +68,9 @@ export class MerchantWeixinChannel {
   private configured = false;
   private worker?: { abort: AbortController; done: Promise<void> };
   private closed = false;
+  private connectedPoll?: { key: string; origin: string; cursor: string };
+  private firstPoll?: { key: string; origin: string; cursor: string; consent: string; updates: GetUpdatesResult };
+
 
   constructor(options: { dataDir: string; merchantId: string; client?: (baseUrl?: string) => Client; now?: () => number;
     conversation?: WeixinOwnerConversationOptions; modelSettings?: WeixinOwnerModelSettings }) {
@@ -181,6 +184,50 @@ export class MerchantWeixinChannel {
     conversation.discardDraft(principal, id, version);
   }
 
+  // Opaque server-side check. Neither the epoch nor the account or cursor is returned to MCP.
+  migrationRevision(principal: string, epoch: string): string | undefined {
+    try {
+      if (this.closed || this.disconnecting || this.attempt || !this.conversationOptions?.enabled ||
+          !lstatSync(path.dirname(this.directory)).isDirectory() || !lstatSync(this.directory).isDirectory()) return;
+      for (const file of [this.credentialsFile, this.cursorFile, this.conversationFile]) {
+        const stat = lstatSync(file);
+        if (!stat.isFile() || stat.nlink !== 1 || !stat.size || (stat.mode & 0o077)) return;
+      }
+      const credentials = loadCredentials(this.credentialsFile);
+      const cursor = loadSyncState(this.cursorFile).get_updates_buf;
+      if (!cursor || !credentials.ilink_user_id || !credentials.ilink_bot_id || !credentials.bot_token ||
+          !Number.isFinite(Date.parse(credentials.saved_at)) || credentials.base_url !== ILINK_DEFAULT_BASE_URL) return;
+      const key = fingerprint(credentials);
+      if (this.configured && (this.state !== "connected" || this.connectedPoll?.key !== key ||
+          this.connectedPoll.origin !== credentials.base_url || this.connectedPoll.cursor !== cursor)) return;
+      if (this.firstPoll && (this.firstPoll.cursor !== cursor || this.firstPoll.key !== key ||
+          this.firstPoll.origin !== credentials.base_url)) return;
+      const revision = this.openConversation()?.migrationBinding(principal, epoch, key);
+      if (!revision) return;
+      return createHash("sha256").update(JSON.stringify([revision, credentials.base_url])).digest("hex");
+    } catch { return; }
+  }
+
+  /** First real poll under the existing writer lease. Defer processing until the HTTP entry is chosen.
+   * A nonempty batch goes through the regular legacy worker and never gets acknowledged here. */
+  async checkMigrationConnection(principal: string, epoch: string): Promise<boolean> {
+    if (this.configured || this.worker || this.firstPoll) return false;
+    try {
+      const revision = this.migrationRevision(principal, epoch);
+      if (!revision) return false;
+      const credentials = loadCredentials(this.credentialsFile);
+      const key = fingerprint(credentials);
+      const consent = this.conversation?.consent(key);
+      const cursor = loadSyncState(this.cursorFile).get_updates_buf;
+      if (!consent || !cursor || credentials.base_url !== ILINK_DEFAULT_BASE_URL) return false;
+      const client = this.client(credentials.base_url);
+      const updates = await client.getUpdates(cursor, credentials, AbortSignal.timeout(45_000), true);
+      if (this.closed || this.configured || this.worker) return false;
+      this.firstPoll = { key, origin: credentials.base_url, cursor, consent, updates };
+      return !updates.messages.length && !!updates.next_sync_buf && this.migrationRevision(principal, epoch) === revision;
+    } catch { return false; }
+  }
+
   restore(): void {
     if (this.closed || this.configured || !existsSync(this.credentialsFile)) return;
     try {
@@ -192,6 +239,11 @@ export class MerchantWeixinChannel {
     } catch {
       this.state = this.lease ? "reconnect_required" : "unavailable";
     }
+  }
+
+  /** Passive read: never start a listener or read the owner's conversation for MCP. */
+  connectionState() {
+    return this.state;
   }
 
   status(ownerPrincipal?: string) {
@@ -281,7 +333,7 @@ export class MerchantWeixinChannel {
           saveCredentials(this.credentialsFile, credentials);
           this.configured = true;
           this.clearAttempt(attempt);
-          this.listen(conversation === undefined ? result.credentials : credentials);
+          this.listen(credentials);
           return { status: "confirmed" as const };
         }
         case "scaned_but_redirect":
@@ -346,6 +398,7 @@ export class MerchantWeixinChannel {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.firstPoll = undefined;
     if (this.attempt !== undefined) this.clearAttempt(this.attempt);
     await this.stopWorker();
     this.conversation?.close();
@@ -394,6 +447,14 @@ export class MerchantWeixinChannel {
     let cursor = loadSyncState(this.cursorFile).get_updates_buf;
     const account = credentials.ilink_user_id;
     const key = fingerprint(credentials);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      try {
+        const current = loadCredentials(this.credentialsFile);
+        if (fingerprint(current) === key && current.base_url === credentials.base_url) return;
+      } catch { /* 文件缺失或损坏与换绑同样处理，不披露凭据路径。 */ }
+      throw new WeixinError("session_stale", "店主微信绑定已变化。");
+    };
     const runOwnerTurn = async (conversation: WeixinOwnerConversation): Promise<void> => {
       if (this.conversationOptions?.replyToOwner !== true || !account) {
         await conversation.prepare(key, signal);
@@ -401,38 +462,47 @@ export class MerchantWeixinChannel {
       }
       // 收件人只取当前扫码凭据，不能由模型、消息正文或商家事实指定。
       await conversation.process(key, signal, ({ text, context }) => {
-        signal.throwIfAborted();
-        if (!existsSync(this.credentialsFile) || fingerprint(loadCredentials(this.credentialsFile)) !== key) {
-          throw new WeixinError("session_stale", "店主微信绑定已变化。");
-        }
+        assertCurrent();
         return client.sendMessage({ to_user_id: account, text, context_token: context }, credentials, signal);
       });
     };
     while (!signal.aborted) {
       let pauseMs = 1_000;
       try {
+        assertCurrent();
         const conversation = account ? this.openConversation() : undefined;
         if (conversation !== undefined) await runOwnerTurn(conversation);
         if (signal.aborted) return;
+        assertCurrent();
         const consent = conversation?.consent(key);
-        const updates = await client.getUpdates(cursor, credentials, signal);
+        const first = this.firstPoll;
+        this.firstPoll = undefined;
+        if (first && (first.key !== key || first.origin !== credentials.base_url || first.cursor !== cursor ||
+            first.consent !== consent)) throw new WeixinError("session_stale", "店主微信绑定已变化。");
+        const updates = first?.updates ?? await client.getUpdates(cursor, credentials, signal);
         if (signal.aborted) return;
+        assertCurrent();
         this.state = "connected";
         if (account) conversation?.admit(key, account, updates.messages, consent);
         if (cursor !== updates.next_sync_buf) {
           saveSyncState(this.cursorFile, { get_updates_buf: updates.next_sync_buf, seen: [] });
           cursor = updates.next_sync_buf;
         }
+        this.connectedPoll = { key, origin: credentials.base_url, cursor };
         // /ping 保持为既有连通性检查；业务答复走持久、去重的店主对话。
         for (const message of updates.messages) {
           if (signal.aborted) return;
           if (message.from_user_id !== credentials.ilink_user_id || message.text.trim() !== "/ping" || !message.context_token) continue;
+          assertCurrent();
           await client.sendMessage({
             to_user_id: credentials.ilink_user_id,
-            text: "Kiwi 商家后台微信通道已连接。商家操作请回到工作台完成。",
+            text: this.conversationOptions?.conversationEntry?.()
+              ? "Kiwi 店主微信已连接。请回到 WorkBuddy 管理店铺。"
+              : "Kiwi 商家后台微信通道已连接。商家操作请回到工作台完成。",
             context_token: message.context_token,
           }, credentials, signal);
         }
+        assertCurrent();
         if (conversation !== undefined) await runOwnerTurn(conversation);
       } catch (error) {
         if (signal.aborted) return;

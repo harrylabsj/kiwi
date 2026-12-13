@@ -1,0 +1,255 @@
+/** Build local WorkBuddy candidates separately from released plugins and platform exports. */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createChatPreview, createChatPilot, renderPlatformChat } from "./chat-pilot.mjs";
+import { roles, lead, candidateVersion, buildMarketCandidate } from "./chat-experts.mjs";
+
+const root = fileURLToPath(new URL("./", import.meta.url));
+const adapter = resolve(root, "../../kiwi-merchant-instance-stdio");
+const json = (path) => JSON.parse(readFileSync(path, "utf8"));
+const source = (role) => resolve(root, "../experts", role.name + "-" + role.version);
+const oldGuide =
+  /工作台|商家后台|手动配对|配对码|发布名片|kiwi-cloud-deploy|kiwi-product-import|workbench|pairing code|merchant dashboard|first-product\.mjs|--handoff/i;
+function add(dir, path, content) {
+  const file = join(dir, path);
+  mkdirSync(dirname(file), { recursive: true });
+  if (typeof content === "string" && oldGuide.test(content)) throw Error("仍含旧版指引 " + path);
+  writeFileSync(file, content, { flag: "wx" });
+}
+const put = (dir, path, obj) => add(dir, path, JSON.stringify(obj, null, 2) + "\n");
+const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const bundle = (dir, file) => execFileSync("zip", ["-q", "-X", "-r", file, "."], { cwd: dir });
+function addSkills(dir, skills, store) {
+  if (skills.has("kiwi-store")) {
+    const refs = ["opening", "excel", "products", "reception", "activity", "account"].map(
+      (name) => "references/" + name + ".md",
+    );
+    for (const file of ["SKILL.md", "scripts/merchant.mjs", "LICENSE", ...refs]) {
+      const contents = readFileSync(join(store, file), file.endsWith(".md") ? "utf8" : null);
+      add(dir, "skills/kiwi-store/" + file, contents);
+    }
+  }
+  if (skills.has("kiwi-quote-check")) {
+    const src = join(source(roles[1]), "skills/kiwi-quote-check");
+    const guide = readFileSync(join(src, "SKILL.md"), "utf8").replace("或修改工作台", "或修改店铺");
+    add(dir, "skills/kiwi-quote-check/SKILL.md", guide);
+    add(
+      dir,
+      "skills/kiwi-quote-check/scripts/check.mjs",
+      readFileSync(join(src, "scripts/check.mjs")),
+    );
+  }
+  if (skills.has("kiwi-merchant-cs-prep")) {
+    for (const file of ["SKILL.md", "references/faq-template.md"]) {
+      const guide = readFileSync(
+        join(source(roles[3]), "skills/kiwi-merchant-cs-prep", file),
+        "utf8",
+      )
+        .replaceAll("店铺后台导出", "商家指定资料")
+        .replaceAll("店铺导出", "商家资料");
+      add(dir, "skills/kiwi-merchant-cs-prep/" + file, guide);
+    }
+  }
+}
+function buildPlugin(spec, stage, out, store) {
+  const team = spec === lead;
+  const dir = join(stage, spec.name);
+  const base = source(spec);
+  const manifest = json(join(base, ".codebuddy-plugin/plugin.json"));
+  if (manifest.name !== spec.name || manifest.version !== spec.version)
+    throw Error("专家版本不一致");
+  const specs = team ? [lead, ...roles] : [spec];
+  const skills = new Set(specs.flatMap((s) => s.skills));
+  const agents = specs.map((s) => (s === lead ? "kiwi-launch-team-lead" : s.name));
+  if (
+    manifest.agentName !== agents[0] ||
+    (team && JSON.stringify(manifest.teamInfo.memberAgents) !== JSON.stringify(agents.slice(1)))
+  )
+    throw Error("团队角色不一致");
+  manifest.version = candidateVersion;
+  manifest.description = spec.en;
+  manifest.displayDescription = { zh: spec.description, en: spec.en };
+  manifest.defaultInitPrompt = spec.prompts[0];
+  manifest.quickPrompts = spec.prompts;
+  manifest.tags = team
+    ? [
+        { zh: "对话开店", en: "Cloud shop" },
+        { zh: "商品发布", en: "Publish products" },
+        { zh: "经营与洽谈", en: "Store operations" },
+      ]
+    : [manifest.profession];
+  manifest.skills = [...skills].map((s) => "./skills/" + s);
+  manifest.agents = agents.map((name) => "./agents/" + name + ".md");
+  const avatars = new Set([manifest.avatar]);
+  for (const [index, role] of specs.entries()) {
+    const id = agents[index];
+    const member = team ? manifest.members.find((m) => m.id === id) : null;
+    if (team && !member) throw Error("缺少团队成员");
+    const avatar = member?.avatar ?? manifest.avatar;
+    avatars.add(avatar);
+    const header = [
+      "---",
+      "name: " + id,
+      "description: " + JSON.stringify(role.en),
+      "maxTurns: 50",
+      "displayName: " + JSON.stringify(member?.name ?? manifest.displayName),
+      "profession: " + JSON.stringify(member?.profession ?? manifest.profession),
+      "avatar: " + avatar,
+      "skills:",
+      ...role.skills.map((skill) => "  - " + skill),
+      "---",
+    ];
+    const name = member?.name.zh ?? manifest.displayName.zh;
+    add(dir, "agents/" + id + ".md", [...header, "", "# " + name, "", role.prompt, ""].join("\n"));
+  }
+  for (const image of avatars) {
+    if (!/^avatars\/[\w-]+\.png$/.test(image)) throw Error("头像引用不合法");
+    add(dir, image, readFileSync(join(base, image)));
+  }
+  if (team)
+    for (const name of ["settings.json", "setting.json"])
+      put(dir, name, { agent: manifest.agentName });
+  put(dir, ".codebuddy-plugin/plugin.json", manifest);
+  addSkills(dir, skills, store);
+  add(
+    dir,
+    "README.md",
+    "# " +
+      manifest.displayName.zh +
+      "\n\n" +
+      spec.description +
+      "\n\n本地开发候选，未发布。" +
+      (skills.has("kiwi-store")
+        ? "需 Node.js 22.19 或更新版本。离线检查不读取店铺凭据，云端操作仅限原店已授权范围。开店依赖宿主提供可信部署和私有交接能力。"
+        : "只根据商家提供的材料起草答复。") +
+      "\n",
+  );
+  const filename = spec.name + "-" + candidateVersion + ".zip";
+  const archive = join(out, filename);
+  bundle(dir, archive);
+  return {
+    name: manifest.displayName.zh,
+    file: filename,
+    sha256: hash(archive),
+    skills: [...skills],
+  };
+}
+
+export function buildChatExperts(
+  outDir,
+  {
+    platformBase = join(root, "platform-export/2026-11-24/industry-config.json"),
+    storeSkillId,
+  } = {},
+) {
+  const out = resolve(outDir);
+  if (existsSync(out)) throw Error("请使用新的候选目录，防止覆盖已有文件");
+  const sourceConfig = json(join(root, "out/industry-config.json"));
+  const industry =
+    storeSkillId === undefined
+      ? createChatPreview(sourceConfig)
+      : createChatPilot(sourceConfig, storeSkillId);
+  const translated = renderPlatformChat(json(platformBase), industry);
+  const market = buildMarketCandidate(json(join(root, "out/market.json")), industry, storeSkillId);
+  const modes = industry.ui.nav.items.find((i) => i.id === "home").config.modes.items;
+  const scenes = modes.flatMap((m) => m.scenes);
+  if (
+    scenes.length !== 26 ||
+    new Set(scenes.map((s) => s.id)).size !== 26 ||
+    scenes.some(
+      (s) => !market.experts.some((e) => e.id === s.expertId && e.sceneIds.includes(s.id)),
+    )
+  )
+    throw Error("未覆盖原场景");
+  mkdirSync(dirname(out), { recursive: true });
+  const stage = mkdtempSync(join(dirname(out), ".kiwi-chat-"));
+  try {
+    const dest = join(stage, "candidate");
+    mkdirSync(dest);
+    const version = json(join(adapter, "connector-meta.json")).version;
+    const skill = "kiwi-store-" + version + ".zip";
+    const store = join(stage, "store");
+    execFileSync(process.execPath, [
+      join(adapter, "package-candidate.mjs"),
+      "--out-dir",
+      join(stage, "bundle"),
+    ]);
+    const archive = join(stage, "bundle", skill);
+    execFileSync("unzip", ["-q", archive, "-d", store]);
+    if (!readFileSync(join(store, "SKILL.md"), "utf8").includes("version: " + version + "\n"))
+      throw Error("技能版本不一致");
+    copyFileSync(archive, join(dest, skill), constants.COPYFILE_EXCL);
+    const experts = [...roles, lead].map((role) => buildPlugin(role, stage, dest, store));
+    const summary = {
+      version: candidateVersion,
+      store_version: version,
+      store_sha256: hash(archive),
+      cli_sha256: hash(join(store, "scripts/merchant.mjs")),
+      platform_skill_linked: !!storeSkillId,
+      modes: modes.length,
+      scenes: scenes.length,
+      templates: scenes.flatMap((s) => s.templates).length,
+      experts,
+    };
+    put(dest, "manifest.json", summary);
+    put(dest, "review.json", { local_preview: true, market, modes });
+    if (storeSkillId) put(dest, "industry-config.platform-import.json", translated);
+    add(
+      dest,
+      "README.md",
+      [
+        "# Kiwi 商家会话版 · 本地候选",
+        "",
+        "整包用于开发验收，不能直接作为单个插件导入。kiwi-launch-team 包含协调者和五位专家。也可单独测试五个角色包。专家与团队已内置各自使用的技能，无需重复安装。",
+        "",
+        "## 建议验收顺序",
+        "",
+        "1. 先说“只检查这份商品表”。核对原行号、重复项及空白库存，确认没有上传。",
+        "2. 再说“帮我一键上云开店”。检查已有账号和应用识别。宿主未接通时应明确说明，不能新建重复店铺。",
+        "3. 店主授权且原店已激活后，指定一个本地 .xlsx 发布，核对逐行结果、商品数和买家搜索。",
+        "4. 始终区分试算、提交和最终回执。接待恢复和还价决定需店主设备签名。",
+        "",
+        "## 适用范围",
+        "",
+        "需要 Node.js 22.19 或更新版本及宿主允许的本地执行、文件访问权限。目录账号与实例授权各自核验。本地插件不会自行发起平台部署、收费或正式发布。",
+        "review.json 是本地文案和路由预览。manifest.json 记录版本与校验值。正式发布前仍须核实平台技能、专家实例和应用归属，使用最新实际导出进行映射并在隔离店实测。",
+        "",
+      ].join("\n"),
+    );
+    renameSync(dest, out);
+    return summary;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [dir, ...flags] = process.argv.slice(2);
+  if (
+    !dir ||
+    !(
+      flags.length === 0 ||
+      (flags.length === 4 &&
+        flags[0] === "--platform-base" &&
+        flags[2] === "--store-id" &&
+        flags[3])
+    )
+  )
+    throw Error("需新目录，平台转换时另传 --platform-base 文件 --store-id 已核实资产");
+  console.log(
+    JSON.stringify(buildChatExperts(dir, { platformBase: flags[1], storeSkillId: flags[3] })),
+  );
+}

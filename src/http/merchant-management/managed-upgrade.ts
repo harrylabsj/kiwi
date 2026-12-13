@@ -223,14 +223,17 @@ export async function handleManagedUpgrade(options: {
       queryFields(url, ["state", "code", "error", "error_description", "error_uri"]);
       const state = url.searchParams.get("state");
       if (state === null) throw new RouteError(400, "invalid_input");
-      await identity.finish(owner, {
+      const entry = await identity.finish(owner, {
         state,
         code: url.searchParams.get("code") ?? undefined,
         error: url.searchParams.get("error") ?? undefined,
         sessionActive: () => sessionActive(owner),
       });
       assertActive(owner);
-      res.writeHead(303, { ...headers, location: "/merchant/" });
+      res.writeHead(303, {
+        ...headers,
+        location: entry === "conversation" ? "/merchant/trusted/upgrade" : "/merchant/",
+      });
       res.end();
       return;
     }
@@ -262,11 +265,14 @@ export async function handleManagedUpgrade(options: {
     });
     assertActive(owner);
     if (path === AUTHORIZE_PATH) {
+      const conversation = req.headersDistinct["x-kiwi-upgrade-entry"];
+      if (conversation !== undefined && (conversation.length !== 1 || conversation[0] !== "conversation"))
+        throw new RouteError(400, "invalid_input");
       const token = bodyFields(value, "bootstrapToken").bootstrapToken;
       if (token !== undefined && (typeof token !== "string" || !BOOTSTRAP_TOKEN.test(token))) {
         throw new RouteError(400, "invalid_input");
       }
-      writeJson(200, { authorization_url: identity.begin(owner, { bootstrapToken: token }) });
+      writeJson(200, { authorization_url: identity.begin(owner, { bootstrapToken: token, conversation: !!conversation }) });
       return;
     }
 

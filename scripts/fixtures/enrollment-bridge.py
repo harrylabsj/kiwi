@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local cross-repository test transport; ephemeral accounts/keys only."""
 import asyncio
+import base64
+import http.client
 import json
 import os
 import subprocess
@@ -15,11 +17,15 @@ os.environ.update({
     "KIWI_CATALOG_EMAIL_VERIFICATION_MODE": "console",
     "KIWI_CATALOG_PUBLIC_BASE_URL": "https://catalog.example",
     "KIWI_CATALOG_PUBLIC_ORIGIN": "https://catalog.example",
+    "KIWI_CATALOG_CONNECTOR_TOKEN": "isolated-recovery-test",
+    "KIWI_CATALOG_CONNECTOR_RETURN_URLS": "https://connector.kiwi.example",
     "KIWI_CATALOG_OWNER_TOKEN_SECRET": "cross-test-only-owner-secret",
     "KIWI_CATALOG_ISSUER_KEY_FILE": config["issuer"],
     "KIWI_CATALOG_ISSUER_KID": "cross-test-issuer",
     "KIWI_CATALOG_ISSUER_KEYS_FILE": "",
     "KIWI_CATALOG_ADMIN_TOKEN": "cross-test-only-admin",
+    "KIWI_CATALOG_OPENING_RECEIPTS": config.get("openingDir", ""),
+    "KIWI_CATALOG_OPENING_PUBLIC_KEY_HEX": config.get("openingPublicKey", ""),
 })
 from kiwi_catalog.api.app import create_catalog_app
 from kiwi_catalog.discovery.fetcher import FetchResult
@@ -28,8 +34,34 @@ request = json.load(sys.stdin)
 app = create_catalog_app(config["db"])
 
 
+def loopback_post(url, path, raw, headers):
+    # All test traffic terminates on the one local runtime, including the
+    # real challenge and signed buyer message. Never use a supplied hostname.
+    port = config["loopbackRuntimePort"]
+    assert type(port) is int and 1024 <= port <= 65535
+    assert path in ("/.well-known/kiwi-binding-challenge", "/a2a")
+    assert url == "https://kiwi-fixture.app.workbuddy.host" + path
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("POST", path, body=raw, headers=headers)
+        response = connection.getresponse()
+        data = response.read()
+        return FetchResult(url=url, status_code=response.status, body=data.decode(),
+                           raw_bytes=data, fetched_at=0)
+    finally:
+        connection.close()
+
+
+def inquiry_post(self, url, raw, headers, **kwargs):
+    return loopback_post(url, "/a2a", raw, headers)
+
+
 def challenge_post(self, url, body, **kwargs):
-    assert url == "https://runtime.example/.well-known/kiwi-binding-challenge", url
+    origin = "https://kiwi-fixture.app.workbuddy.host" if "openingDir" in config else "https://runtime.example"
+    assert url == origin + "/.well-known/kiwi-binding-challenge", url
+    if "loopbackRuntimePort" in config:
+        return loopback_post(url, "/.well-known/kiwi-binding-challenge",
+                             json.dumps(body).encode(), {"Content-Type": "application/json"})
     result = subprocess.run(
         ["node", config["responder"], sys.argv[1]],
         input=json.dumps(body), text=True, capture_output=True, check=True,
@@ -42,6 +74,9 @@ def challenge_post(self, url, body, **kwargs):
 async def call():
     messages = []
     raw = json.dumps(request.get("body", {})).encode() if "body" in request else b""
+    if "signedMessage" in request:
+        assert "loopbackRuntimePort" in config and request["path"].endswith("/public-inquiry")
+        raw = base64.b64decode(request["signedMessage"], validate=True)
     async def receive():
         return {"type": "http.request", "body": raw, "more_body": False}
     async def send(msg):
@@ -57,5 +92,8 @@ async def call():
             "text": content.decode()}
 
 
-with patch("kiwi_catalog.discovery.fetcher.ProfileFetcher.post_json", challenge_post):
+with (
+    patch("kiwi_catalog.discovery.fetcher.ProfileFetcher.post_json", challenge_post),
+    patch("kiwi_catalog.discovery.fetcher.ProfileFetcher.post_signed_a2a", inquiry_post),
+):
     print(json.dumps(asyncio.run(call())))

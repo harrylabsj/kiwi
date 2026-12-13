@@ -1,0 +1,778 @@
+import { singleSheetXlsx } from "../src/fs/office-xml.js";
+import { inspectOpeningWorkbook } from "../src/workbuddy-adapter/publish-excel.js";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import {
+  challengeSubject,
+  signBindingChallenge,
+  type BindingChallenge,
+} from "../src/cloud/binding/proofs.js";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MerchantOAuthServer, MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
+import { buildBindingClaims } from "../src/trust/binding/claims.js";
+import { publicKeyThumbprint } from "../src/trust/binding/thumbprint.js";
+import { signCompactJws } from "../src/trust/identity/jws.js";
+import { CloudCardSource } from "../src/discovery/catalog-source/cloud-card.js";
+import { OFFICIAL_CATALOG_ORIGIN as catalog } from "../src/discovery/catalog-source/official-catalog-trust.js";
+import { RECOVERY_GATEWAY as gateway } from "../src/workbuddy-adapter/oauth.js";
+import { createRecoveryFlow } from "../src/workbuddy-adapter/recovery.js";
+import { runWorkbuddyAdapterCli, startSetupServer } from "../src/workbuddy-adapter/cli.js";
+import { AdapterTokenStore } from "../src/workbuddy-adapter/token-store.js";
+import { createFixedInstanceBinding } from "../src/workbuddy-adapter/binding.js";
+import { recoveryAccess } from "../src/workbuddy-adapter/opening-link.js";
+import { storeBindingReference } from "../src/cloud/store-binding-reference.js";
+
+const shop = "https://shop-test.app.workbuddy.host",
+  merchant = "mkt_shop",
+  agent = "cagt_test";
+const issuer = generateKeyPairSync("ed25519");
+const signer = { keyid: "test-only", algorithm: "ed25519" as const, privateKey: issuer.privateKey };
+const runtimeKey = generateKeyPairSync("ed25519");
+const runtimeSigner = {
+  keyid: shop + "/#key",
+  algorithm: "ed25519" as const,
+  privateKey: runtimeKey.privateKey,
+};
+const binding = {
+  agentId: agent,
+  merchantId: merchant,
+  bindingId: "binding_original",
+  bindingVersion: 3,
+  keyThumbprint: publicKeyThumbprint(runtimeKey.publicKey),
+  runtimeOrigin: shop,
+  a2aEndpoint: shop + "/a2a",
+};
+const ref = storeBindingReference(binding);
+const owner = { principal_id: "runtime-owner", merchant_id: "runtime-shop", role: "owner" };
+let dir: string, databases: DatabaseSync[];
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "kiwi-recovery-"));
+  databases = [];
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  for (const db of databases) db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+function auth(issuer: string, account: boolean) {
+  const db = new DatabaseSync(":memory:");
+  databases.push(db);
+  const store = new MerchantOAuthStore({ db });
+  const oauth = new MerchantOAuthServer({
+    store,
+    issuer,
+    resource: issuer + "/mcp",
+    connectorSource: "kiwi-merchant",
+    ...(account
+      ? { multiMerchant: true }
+      : { merchantId: owner.merchant_id, merchantName: "同名店" }),
+    scopes: account
+      ? ["merchant:read", "catalog:read"]
+      : ["merchant:read", "merchant:excel-publish"],
+  });
+  return { oauth, store, db };
+}
+function fixture() {
+  const account = auth(gateway, true),
+    runtime = auth(shop, false);
+  const flags = {
+    published: true,
+    verified: true,
+    agent,
+    merchant,
+    ref,
+    origin: shop,
+    expired: false,
+    badSignature: false,
+    revision: 3,
+    localProducts: 2,
+    operation: "OPERATING",
+    changeAtDispatch: false,
+    unsupported: false,
+    lostReply: false,
+    endpointFault: "",
+    failProofAt: 0,
+    wrongCardKey: false,
+  };
+  const realFetch = globalThis.fetch;
+  const calls: string[] = [];
+  const sends: Record<string, unknown>[] = [];
+  const approvalTexts: string[] = [];
+  let statusReads = 0;
+  const challenges: BindingChallenge[] = [];
+  let previousProof = "";
+  let lookupToken = "",
+    storeToken = "";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+    const url = new URL(String(target));
+    if (url.hostname === "127.0.0.1") return realFetch(target, init);
+    calls.push(url.origin + url.pathname);
+    const headers = new Headers(init?.headers);
+    expect(init?.redirect).toBe("manual");
+    expect(headers.has("x-share-code")).toBe(false);
+    if (url.origin === catalog) {
+      expect(headers.has("authorization") || headers.has("x-kiwi-authorization")).toBe(false);
+      if (url.pathname.endsWith("agent-card.json"))
+        return Response.json({
+          name: "同名店",
+          description: "fixture",
+          provider: { organization: "test" },
+          version: "1.0.0",
+          url: shop,
+          securitySchemes: {
+            "kiwi-signature": {
+              type: "kiwi-http-message-signature",
+              algorithm: "ed25519",
+              keyid: runtimeSigner.keyid,
+              publicKeyPem: (flags.wrongCardKey ? issuer : runtimeKey).publicKey.export({
+                format: "pem",
+                type: "spki",
+              }),
+            },
+          },
+          supportedInterfaces: [
+            { url: shop + "/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+          ],
+        });
+      const claims = buildBindingClaims({
+        ...binding,
+        bindingVersion: flags.revision,
+        keyId: shop + "/#key",
+        serviceEpoch: 1,
+        workloadRef: "enrollment_original",
+        cardUrl: catalog + "/v1/agents/" + agent + "/agent-card.json",
+        issuedAt: new Date(Date.now() - (flags.expired ? 600000 : 1000)).toISOString(),
+        ttlSeconds: 300,
+        issuer: "catalog.kiwi",
+      });
+      return Response.json({
+        claims,
+        claims_jws: signCompactJws(
+          { ...claims, ...(flags.badSignature ? { merchant_id: "other" } : {}) },
+          signer,
+        ),
+        issuer_kid: signer.keyid,
+        issuer_thumbprint: publicKeyThumbprint(issuer.publicKey),
+        governance: { publication_state: flags.published ? "ACTIVE" : "PAUSED" },
+        card_revision: 5,
+        card_etag: "card5",
+      });
+    }
+    if (url.origin !== gateway && url.origin !== shop) throw Error("Unexpected destination");
+    const current = url.origin === gateway ? account : runtime;
+    const route = url.pathname;
+    if (url.origin === shop && route === "/control/challenge") {
+      expect(init?.credentials).toBe("omit");
+      expect(
+        headers.has("authorization") ||
+          headers.has("x-kiwi-authorization") ||
+          headers.has("cookie"),
+      ).toBe(false);
+      const challenge = JSON.parse(String(init?.body)).challenge as BindingChallenge;
+      expect(challenge).toMatchObject({
+        purpose: "endpoint",
+        agent_id: agent,
+        merchant_id: merchant,
+        origin: shop,
+        path: "/a2a",
+        key_thumbprint: binding.keyThumbprint,
+        generation: 1,
+      });
+      challenges.push(challenge);
+      const fault =
+        !flags.failProofAt || flags.failProofAt === challenges.length ? flags.endpointFault : "";
+      const signed = signBindingChallenge(
+        challenge,
+        fault === "wrong-key"
+          ? { ...runtimeSigner, privateKey: issuer.privateKey }
+          : fault === "wrong-signer"
+            ? { ...runtimeSigner, keyid: "other" }
+            : runtimeSigner,
+      );
+      const proof = {
+        proof_jws: fault === "replayed" ? previousProof : signed,
+        key_id: runtimeSigner.keyid,
+        key_thumbprint: binding.keyThumbprint,
+        subject_digest:
+          "sha256:" + createHash("sha256").update(challengeSubject(challenge)).digest("hex"),
+      };
+      previousProof = signed;
+      if (fault === "redirect") return Response.redirect(shop + "/wrong", 302);
+      if (fault === "offline") throw Error("not reachable");
+      if (fault === "gated") return new Response(null, { status: 401 });
+      if (fault === "oversize") return Response.json({ ...proof, proof_jws: "x".repeat(9000) });
+      if (fault === "digest") return Response.json({ ...proof, subject_digest: "bad" });
+      return Response.json(proof);
+    }
+    if (route === "/mcp") {
+      const fromGateway = url.origin === gateway;
+      const bearer =
+        headers.get(fromGateway ? "authorization" : "x-kiwi-authorization")?.slice(7) ?? "";
+      expect(headers.has(fromGateway ? "x-kiwi-authorization" : "authorization")).toBe(false);
+      const grant = current.store.getAccessToken(bearer);
+      if (!grant) return Response.json({ error: "missing" }, { status: 401 });
+      const req = JSON.parse(String(init?.body));
+      if (req.method === "tools/list")
+        return Response.json({
+          result: {
+            tools: [
+              { name: "kiwi_merchant_store_status" },
+              { name: "kiwi_merchant_publish_excel" },
+            ],
+          },
+        });
+      if (req.method !== "tools/call") return Response.json({ result: {} });
+      if (!fromGateway && req.params.name === "kiwi_merchant_publish_excel") {
+        sends.push(req.params.arguments);
+        if (flags.lostReply) throw Error("lost");
+        return Response.json({
+          result: {
+            structuredContent: {
+              status: "succeeded",
+              published: 1,
+              operation: "b".repeat(64),
+              saved: true,
+              rows: [
+                {
+                  row: 8,
+                  status: "succeeded",
+                  action: req.params.arguments.update_existing ? "updated" : "added",
+                },
+              ],
+            },
+          },
+        });
+      }
+      expect(req.params.arguments).toEqual({});
+      if (fromGateway) {
+        expect(grant.scope).toEqual(["catalog:read"]);
+        expect(req.params.name).toBe("kiwi_catalog_get_service_status");
+        lookupToken = bearer;
+        return Response.json({
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  listings: { used: 2 },
+                  account: { merchant_id: flags.merchant, email_verified: flags.verified },
+                  onboarding: { status: "published" },
+                  card: { agent_id: flags.agent, origin: flags.origin, published: true },
+                }),
+              },
+            ],
+          },
+        });
+      }
+      expect(req.params.name).toBe("kiwi_merchant_store_status");
+      expect(grant.scope).toEqual(["merchant:read", "merchant:excel-publish"]);
+      storeToken = bearer;
+      statusReads++;
+      if (flags.changeAtDispatch && statusReads === 2) flags.revision++;
+      return Response.json({
+        result: {
+          structuredContent: {
+            source: "file-product-table",
+            binding_ref: flags.ref,
+            store_name: "同名店",
+            connection: "published",
+            card_published: true,
+            service_state: flags.operation,
+            excel_authorized: true,
+            local_products: flags.localProducts,
+          },
+        },
+      });
+    }
+    const body = () => Object.fromEntries(new URLSearchParams(String(init?.body)));
+    const res =
+      route === "/.well-known/oauth-authorization-server"
+        ? current.oauth.authorizationServerMetadata()
+        : route === "/oauth/register"
+          ? current.oauth.register(JSON.parse(String(init?.body)))
+          : route === "/oauth/token"
+            ? current.oauth.token(body())
+            : route === "/oauth/revoke"
+              ? current.oauth.revoke(body())
+              : undefined;
+    if (!res) throw Error("Unexpected OAuth request");
+    if (
+      flags.unsupported &&
+      route === "/.well-known/oauth-authorization-server" &&
+      url.origin === shop
+    )
+      return Response.json({
+        ...(res.body as Record<string, unknown>),
+        kiwi_existing_excel_consent: false,
+      });
+    return Response.json(res.body ?? {}, { status: res.status });
+  });
+  const source = new CloudCardSource({
+    baseUrl: catalog,
+    trust: { resolveIssuerKey: (kid) => (kid === signer.keyid ? issuer.publicKey : undefined) },
+  });
+  const start = (book?: { file: string; digest: string; update: boolean }) =>
+    startSetupServer(dir, undefined, undefined, createRecoveryFlow(source), book);
+  async function consent(url: URL, approve = true) {
+    const isAccount = url.origin === gateway;
+    expect(url.origin).toBe(isAccount ? gateway : shop);
+    expect(url.pathname).toBe("/oauth/authorize");
+    expect(url.searchParams.get("scope")).toBe(
+      isAccount ? "catalog:read" : "merchant:read merchant:excel-publish",
+    );
+    const server = isAccount ? account.oauth : runtime.oauth;
+    const session = isAccount
+      ? { principal_id: "account-owner", merchant_id: merchant, role: "owner" }
+      : owner;
+    const page = server.authorize(Object.fromEntries(url.searchParams), session);
+    if (!isAccount) approvalTexts.push(page.html ?? "");
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.html ?? "")?.[1];
+    expect(csrf).toBeTruthy();
+    const decision = server.authorizeSubmit(
+      { csrf, decision: approve ? "approve" : "deny" },
+      session,
+    );
+    return new URL(decision.headers!.location!);
+  }
+  async function run(
+    options: {
+      deny?: boolean;
+      afterLookup?: () => void;
+      book?: { file: string; digest: string; update: boolean };
+    } = {},
+  ) {
+    const session = await start(options.book);
+    try {
+      const first = await fetch(session.link!, { redirect: "manual" });
+      expect(first.status).toBe(303);
+      const callback = await consent(new URL(first.headers.get("location")!));
+      expect(callback.origin).toBe(session.origin);
+      expect((await fetch(callback + "&state=bad", { redirect: "manual" })).status).toBe(400);
+      const result = await fetch(callback, { redirect: "manual" });
+      if (result.status === 303) {
+        options.afterLookup?.();
+        const storeCallback = await consent(
+          new URL(result.headers.get("location")!),
+          !options.deny,
+        );
+        expect(storeCallback.origin).toBe(session.origin);
+        await fetch(storeCallback, { redirect: "manual" });
+      }
+      return await session.completion;
+    } finally {
+      await session.close();
+    }
+  }
+  return {
+    flags,
+    challenges,
+    sends,
+    approvalTexts,
+    run,
+    calls,
+    account,
+    runtime,
+    storeToken: () => storeToken,
+    lookupToken: () => lookupToken,
+  };
+}
+it("新设备用两次独立的 PKCE 授权恢复原店，不再创建名片，撤销后可重新授权", async () => {
+  const f = fixture();
+  const result = await f.run();
+  expect(result).toMatchObject({ recovered: true, status: "ready_for_excel", local_products: 2 });
+  expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
+  const b = readFileSync(join(dir, "binding.json"), "utf8");
+  expect(JSON.parse(b).openingId).toBe(ref);
+  expect(b).not.toContain(f.lookupToken());
+  expect(b).not.toContain(f.storeToken());
+  const previous = f.storeToken();
+  f.runtime.store.revokeToken(previous);
+  expect(await f.run()).toMatchObject({ recovered: true, local_products: 2 });
+  expect(f.storeToken()).not.toBe(previous);
+  expect(f.calls.join(" ")).not.toMatch(
+    /enrollments|card-publications|runtime-bindings|listings\/publish/,
+  );
+});
+it.each([
+  { verified: false },
+  { merchant: "other" },
+  { agent: "" },
+  { expired: true },
+  { badSignature: true },
+  { published: false },
+  { origin: "https://wrong.app.workbuddy.host" },
+  { origin: "https://invalid.example" },
+])("目录状态异常或同名错店 %j 不向实例发送请求", async (change) => {
+  const f = fixture();
+  Object.assign(f.flags, change);
+  expect(await f.run()).toMatchObject({ status: "blocked" });
+  expect(f.calls.some((path) => path.startsWith(shop))).toBe(false);
+  expect(existsSync(join(dir, "binding.json"))).toBe(false);
+  expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
+});
+it("店主拒绝、换绑、实例证据错误、并发授权不覆盖原授权", async () => {
+  const f = fixture();
+  expect((await f.run())?.status).toBe("ready_for_excel");
+  const before = readFileSync(join(dir, "binding.json"));
+  const oldToken = f.storeToken();
+  expect(await f.run({ deny: true })).toMatchObject({ code: "AUTHORIZATION_DENIED" });
+  expect(
+    await f.run({
+      afterLookup: () => {
+        f.flags.revision = 4;
+      },
+    }),
+  ).toMatchObject({ status: "blocked" });
+  f.flags.revision = 3;
+  f.flags.ref = "bound_" + "e".repeat(64);
+  expect(await f.run()).toMatchObject({ status: "blocked" });
+  expect(f.runtime.store.getAccessToken(oldToken)).toBeDefined();
+  expect(f.runtime.store.getAccessToken(f.storeToken())).toBeUndefined();
+  expect(readFileSync(join(dir, "binding.json"))).toEqual(before);
+  f.flags.ref = ref;
+  const path = join(dir, "token.enc");
+  const changed = Buffer.from("simulated concurrent credential change");
+  expect(await f.run({ afterLookup: () => writeFileSync(path, changed) })).toMatchObject({
+    status: "blocked",
+  });
+  expect(readFileSync(path)).toEqual(changed);
+});
+it("恢复入口拒绝由命令行指定目标或账户", async () => {
+  expect(await runWorkbuddyAdapterCli(["recover-store", "--data-dir", dir])).toBe(2);
+  expect(await runWorkbuddyAdapterCli(["recover-store", shop])).toBe(2);
+});
+
+it("目录有商品而原店返回空表时停止，不落本机授权", async () => {
+  const f = fixture();
+  f.flags.localProducts = 0;
+  expect(await f.run()).toMatchObject({ code: "PRODUCT_DATA_UNVERIFIED" });
+  expect(existsSync(join(dir, "binding.json"))).toBe(false);
+  expect(f.runtime.store.getAccessToken(f.storeToken())).toBeUndefined();
+});
+it("宿主门禁凭据只能用于已验证原店，不能指定替代账户或应用", () => {
+  const value = { share_link: shop + "/?sharecode=fixture-secret" };
+  expect(recoveryAccess(value, shop)).toBe("fixture-secret");
+  expect(() => recoveryAccess(value, "https://other.app.workbuddy.host")).toThrow();
+  expect(() => recoveryAccess({ ...value, merchant_id: merchant }, shop)).toThrow();
+  expect(() =>
+    recoveryAccess({ share_link: value.share_link + "&sharecode=other" }, shop),
+  ).toThrow();
+});
+
+it("到期授权不再可用，退出后仍保留原店定位，恢复不创建第二家店", async () => {
+  const f = fixture();
+  expect(await f.run()).toMatchObject({ recovered: true });
+  const expired = f.storeToken();
+  f.runtime.db.prepare("UPDATE oauth_tokens SET expires_at=?").run("2020-01-01T00:00:00Z");
+  expect(f.runtime.store.getAccessToken(expired)).toBeUndefined();
+  expect(await f.run()).toMatchObject({ recovered: true, local_products: 2 });
+  const active = f.storeToken();
+  expect(active).not.toBe(expired);
+  const silence = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  try {
+    expect(await runWorkbuddyAdapterCli(["logout", "--data-dir", dir])).toBe(0);
+  } finally {
+    silence.mockRestore();
+  }
+  expect(f.runtime.store.getAccessToken(active)).toBeUndefined();
+  expect(existsSync(join(dir, "token.enc"))).toBe(false);
+  expect(JSON.parse(readFileSync(join(dir, "binding.json"), "utf8")).openingId).toBe(ref);
+  expect(await f.run()).toMatchObject({ recovered: true, local_products: 2 });
+});
+
+function selectedBook(update = false) {
+  const file = join(dir, "原店私有表.xlsx");
+  writeFileSync(
+    file,
+    singleSheetXlsx(
+      "商品",
+      '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品编号</t></is></c><c r="B1" t="inlineStr"><is><t>商品名</t></is></c><c r="C1" t="inlineStr"><is><t>单价</t></is></c><c r="D1" t="inlineStr"><is><t>成本</t></is></c></row><row r="8"><c r="A8" t="inlineStr"><is><t>TEST-01</t></is></c><c r="B8" t="inlineStr"><is><t>原店模拟扳手</t></is></c><c r="C8"><v>27.88</v></c><c r="D8" t="inlineStr"><is><t>内部成本</t></is></c></row></sheetData></worksheet>',
+    ),
+  );
+  const { digest, report } = inspectOpeningWorkbook(file);
+  expect(report.status).toBe("checked");
+  return { file, digest: digest!, update };
+}
+it.each([false, true])(
+  "找回原店并按指定文件发布，明确更新意图 %s，公开授权页不带文件数据",
+  async (update) => {
+    const f = fixture();
+    const book = selectedBook(update);
+    const result = await f.run({ book });
+    expect(result).toMatchObject({
+      status: "connected",
+      recovered: true,
+      excel_authorized: true,
+      publication: {
+        status: "succeeded",
+        ignored_columns: 1,
+        rows: [{ row: 8, status: "succeeded", action: update ? "updated" : "added" }],
+      },
+    });
+    expect(f.sends).toHaveLength(1);
+    expect(f.challenges).toHaveLength(4);
+    expect(new Set(f.challenges.map((c) => c.nonce)).size).toBe(4);
+    expect(new Set(f.challenges.map((c) => c.challenge_id)).size).toBe(4);
+    expect(Object.keys(f.sends[0]!).sort()).toEqual(["sheet", "update_existing"]);
+    expect(f.sends[0]!.update_existing).toBe(update);
+    expect(JSON.stringify(f.sends)).not.toMatch(/私有表|内部成本|first_batch|retry_failed/);
+    expect(f.approvalTexts[0]).toContain("同意授权并上架");
+    expect(f.approvalTexts[0]).toContain(update ? "按商品编号更新" : "本次仅新增");
+    expect(f.approvalTexts[0]).not.toMatch(/原店模拟扳手|内部成本|私有表|27\.88/);
+    expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
+    expect(existsSync(join(dir, "recent-excel.enc"))).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/私有表|内部成本|原店模拟扳手|TEST-01|27\.88/);
+    expect(await f.run()).toMatchObject({ recovered: true });
+    expect(f.sends).toHaveLength(1);
+  },
+);
+it.each([
+  "denied",
+  "replaced",
+  "wrong-card",
+  "wrong-account",
+  "paused",
+  "before-dispatch",
+  "old-runtime",
+  "empty-store",
+])("原店找回组合命令遇到 %s 不上传，不创建查单记录", async (mode) => {
+  const f = fixture(),
+    book = selectedBook();
+  if (mode === "old-runtime") f.flags.unsupported = true;
+  if (mode === "before-dispatch") f.flags.changeAtDispatch = true;
+  if (mode === "paused") f.flags.operation = "PAUSED";
+  if (mode === "empty-store") f.flags.localProducts = 0;
+  const result = await f.run({
+    book,
+    deny: mode === "denied",
+    afterLookup: () => {
+      if (mode === "replaced") writeFileSync(book.file, "changed");
+      if (mode === "wrong-card") f.flags.revision++;
+      if (mode === "wrong-account") f.flags.merchant = "other";
+    },
+  });
+  if (["paused", "replaced", "before-dispatch"].includes(mode)) {
+    expect(result).toMatchObject({
+      status: "connected",
+      recovered: true,
+      publication: { status: "blocked" },
+    });
+    if (mode === "replaced") expect(result?.publication).toMatchObject({ code: "FILE_CHANGED" });
+  } else {
+    expect(result).toMatchObject({ status: "blocked" });
+    expect(existsSync(join(dir, "token.enc"))).toBe(false);
+  }
+  expect(f.sends).toHaveLength(0);
+  expect(existsSync(join(dir, "recent-excel.enc"))).toBe(false);
+});
+it("原店上架回包丢失只记原单，不自动重试", async () => {
+  const f = fixture();
+  f.flags.lostReply = true;
+  expect(await f.run({ book: selectedBook() })).toMatchObject({
+    publication: { status: "unknown", code: "CHECK_ORIGINAL_RECEIPT" },
+  });
+  expect(f.sends).toHaveLength(1);
+  expect(existsSync(join(dir, "recent-excel.enc"))).toBe(true);
+});
+
+it("原店组合入口在网络请求前拦截坏表、相对路径、跨店参数和混合的重试参数", async () => {
+  const file = join(dir, "未通过.xlsx");
+  writeFileSync(file, "not a workbook");
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    throw Error("no network");
+  });
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  for (const args of [
+    ["recover-store", "--publish-file", file],
+    ["recover-store", "--publish-file", "relative.xlsx"],
+    ["publish-excel", "--file", file, "--authorize-if-needed"],
+  ]) {
+    expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+    expect(JSON.parse(String(out.mock.calls.at(-1)![0]))).toMatchObject({
+      status: "invalid",
+      uploaded: false,
+      local_only: true,
+    });
+  }
+  const { file: good } = selectedBook();
+  for (const args of [
+    ["recover-store", "--publish-file", good, "--data-dir", dir],
+    ["recover-store", "--publish-file", good, "--store", shop],
+    ["recover-store", "--publish-file", good, "--retry-failed"],
+    ["publish-excel", "--file", good, "--authorize-if-needed", "--retry-failed"],
+    [
+      "publish-excel",
+      "--file",
+      good,
+      "--authorize-if-needed",
+      "--update-existing",
+      "--update-existing",
+    ],
+  ])
+    expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(JSON.stringify(out.mock.calls)).not.toMatch(/未通过|原店私有表|内部成本/);
+});
+
+it.each(["wrong-key", "wrong-signer", "offline", "redirect", "gated", "oversize", "digest"])(
+  "旧地址无法证明原店身份时不发出店铺授权或商品 %s",
+  async (fault) => {
+    const f = fixture();
+    f.flags.endpointFault = fault;
+    const reply = await f.run({ book: selectedBook() });
+    expect(reply).toEqual({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+    expect(f.calls.filter((url) => url.startsWith(shop))).toEqual([shop + "/control/challenge"]);
+    expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
+    expect(f.sends).toHaveLength(0);
+    expect(existsSync(join(dir, "binding.json"))).toBe(false);
+  },
+);
+it("名片中的公钥与已签名店铺绑定不一致时不联系目标地址", async () => {
+  const f = fixture();
+  f.flags.wrongCardKey = true;
+  expect(await f.run()).toMatchObject({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+  expect(f.calls.some((url) => url.startsWith(shop))).toBe(false);
+});
+it.each([2, 3, 4])("原店回调、保存授权和发送前拒绝重放第 %i 次证明", async (n) => {
+  const f = fixture();
+  f.flags.endpointFault = "replayed";
+  f.flags.failProofAt = n;
+  const result = await f.run({ book: selectedBook() });
+  expect(f.challenges).toHaveLength(n);
+  expect(f.sends).toHaveLength(0);
+  expect(existsSync(join(dir, "recent-excel.enc"))).toBe(false);
+  if (n === 2) expect(f.calls).not.toContain(shop + "/oauth/token");
+  if (n === 3) expect(f.calls).not.toContain(shop + "/oauth/revoke");
+  if (n < 4) {
+    expect(result).toMatchObject({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+    expect(existsSync(join(dir, "token.enc"))).toBe(false);
+  } else {
+    expect(result).toMatchObject({
+      status: "connected",
+      publication: { status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" },
+    });
+  }
+});
+
+function savedGrant() {
+  return new AdapterTokenStore({
+    file: join(dir, "token.enc"),
+    binding: createFixedInstanceBinding({ instanceUrl: shop + "/mcp" }),
+    secret: readFileSync(join(dir, "adapter-key"), "utf8").trim(),
+  });
+}
+async function invoke(...args: string[]) {
+  vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR", dir);
+  const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  try {
+    const code = await runWorkbuddyAdapterCli(args);
+    const value = String(output.mock.calls.at(-1)?.[0]);
+    expect(value).not.toMatch(
+      /PUBLIC KEY|binding_original|access_token|private-test|mkt_shop|cagt_test|keyThumbprint|runtime_identity/,
+    );
+    return { code, body: JSON.parse(value) };
+  } finally {
+    output.mockRestore();
+  }
+}
+
+it("换机找回后新会话主动验证原密钥并保留正常续期，身份不进入输出和明文绑定", async () => {
+  const f = fixture();
+  await f.run();
+  const vault = savedGrant(),
+    initial = vault.load()!;
+  expect(initial.endpoint).toMatchObject({
+    installation: ref,
+    reference: ref,
+    merchantId: merchant,
+    agentId: agent,
+  });
+  for (const n of ["token.enc", "binding.json"])
+    expect(readFileSync(join(dir, n), "utf8")).not.toMatch(
+      /PUBLIC KEY|binding_original|mkt_shop|cagt_test/,
+    );
+  f.calls.length = 0;
+  expect((await invoke("store")).body).toMatchObject({ status: "ready_for_excel" });
+  expect(f.calls[0]).toBe(shop + "/control/challenge");
+  expect(f.calls).not.toContain(gateway + "/mcp");
+  vault.save({ ...initial, expires_at: "2020-01-01T00:00:00Z" });
+  f.calls.length = 0;
+  expect((await invoke("store")).body).toMatchObject({ status: "ready_for_excel" });
+  expect(f.calls.slice(0, 2)).toEqual([shop + "/control/challenge", shop + "/oauth/token"]);
+  const after = vault.load()!;
+  expect(after.endpoint).toEqual(initial.endpoint);
+  expect(after.access_token).not.toBe(initial.access_token);
+  f.calls.length = 0;
+  f.flags.endpointFault = "wrong-key";
+  expect((await invoke("store")).body).toEqual({
+    status: "blocked",
+    code: "ORIGINAL_ENDPOINT_UNVERIFIED",
+  });
+  expect(f.calls).toEqual([shop + "/control/challenge"]);
+});
+
+it.each(["store", "followups", "orders", "publish-excel", "authorize", "logout"])(
+  "已找回店铺的旧地址无法证明身份时，%s 不发送原凭据",
+  async (command) => {
+    const f = fixture();
+    await f.run();
+    const vault = savedGrant();
+    const token = vault.load()!;
+    vault.save({ ...token, expires_at: "2020-01-01T00:00:00Z" });
+    const before = readFileSync(join(dir, "token.enc"));
+    f.calls.length = 0;
+    f.flags.endpointFault = "replayed";
+    let result;
+    if (command === "orders" || command === "followups") {
+      result = await invoke("activity", command);
+    } else if (command === "publish-excel")
+      result = await invoke(command, "--file", selectedBook().file);
+    else if (command === "authorize") result = await invoke(command, "activity");
+    else result = await invoke(command);
+    expect(f.calls).toEqual([shop + "/control/challenge"]);
+    expect(f.sends).toHaveLength(0);
+    expect(existsSync(join(dir, "recent-excel.enc"))).toBe(false);
+    if (command === "logout") {
+      expect(result.body).toMatchObject({
+        cleared: true,
+        access_revoked: false,
+        refresh_revoked: false,
+        code: "ORIGINAL_ENDPOINT_UNVERIFIED",
+      });
+      expect(existsSync(join(dir, "token.enc"))).toBe(false);
+    } else {
+      expect(result.code).not.toBe(0);
+      expect(readFileSync(join(dir, "token.enc"))).toEqual(before);
+    }
+  },
+);
+it("已找回店铺在查店成功后换地址身份，派发 Excel 前拦截且不产生批次", async () => {
+  const f = fixture();
+  await f.run();
+  const book = selectedBook();
+  f.calls.length = 0;
+  f.flags.failProofAt = f.challenges.length + 2;
+  f.flags.endpointFault = "wrong-key";
+  const rejected = await invoke("publish-excel", "--file", book.file);
+  expect(rejected.body).toMatchObject({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+  expect(f.calls.filter((s) => s.endsWith("/control/challenge"))).toHaveLength(2);
+  expect(f.sends).toHaveLength(0);
+  expect(existsSync(join(dir, "recent-excel.enc"))).toBe(false);
+  f.flags.endpointFault = "";
+  expect((await invoke("publish-excel", "--file", book.file)).body.status).toBe("succeeded");
+  expect(f.sends).toHaveLength(1);
+});
+it("本机绑定文件被替换时不会向另一安装发送任何请求", async () => {
+  const f = fixture();
+  await f.run();
+  const path = join(dir, "binding.json");
+  const current = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...current, openingId: "bound_" + "f".repeat(64) }));
+  f.calls.length = 0;
+  expect((await invoke("store")).body).toMatchObject({ code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+  expect(f.calls).toEqual([]);
+});

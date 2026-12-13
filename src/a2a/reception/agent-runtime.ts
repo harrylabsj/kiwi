@@ -27,6 +27,7 @@ import {
 import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import type { TSchema } from "typebox";
 
+import { resolveDeliveryBefore as deliveryBefore } from "../../merchant-core/quote-time.js";
 import type { MerchantPolicy } from "../../config/profile.js";
 import type { AttemptBudgetHooks } from "../server/inquiry-interpreter.js";
 import {
@@ -536,13 +537,7 @@ function policyFloorMinor(
   return Math.floor(floor * 100 + 1e-9);
 }
 
-function deliveryBefore(policy: MerchantPolicy | undefined, now: string): string | undefined {
-  const days = policy?.delivery_lead_days;
-  if (days === undefined || !Number.isFinite(days) || days <= 0) return undefined;
-  const base = Date.parse(now);
-  if (!Number.isFinite(base)) return undefined;
-  return new Date(base + days * 86_400_000).toISOString();
-}
+
 
 export function createPiReceptionRuntime(
   options: PiReceptionRuntimeOptions,
