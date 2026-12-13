@@ -1,6 +1,7 @@
 // Local rehearsal. Extract pinned historical sources, never run git checkout,
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
+import { contentDigest } from "../dist/negotiation/jcs.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
@@ -68,6 +69,7 @@ let priorDispatch = 0,
   priorDigest = "",
   acceptOriginal = false,
   simulateLostReply = false;
+let approvedCard, cardMode = "original", cardReads = 0;
 let trusted = true,
   unexpectedWrites = 0;
 function catalogRead(raw, init = {}) {
@@ -104,6 +106,12 @@ function catalogRead(raw, init = {}) {
   if ((init.method ?? "GET") !== "GET") {
     unexpectedWrites++;
     return new Response(null, { status: 403 });
+  }
+  if (url.pathname === "/v1/agents/" + agent + "/agent-card.json") {
+    assert.ok(approvedCard);
+    cardReads++;
+    if (cardMode==="unavailable") return new Response(null,{status:503});
+    return Response.json(cardMode==="changed" ? {...approvedCard,description:"changed same-revision public description"} : approvedCard);
   }
   if (url.pathname === "/v1/issuer-keys")
     return Response.json({
@@ -871,6 +879,10 @@ async function rehearse() {
   });
   const existing = token(await load(old, "auth/merchant-oauth"), "merchant:read");
   await adapter(existing);
+  const response = await request("/.well-known/agent-card.json");
+  assert.equal(response.status,200);
+  approvedCard = await response.json();
+  assert.ok(approvedCard.securitySchemes?.["kiwi-signature"]?.publicKeyPem);
   await stop();
   const enrollment = join(data, "merchant-enrollments.json");
   const keyFile = join(data, "a2a-signing-key.json");
@@ -879,6 +891,8 @@ async function rehearse() {
     sessions: [
       {
         enrollment_id: "enr_rehearsal",
+        frozen_card: approvedCard,
+        preview_digest: contentDigest(approvedCard),
         runtime_origin: origin,
         key_thumbprint: publicKeyThumbprint(read(keyFile).publicKeyPem),
         expires_at: now(),
@@ -894,6 +908,14 @@ async function rehearse() {
     ],
     consumed: [],
   });
+  const { createMerchantConnectionService } = await load(root, "cloud/connect-service");
+  const cardReader = createMerchantConnectionService({
+    dataDir:data, publicOrigin:origin, catalogUrl:catalog, fetchImpl:catalogRead,
+  });
+  const verified = await cardReader.readPublishedName();
+  assert.ok(verified && verified.name===approvedCard.name &&
+    verified.binding.approvedCardDigest===contentDigest(approvedCard),"original public preview");
+  console.log("PASS historical runtime card matches the signed store and the original public card");
   const { createFileListingPublicationService: openLegacy } = await load(
     old,
     "cloud/file-listing-publication",
@@ -1167,10 +1189,37 @@ async function rehearse() {
       status: "verified",
       entry_mode: "legacy",
       products_checked: 2,
+    public_card_checked:true,
       excel_authorized: true,
     });
     assert.equal((await mode(granted)).entry_mode, "legacy");
   };
+  await checkRead();
+  const priorCardReads = cardReads;
+  cardMode = "changed";
+  await assert.rejects(verifyDesktop(desktopAuth, untested.binding_ref),error=>{
+    assert.equal(error.code,2);
+    assert.deepEqual(JSON.parse(error.stdout),{status:"unverified",code:"CHECK_PUBLIC_CARD"});
+    return true;
+  });
+  assert.ok(cardReads>priorCardReads);
+  assert.equal((await mode(granted)).entry_mode,"legacy");
+  cardMode="original";
+  await boot(root,pilot);
+  assert.equal((await mode(granted)).pilot_status,"desktop_read_required");
+  for (const failure of ["changed","unavailable"]) {
+    cardMode="original";
+    await checkRead();
+    cardMode=failure;
+    await boot(root,pilot);
+    const refused=await mode(granted);
+    assert.equal(refused.pilot_status,"public_card_unverified");
+    assert.equal(refused.entry_mode,"legacy");
+    cardMode="original";
+    await boot(root,pilot);
+    assert.equal((await mode(granted)).pilot_status,"desktop_read_required");
+  }
+  console.log("PASS same-revision card change and unavailable publication held, original proof required again");
   await checkRead();
   await stop();
   const previousTable = readFileSync(productFile);
@@ -1584,6 +1633,7 @@ async function rehearse() {
     status: "verified",
     entry_mode: "legacy",
     products_checked: 2,
+    public_card_checked:true,
     excel_authorized: true,
     collection_checked: true,
   });
@@ -1828,6 +1878,8 @@ async function rehearse() {
       self_reported_client_insufficient: true,
       stale_stock_blocked: true,
       rechecked_after_rollback: true,
+      public_card:{legacy_preview:true,checked_at_read:true,failed_recheck_invalidated:true,changed_same_revision_held:true,
+        unavailable_held:true,prior_check_invalidated:true,reads:cardReads},
       publication_rollback_held_until_reconciled: true,
       revoked_desktop_restored_legacy: true,
       refreshed_grant_preserved_entry: true,

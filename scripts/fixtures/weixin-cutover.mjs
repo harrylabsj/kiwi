@@ -219,6 +219,7 @@ export async function verifyWeixinCutover({
       status: "verified",
       entry_mode: "legacy",
       products_checked: 2,
+      public_card_checked:true,
       excel_authorized: true,
       collection_checked: true,
       weixin_checked: true,

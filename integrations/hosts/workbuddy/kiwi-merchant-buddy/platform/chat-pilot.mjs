@@ -42,7 +42,7 @@ const scenes = {
   ],
   "cap-cloud": ["一键开店", "Open my store", open],
   "cap-connect": ["我的店铺", "My store", status],
-  "cap-golive": ["上线检查", "Check visibility", status+" 店主明确要求迁移核对时才用 verify-migration 完整读取已有店铺商品，只返回核对结果，不改变入口。"],
+  "cap-golive": ["上线检查", "Check visibility", status+" 店主明确要求迁移核对时才用 verify-migration 完整读取已有店铺商品，同时核对原名片，CHECK_PUBLIC_CARD 时保留原入口。不授权或重发名片。"],
   "cap-upgrade": [
     "更新接待",
     "Update service",
