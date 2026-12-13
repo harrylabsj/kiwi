@@ -20,6 +20,7 @@
       "inputSchema": { "type":"object", "required":["section"], "additionalProperties":false, "properties":{
         "section":{"type":"string","enum":["approvals","plans","opportunities","followups","orders"]},
         "candidate_id":{"type":"string","pattern":"^act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "correction_ref":{"type":"string","pattern":"^oc_[a-f0-9]{48}$"},
         "order_ref":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
         "record_id":{"type":"string","pattern":"^ord_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
         "evidence_source":{"type":"string","enum":["manual_report","csv_import","external_verified"]},

@@ -18,10 +18,11 @@ export function createOrderReceiptCheck(db: DatabaseSync, merchant: string, acto
   const now = () => new Date().toISOString();
   const journal = new FollowUpRepository({ db, now });
   const orders = new OrderRepository({ db, now });
-  return (row: OrderRecordV2): boolean => {
+  return (row: OrderRecordV2, originalLines?:ReturnType<OrderRepository["listLines"]>): boolean => {
     if (
       !actor ||
       row.merchant_id !== merchant ||
+      row.evidence_source!=="manual_report" || row.source_version!==null || row.verified_at!==null ||
       row.source_account_id !== merchant ||
       row.source_namespace !== "workbuddy-manual" ||
       !validRecordId(row.record_id)
@@ -34,8 +35,7 @@ export function createOrderReceiptCheck(db: DatabaseSync, merchant: string, acto
       JSON.parse(prior.result)?.record_id !== row.record_id
     )
       return false;
-    const lines = orders
-      .listLines(row.record_id)
+    const lines = (originalLines?[...originalLines]:orders.listLines(row.record_id))
       .sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0));
     const input = {
       action: "manual_order",
@@ -86,6 +86,7 @@ export function createStoreRecorder(options: {
           if (input.action === "manual_order") {
             if (!validRecordId(result?.record_id)) return reject("ORDER_RECEIPT_MISMATCH");
             const existing = operations.getOrder(result.record_id);
+            if(existing?.source_version?.startsWith("kiwi.manual.v1."))return reject("ORDER_ALREADY_CORRECTED");
             if (
               !existing ||
               existing.external_order_id !== input.order_no ||

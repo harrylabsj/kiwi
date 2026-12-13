@@ -1251,6 +1251,78 @@ async function rehearse() {
   assert.equal(imported.item.record_id, oldCsv.record_id);
   assert.equal(imported.item.payment_status, "paid");
   assert.equal(imported.item.verified_at, null);
+  // Only the original owner page sees amounts. A same-number CSV report stays immutable.
+  const correctionLink=await runOrder({action:"review_correction",record_id:oldManual.record_id});
+  assert.equal(correctionLink.status,"awaiting_owner");
+  assert.equal(correctionLink.revision,0);
+  const orderPath="/merchant/trusted/review?order="+oldManual.record_id+"&request="+correctionLink.correction_ref;
+  assert.equal(correctionLink.owner_url,origin+orderPath);
+  assert.equal((await login(orderPath)).headers.get("location"),orderPath);
+  assert.equal((await login(orderPath+"&next=external")).headers.get("location"),"/");
+  const shell=await request(orderPath);
+  assert.equal(shell.status,200);
+  assert.match(await shell.text(),/确认保存更正/);
+  const recordSnapshot=()=>{
+    const db=new DatabaseSync(join(data,"state.sqlite"),{readOnly:true});
+    try{
+      const get=id=>({...db.prepare("SELECT * FROM order_records_v2 WHERE record_id=?").get(id),
+        lines:db.prepare("SELECT * FROM order_lines_v2 WHERE record_id=?").all(id)});
+      return {manual:get(oldManual.record_id),csv:get(oldCsv.record_id),
+        count:db.prepare("SELECT count(*) n FROM order_records_v2 WHERE merchant_id=?").get(owner).n,
+        history:db.prepare("SELECT count(*) n FROM manual_order_revisions WHERE record_id=?").get(oldManual.record_id).n};
+    }finally{db.close();}
+  };
+  const beforeCorrection=recordSnapshot();
+  const correct=async(action,fields={},auth=cookie,site=origin)=>{
+    const headers={"content-type":"application/json",origin:site};
+    if(auth){
+      const r=await request("/merchant/api/session",{headers:{cookie:auth}});
+      headers.cookie=auth;
+      headers["x-csrf-token"]=(await r.json()).csrf_token;
+    }
+    return request("/merchant/api/v1/orders/manual-correction",{method:"POST",headers,
+      body:JSON.stringify({record_id:oldManual.record_id,request_id:correctionLink.correction_ref,action,...fields})});
+  };
+  assert.equal((await correct("inspect",{},null)).status,401);
+  assert.equal((await correct("inspect",{},cookie,"https://foreign.example")).status,403);
+  assert.ok((await correct("inspect",{record_id:oldCsv.record_id})).status>=400);
+  const ownerView=await correct("inspect");
+  assert.equal(ownerView.status,200);
+  const view=await ownerView.json();
+  assert.equal(view.current.total,"32.70");
+  assert.equal(view.order_no,oldNumber);
+  const changes={observed_at:view.current.observed_at,lines:[{sku:"SKU-1",quantity:2,line_total:"45.67"}],
+    expires_at:view.expires_at,snapshot:view.snapshot};
+  assert.ok((await correct("confirm",changes)).status>=400);
+  const previewCorrection=await correct("preview",changes);
+  assert.equal(previewCorrection.status,200);
+  const proposed=await previewCorrection.json();
+  assert.equal(proposed.proposed.total,"45.67");
+  assert.deepEqual(recordSnapshot(),beforeCorrection);
+  const saveCorrection={...changes,snapshot:proposed.snapshot};
+  const another=(await login(orderPath)).headers.get("set-cookie").split(";")[0];
+  assert.ok((await correct("confirm",saveCorrection,another)).status>=400);
+  assert.ok((await correct("confirm",{...saveCorrection,lines:[{sku:"SKU-1",quantity:2,line_total:"90.92"}]})).status>=400);
+  assert.deepEqual(recordSnapshot(),beforeCorrection);
+  const committedCorrection=await correct("confirm",saveCorrection);
+  assert.equal(committedCorrection.status,200);
+  assert.equal((await committedCorrection.json()).revision,1);
+  assert.ok((await correct("confirm",saveCorrection)).status>=400);
+  const corrected=recordSnapshot();
+  assert.deepEqual(corrected.csv,beforeCorrection.csv);
+  assert.equal(corrected.history,1);
+  assert.equal(corrected.count,beforeCorrection.count);
+  assert.equal(corrected.manual.total_minor,4567);
+  assert.equal(corrected.manual.lines[0].line_id,"first");
+  assert.equal(corrected.manual.lines[0].quantity,2);
+  assert.equal(corrected.manual.fulfillment_status,"已发货");
+  assert.equal(corrected.manual.payment_status,null);
+  const receiptQuery={action:"correction_receipt",record_id:oldManual.record_id,correction_ref:correctionLink.correction_ref};
+  const confirmedCorrection=await runOrder(receiptQuery);
+  assert.equal(confirmedCorrection.status,"corrected");
+  assert.equal(confirmedCorrection.changed_since,false);
+  assert.equal(confirmedCorrection.revision,1);
+  console.log("PASS same-number manual correction confirmed once on owner page, original CSV and order count retained");
   const newOrder = {
     action: "manual_order",
     order_no: "CHAT-ORDER-009",
@@ -1508,6 +1580,9 @@ async function rehearse() {
   assert.equal(oldOrders.status, 200);
   const restoredOrders = (await oldOrders.json()).orders;
   assert.equal(restoredOrders.length, 3);
+  assert.equal(restoredOrders.find(o=>o.record_id===oldManual.record_id)?.total_minor,4567);
+  assert.equal(restoredOrders.find(o=>o.record_id===oldCsv.record_id)?.total_minor,3791);
+  assert.deepEqual(recordSnapshot(),{...corrected,count:3});
   assert.equal(restoredOrders.filter((o) => o.external_order_id === oldNumber).length, 2);
   assert.equal(restoredOrders.find((o) => o.record_id === entered.record_id)?.total_minor, 3992);
   const oldPlans = await request("/merchant/api/operating-plans", { headers: { cookie } });
@@ -1557,6 +1632,11 @@ async function rehearse() {
   assert.equal(latestReceipt.receipt_id,paused.receipt_id);
   assert.ok(latestReceipt.items.every(p=>p.changed_since===false));
   assert.deepEqual(planSnapshot(),[["PAUSED",4],["PAUSED",4]]);
+  const priorCorrection=await runOrder(receiptQuery);
+  assert.equal(priorCorrection.status,"corrected");
+  assert.equal(priorCorrection.revision,1);
+  assert.equal(priorCorrection.changed_since,false);
+  assert.deepEqual(recordSnapshot(),{...corrected,count:3});
   const reloaded = await runOrder({ record_id: entered.record_id });
   assert.equal(reloaded.submission_verified, true);
   assert.deepEqual(reloaded.item, confirmed.item);
@@ -1638,6 +1718,9 @@ async function rehearse() {
       product_rejection_trusted_login: true,
       rejected_approval_and_stale_revision: true,
       rollback_kept_product_decision: true,
+      manual_correction:{same_number_csv_unchanged:true,owner_only:true,preview_no_write:true,stale_session_held:true,
+        altered_confirmation_held:true,record_count_unchanged:true,history_entries:1,original_line_id:true,
+        fulfillment_preserved:true,rollback_readback:true,receipt_after_upgrade:true},
       order_number_conflict_held: true,
       manual_and_csv_evidence_separated: true,
       order_readback_verified: true,

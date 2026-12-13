@@ -418,3 +418,61 @@ it("备用登记页只能由两次独立点击分别创建凭据和使用原凭�
     await new Promise<void>((resolve) => pageServer.close(() => resolve()));
   }
 });
+
+it("人工订单更正仅在原店精确页面预览后确认，预览和返回都不保存",async()=>{
+ const id="ord_12345678-1234-4567-8888-123456789abc",ref="oc_"+"b".repeat(48);
+ const path="/merchant/trusted/review?order="+id+"&request="+ref;
+ for(const wrong of [path+"&next=external",path.slice(0,-1),path+"&order="+id,path.replace("order=","csv=")])
+   expect((await fetch(base+wrong)).status).toBe(404);
+ const response=await fetch(base+path);
+ expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+ const html=await response.text();
+ expect(html).not.toContain(id);expect(html).not.toContain(ref);
+ expect(html).not.toMatch(/innerHTML|localStorage|postMessage/);
+ const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+ class Element{
+  children:Element[]=[];textContent="";disabled=false;value="";hidden=false;
+  onclick?:()=>Promise<void>;
+  appendChild(child:Element){this.children.push(child)}
+  querySelectorAll(){return this.children.slice(0,3).map(w=>w.children[0])}
+ }
+ const elements=new Map<string,Element>();
+ const field=(name:string)=>{
+  if(!elements.has(name))elements.set(name,new Element());
+  return elements.get(name)!;
+ };
+ const actions:string[]=[];
+ const current={observed_at:"2026-12-12T04:00:00.000Z",total:"20.00",lines:[{sku:"<b>test</b>",quantity:1,line_total:"20.00"}]};
+ script.runInNewContext({window:{},location:new URL(base+path),URLSearchParams,
+   document:{getElementById:field,createElement:()=>new Element()},
+   fetch:async(url:string,init?:{body:string})=>{
+    if(url.endsWith("/session"))return Response.json({csrf_token:"fixed"});
+    expect(url).toBe("/merchant/api/v1/orders/manual-correction");
+    const b=JSON.parse(init!.body);
+    expect(b.record_id).toBe(id);expect(b.request_id).toBe(ref);
+    actions.push(b.action);
+    if(b.action==="inspect")return Response.json({order_no:"00007",revision:0,status:"review",current,original:current,snapshot:"initial",expires_at:99});
+    expect(b.lines[0].line_total).toBe("31.00");
+    if(b.action==="preview"){
+     expect(b.snapshot).toBe("initial");
+     return Response.json({status:"preview",proposed:{...current,total:"31.00",lines:b.lines},snapshot:"reviewed"});
+    }
+    expect(b.snapshot).toBe("reviewed");
+    return Response.json({status:"corrected",revision:1});
+   }});
+ await new Promise(resolve=>setImmediate(resolve));
+ expect(actions).toEqual(["inspect"]);
+ expect(field("before").textContent).toContain("<b>test</b>");
+ field("lines").children[0]!.querySelectorAll()[2]!.value="31.00";
+ await field("preview").onclick!();
+ expect(actions).toEqual(["inspect","preview"]);
+ expect(field("after").textContent).toContain("31.00");
+ await field("back").onclick!();
+ await field("save").onclick!();
+ expect(actions).toHaveLength(2);
+ await field("preview").onclick!();
+ await field("save").onclick!();
+ await field("save").onclick!();
+ expect(actions).toEqual(["inspect","preview","preview","confirm"]);
+ expect(field("status").textContent).toContain("更正已保存");
+});
