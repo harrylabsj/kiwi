@@ -30,6 +30,14 @@
 - ambiguous 表示不同来源或账户中有同号记录。仅在商家明确来源时按原单号增加 evidence_source，可选 manual_report、csv_import 或 external_verified。仍不唯一时不要猜测。not_found 仅表示在本店所查范围未找到，unknown 表示结果待核实。查询失败不得通过再登记来试错。
 - 已有经营查询及登记两项权限时，手工登记后自动回查。readback 为 verified 时可报告登记成功。遇到 ORDER_RECEIPT_MISMATCH、CHECK_ORIGINAL_RECORD 或回执内容冲突时停止并核对原记录。查单不会改订单、收款、退款或发货。
 
+## 更正已登记的人工订单
+
+商家说单号记录有误，先运行 `node scripts/merchant.mjs order` 按原单号查本店。若同号有多种来源，询问要核对哪种，不能合并状态或猜一笔。明确选择人工申报后用 `{"order_no":"原单号","evidence_source":"manual_report"}`。仍有多笔、找不到、CSV 导入或外部核实记录时停止。更正不通过 record 重报，也不调整订单号、付款、退款、履约或库存。
+
+1. 本人明确要求更正，且唯一的人工记录返回 correction.status 为 available，才在同一 order 命令传 `{"action":"review_correction","record_id":"刚查到的记录编号"}`。protected、unverified、旧店未支持或来源不明时保留原单，不能另换单号。
+2. awaiting_owner 只表示需本人办理。只将 owner_url 交给店主本人，不代开、代填、代点或请求账号和金额。店主在原店登录后核对原单、发生时间和人民币明细，逐行填写商品编号、数量、行合计，预览后确认。原始记录保留。打开页面、预览和超时都不能当作保存成功。
+3. 本人完成后仍用 order，传 `{"action":"correction_receipt","record_id":"原记录编号","correction_ref":"本次入口返回值"}`。只有 corrected 才说明本次人工更正已保存。changed_since 表示后来又有更正。更正次数不能替代这次回执。单据仍是人工申报，不能推断已付款或已履约。回执不明时停止，不能重复提交。不要展示内部编号、原始 JSON、回执参数或凭据。
+
 ## 查一笔审批和处理原申请
 
 先用 activity approvals 区分经营变更与买家还价。根据商家所指事项和上下文定位唯一的原申请。多笔同类事项时按时间及类型澄清，不猜测目标，不要求商家手抄内部编号。列表只含仍在等待的事项，从列表消失不能证明执行成功。买家还价另按接待与审批说明处理。

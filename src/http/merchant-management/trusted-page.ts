@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MERCHANT_THEME_CSS } from "../../merchant-ui/theme.js";
 
+import {isOrderReviewPath} from "../../mcp/store-order-query.js";
 import { channelPage, type ChannelPages } from "./channel-page.js";
 
 export function createTrustedWorkbenchPageHandler(
@@ -29,6 +30,10 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (channels.backup && url.pathname === "/merchant/trusted/backup" && !url.search) {
       writePage(res, nonce, renderBackupPage(nonce));
+      return;
+    }
+    if (isOrderReviewPath(url.pathname+url.search)) {
+      writePage(res, nonce, renderOrderReview(nonce));
       return;
     }
     if (url.pathname === "/merchant/trusted/register") {
@@ -90,7 +95,7 @@ function shell(nonce: string, title: string, body: string, script: string): stri
   .trusted-shell .warn { background: #fcf2de; color: #795309; border: 1px solid #e8d6ac; border-radius: 8px; padding: 10px 14px; }
   .trusted-shell label { display: block; margin: 12px 0; color: #53665b; }
 </style></head>
-<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · 设备确认</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
+<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · ${title==="更正人工订单"?"申报核对":"设备确认"}</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
 if(window.top!==window.self){document.body.textContent='必须在顶层页面打开';throw new Error('embedded');}
 const status=document.getElementById('status');const show=(v)=>status.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const b64=(s)=>{const p=s.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(p+'='.repeat((4-p.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
@@ -103,11 +108,89 @@ if(r.status===401&&!document.getElementById('sign-in')){
     location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
     /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
  if(next){const a=document.createElement('a');a.id='sign-in';a.href='/admin/login?next='+encodeURIComponent(next);
- a.textContent='登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
+ a.textContent=location.search.startsWith('?order=')?'登录原店，核对人工订单':'登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
 }
 if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
 const post=async(path,value,csrf,extra={})=>{const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-csrf-token':csrf,...extra},body:JSON.stringify(value)});const j=await r.json();if(!r.ok)throw new Error(j.detail||j.message||'请求失败');return j;};
 ${script}</script></body></html>`;
+}
+
+function renderOrderReview(nonce:string):string {
+  return shell(nonce,"更正人工订单",
+    `<h1>更正人工订单</h1>
+    <p id="shop"></p>
+    <p class="warn">仅更正本店的人工申报，保留原单和更正历史。不改订单号、付款或履约状态，不触发收款、退款、发货或库存变更。</p>
+    <h2 id="order">正在核对原单</h2>
+    <details id="history" hidden><summary>查看首次申报</summary><pre id="original"></pre></details>
+    <pre id="before"></pre>
+    <section id="editor" hidden>
+      <h2>填写更正后的完整明细</h2>
+      <p>金额为这一行的合计，单位为人民币元。每种商品保留一行。</p>
+      <label>实际发生时间（带时区）<br><input id="when" size="30" autocomplete="off"></label>
+      <div id="lines"></div><button id="add" type="button">添加商品</button>
+      <button id="preview" type="button">预览更正</button>
+    </section>
+    <section id="review" hidden><h2>核对更正结果</h2><pre id="after"></pre>
+      <button id="save" type="button" disabled>确认保存更正</button>
+      <button id="back" type="button">返回修改</button>
+    </section>`,
+    String.raw`const args=new URLSearchParams(location.search),el=id=>document.getElementById(id);
+const record_id=args.get('order'),request_id=args.get('request');
+const api=async(action,fields={})=>post('/merchant/api/v1/orders/manual-correction',{action,record_id,request_id,...fields},(await session()).csrf_token);
+const display=o=>[o.observed_at,...o.lines.map((l,i)=>(i+1)+'. '+l.sku+'  数量 '+l.quantity+'  行合计 '+l.line_total+' 元'),'总计 '+o.total+' 元'].join('\n');
+const editor=el('editor'),review=el('review'),lines=el('lines'),save=el('save');
+let current,confirmed,loading=false;
+function field(row,label,value,size){
+ const wrap=document.createElement('label'),input=document.createElement('input');
+ wrap.textContent=label+' ';input.autocomplete='off';input.value=value;input.size=size;
+ wrap.appendChild(input);row.appendChild(wrap);return input;
+}
+function append(line={sku:'',quantity:1,line_total:''}){
+ if(lines.children.length>=100)return show('单笔最多一百行');
+ const row=document.createElement('fieldset');
+ field(row,'商品编号',line.sku,24);field(row,'数量',line.quantity,10);field(row,'行合计（元）',line.line_total,14);
+ const remove=document.createElement('button');remove.type='button';remove.textContent='移除此行';
+ remove.onclick=()=>{if(!loading)row.remove();};row.appendChild(remove);lines.appendChild(row);
+}
+el('shop').textContent='原店 '+location.origin;
+el('add').onclick=()=>{if(!loading)append();};
+api('inspect').then(data=>{
+ if(data.status!=='review'||!data.snapshot)throw Error();
+ current=data;el('order').textContent='人工申报单 '+data.order_no;
+ el('before').textContent='当前记录 · 已更正 '+data.revision+' 次\n'+display(data.current);
+ if(data.revision){el('history').hidden=false;el('original').textContent=display(data.original);}
+ el('when').value=data.current.observed_at;data.current.lines.forEach(append);
+ editor.hidden=false;show('尚未保存。请核对是否为本次要更正的人工申报。');
+}).catch(()=>show('请登录原店，或返回会话核对原单和更正条件。'));
+el('preview').onclick=async()=>{
+ if(loading||!current)return;
+ loading=true;el('preview').disabled=true;
+ try{
+   const values=Array.from(lines.children,row=>{
+    const [sku,quantity,amount]=row.querySelectorAll('input');
+    if(!/^[1-9][0-9]*$/.test(quantity.value))throw Error('数量须为正整数');
+    return {sku:sku.value,quantity:Number(quantity.value),line_total:amount.value};
+   });
+   const fields={lines:values,observed_at:el('when').value,expires_at:current.expires_at,snapshot:current.snapshot};
+   const result=await api('preview',fields);
+   if(result.status!=='preview'||!result.snapshot)throw Error();
+   confirmed={...fields,snapshot:result.snapshot};
+   el('after').textContent='拟保存的申报\n'+display(result.proposed);
+   editor.hidden=true;review.hidden=false;save.disabled=false;show('请对照原单。确认后只更新这一笔人工申报。');
+ }catch(e){show(e.message||'无法生成预览，请核对输入。');}
+ finally{loading=false;el('preview').disabled=false;}
+};
+el('back').onclick=()=>{if(!loading){confirmed=undefined;save.disabled=true;review.hidden=true;editor.hidden=false;show('尚未保存。');}};
+save.onclick=async()=>{
+ if(loading||!confirmed)return;
+ loading=true;save.disabled=true;el('back').disabled=true;
+ try{
+  const result=await api('confirm',confirmed);
+  if(result.status!=='corrected'||result.revision!==current.revision+1)throw Error();
+  show('更正已保存。请返回原会话核对本次回执。');
+ }catch{show('未能确认保存结果。请回原会话查本次回执，不要重复提交。');}
+};`,
+  );
 }
 
 function renderDisplayNameReview(nonce: string): string {

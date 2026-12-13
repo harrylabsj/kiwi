@@ -161,6 +161,7 @@ import {
   type ExactMoney,
 } from "../../merchant/application/money.js";
 import { CONNECTION_PAIRING_SAFE_CODES, type PublicInquiryConsentSummary } from "../../cloud/connect-service.js";
+import {reviewOrder,type OrderCorrectionAccess} from "./order-correction.js";
 import { normalizeMerchantDisplayName } from "../../cloud/merchant-display-name.js";
 import { EXACT_PRODUCT_TOOLS } from "../../merchant/exact-product-executors.js";
 import { serviceAuthorization } from "../../merchant/chat-reception.js";
@@ -256,6 +257,7 @@ export interface MerchantManagementApiOptions {
   merchantId: string;
   merchantName?: string;
   merchantNameNeedsUpdate?: boolean;
+  orderCorrection?:OrderCorrectionAccess;
   displayReview?: {
     owner: string;
     run: (id:string,mode:"inspect"|"confirm",stillOwner:()=>boolean)=>Promise<Record<string,unknown>>;
@@ -1954,6 +1956,27 @@ export function createMerchantManagementApiHandler(
         if (error instanceof ManagementError) throw error;
         throw new ManagementError("unavailable", "本店商品资料或规则暂不可读取。");
       }
+      return;
+    }
+    if (rest === "/orders/manual-correction") {
+      const access=options.orderCorrection;
+      if(!access || singleHeader(req,"origin")!==access.origin)
+        throw new ManagementError("forbidden","请从原店本人页核对订单。");
+      const auth=requireActor(req);
+      assertWriteGuards(req,auth.sessionId);
+      authorizeOrThrow(auth.ctx,"orders:report");
+      const current=()=>{
+        const latest=requireActor(req);
+        return latest.sessionId===auth.sessionId&&latest.ctx.role==="owner"&&latest.ctx.authMethod==="admin-session"&&
+          latest.ctx.actorId===access.owner&&latest.ctx.merchantId===options.merchantId&&latest.ctx.generation===auth.ctx.generation;
+      };
+      if(!current())throw new ManagementError("forbidden","仅原店店主能更正人工申报。");
+      const body=requireObject(await readJsonBody(req,65536),"input");
+      const binding=await access.binding().catch(()=>undefined);
+      if(!binding)throw new ManagementError("unavailable","暂时无法核实原店。");
+      const login=createHmac("sha256",csrfKey).update(JSON.stringify(["order-review",auth.sessionId,auth.ctx.generation,access.owner,options.merchantId])).digest("hex");
+      const result=reviewOrder({body,binding,current,store:access.store,login,now:now().getTime()});
+      writeJson(res,200,result,{"x-request-id":requestId});
       return;
     }
     if (rest === "/runtime/display-name/review") {
