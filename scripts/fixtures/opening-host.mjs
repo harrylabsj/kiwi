@@ -96,7 +96,11 @@ export async function hostFixture(
         { status: 503 },
       );
     },
-    verifiedApplication: async () => ({ ...app }),
+    verifiedApplication: async () => ({
+      storeInventory: { scope: "account", complete: true, accountScope: app.accountScope,
+        existingStores: app.newStore ? 0 : 1 },
+      ...app,
+    }),
     verifiedRelease: async () => ({ ...release }),
     verifiedDeployment: async () => ({ ...deployed }),
     storeCredential: async (identity, password) => {
