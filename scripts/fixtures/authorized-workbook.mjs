@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { randomBytes } from "node:crypto";
-import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createFixedInstanceBinding } from "../../dist/workbuddy-adapter/binding.js";
 import { AdapterTokenStore } from "../../dist/workbuddy-adapter/token-store.js";
@@ -31,13 +31,15 @@ export async function verifyAuthorizedWorkbook({
   multiSheet,
   csv,
   local,
+  upgraded,
 }) {
   const dir = join(root, "second-desktop");
   mkdirSync(dir, { mode: 0o700 });
   const file = join(dir, csv ? "本机测试商品表.csv" : "本机测试商品表.xlsx");
   const table = () => JSON.parse(readFileSync(join(state, "products.json"), "utf8"));
   const before = table().products;
-  assert.equal(before.length, 1);
+  assert.equal(before.length, upgraded ? 2 : 1);
+  const originalListings = counts().listing;
   const binding = createFixedInstanceBinding({ instanceUrl: origin + "/mcp" });
   const fetchImpl = (target, init) => {
     const url = new URL(target);
@@ -83,7 +85,7 @@ export async function verifyAuthorizedWorkbook({
     verifier: auth.verifier,
   });
   assert.deepEqual(token.scope, scopes);
-  const openingId = JSON.parse(readFileSync(join(desktop, "binding.json"), "utf8")).openingId;
+  const openingId = upgraded?.bindingRef ?? JSON.parse(readFileSync(join(desktop, "binding.json"), "utf8")).openingId;
   const key = randomBytes(32).toString("base64url");
   writeFileSync(join(dir, "adapter-key"), key, { mode: 0o600 });
   const bindingFile = join(dir, "binding.json");
@@ -103,7 +105,7 @@ export async function verifyAuthorizedWorkbook({
     { mode: 0o600 },
   );
   const tokens = new AdapterTokenStore({ file: join(dir, "token.enc"), binding, secret: key });
-  tokens.save({ ...token, share_code: "isolated-share-access" });
+  tokens.save({ ...token, share_code: "isolated-share-access", ...(upgraded ? {endpoint:upgraded.endpoint} : {}) });
   writeFileSync(
     file,
     csv ? '商品名,单价,成本' + "\r\n".repeat(7) + '隔离收纳盒,18.40,"内部成本\r\n禁止上传"\r\n' :
@@ -113,12 +115,14 @@ export async function verifyAuthorizedWorkbook({
     ),
   );
   let approvals = 0;
-  async function run(decision) {
+  async function run(decision, lookup = false) {
+    const loseReply = upgraded && decision === "approve";
     const child = spawn(
       process.execPath,
+      lookup ? [...args, "excel-receipt", "--last", "--visibility"] :
       [...args, "publish-excel", "--file", file, ...(multiSheet ? ["--sheet", "补货 & 上架"] : []), "--authorize-if-needed"],
       {
-        env: { ...env, KIWI_WORKBUDDY_ADAPTER_DIR: dir },
+        env: { ...env, KIWI_WORKBUDDY_ADAPTER_DIR: dir, ...(loseReply ? {KIWI_FIXTURE_LOSE_FIRST_RECEIPT:"1"} : {}) },
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 90000,
       },
@@ -147,14 +151,15 @@ export async function verifyAuthorizedWorkbook({
           new Set(url.searchParams.get("scope").split(" ")),
           new Set([...scopes, "merchant:excel-publish"]),
         );
-        assert.equal(counts().listing, 1);
+        assert.equal(counts().listing, originalListings);
         const callback = await decide(url, decision, true);
         assert.equal(callback.origin, new URL(ticket.authorization_url).origin);
         assert.equal((await local(callback)).status, decision === "approve" ? 200 : 400);
         if (decision === "approve") approvals++;
       }
       const response = await next();
-      assert.equal((await ended)[0], decision === "deny" ? 2 : 0);
+      if (upgraded) console.log("Original shop", decision ?? (lookup ? "lookup" : "replay"), response.status, response.publication?.status ?? "", response.publication?.code ?? "");
+      assert.equal((await ended)[0], decision === "deny" || loseReply ? 2 : 0);
       return response;
     } finally {
       if (child.exitCode === null) child.kill();
@@ -167,7 +172,21 @@ export async function verifyAuthorizedWorkbook({
   const result = await run("approve");
   assert.equal(result.status, "connected");
   if (csv) assert.doesNotMatch(JSON.stringify(table()), /内部成本|禁止上传|本机测试商品表/);
-  const receipt = result.publication;
+  let receipt = result.publication;
+  if (upgraded) {
+    assert.deepEqual(receipt, { status: "unknown", code: "CHECK_ORIGINAL_RECEIPT" });
+    assert.equal(counts().listing, originalListings + 1);
+    await upgraded.restart();
+    // Simulate removal from the desktop. Lookup must use the saved receipt,
+    // with no path or re-upload. Restore the same bytes to test explicit replay.
+    const moved = join(root, "offline.xlsx");
+    renameSync(file, moved);
+    receipt = await run(undefined, true);
+    renameSync(moved, file);
+    assert.deepEqual(tokens.load().endpoint, upgraded.endpoint);
+    assert.equal(counts().listing, originalListings + 1);
+    assert.match(receipt.operation, /^[a-f0-9]{64}$/);
+  }
   assert.equal(receipt.status, "succeeded");
   assert.equal(receipt.published, 1);
   assert.equal(receipt.ignored_columns, 1);
@@ -178,15 +197,16 @@ export async function verifyAuthorizedWorkbook({
   const replay = await run();
   assert.equal(replay.replay, true);
   assert.equal(replay.operation, receipt.operation);
-  assert.equal(counts().listing, 2);
-  assert.equal(table().products.length, 2);
-  assert.deepEqual(table().products[0], before[0]);
-  assert.equal(table().products[1].price, 18.4);
+  assert.equal(counts().listing, originalListings + 1);
+  assert.equal(table().products.length, before.length + 1);
+  assert.deepEqual(table().products.slice(0, before.length), before);
+  assert.equal(table().products.at(-1).price, 18.4);
   assert.doesNotMatch(JSON.stringify(table().products), /内部成本|私有采购|禁止上传|补货/);
   assert.equal(JSON.parse(readFileSync(bindingFile, "utf8")).openingId, openingId);
   return {
     denied_kept_existing_grant: true,
     approved: approvals,
+    ...(upgraded ? { reply_lost:true, receipt_after_restart:true, receipt_without_file:true } : {}),
     retained_prior_scopes: true,
     original_product_unchanged: true,
     rows: receipt.rows,
