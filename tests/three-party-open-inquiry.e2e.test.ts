@@ -379,6 +379,8 @@ describe("three-party open-inquiry cross-process E2E", () => {
     }
     const catalogPython = preinstalledPython ?? path.join(e2eVenv, "bin", "python");
     const e2eUvEnv = { ...process.env,
+      // Both the seed and the running Catalog must derive the same test grant.
+      KIWI_CATALOG_OWNER_TOKEN_SECRET: "e2e-owner-secret-not-real",
       UV_PROJECT_ENVIRONMENT: e2eVenv, UV_CACHE_DIR: path.join(EVIDENCE, "uv-cache") };
     // 目录检出必须保持字节级干净：npm-shipping 守卫要求 sibling 连 ignored 文件
     // （__pycache__、editable 的 *.egg-info、.venv）都不出现。因此把检出复制成
@@ -403,7 +405,7 @@ describe("three-party open-inquiry cross-process E2E", () => {
     const seedOut = await run(catalogPython, [seed, EVIDENCE,
       JSON.stringify(runtimeJwk), approvedDigest], {
       cwd: CATALOG_WORK,
-      env: { ...e2eUvEnv, KIWI_CATALOG_OWNER_TOKEN_SECRET: "e2e-owner-secret-not-real" },
+      env: e2eUvEnv,
     });
     const { grant } = JSON.parse(seedOut.trim()) as { grant: string };
 

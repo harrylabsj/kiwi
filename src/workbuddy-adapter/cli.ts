@@ -72,7 +72,7 @@ import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.2.54";
+const SERVER_VERSION = "0.2.55";
 
 interface StoredBinding {
   openingId?:string;

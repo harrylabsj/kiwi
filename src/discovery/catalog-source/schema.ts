@@ -36,11 +36,6 @@ import type { ValidateFunction } from "ajv";
 import { CatalogSourceError } from "./errors.js";
 import type { CandidateAgent } from "./types.js";
 
-const require = createRequire(import.meta.url);
-const Ajv = require("ajv") as new (opts?: { allErrors?: boolean }) => {
-  compile(schema: Record<string, unknown>): ValidateFunction;
-};
-
 /** 从本模块定位仓库根：src/discovery/catalog-source/schema.ts → <root>。 */
 function packageRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +46,12 @@ let compiled: ValidateFunction | undefined;
 
 function getValidator(): ValidateFunction {
   if (compiled !== undefined) return compiled;
+  // The standalone WorkBuddy adapter only uses the catalog URL helpers.
+  // Load the DTO compiler with its schema, never on importing those helpers.
+  const require = createRequire(import.meta.url);
+  const Ajv = require("ajv") as new (opts?: { allErrors?: boolean }) => {
+    compile(schema: Record<string, unknown>): ValidateFunction;
+  };
   const file = path.join(packageRoot(), "contracts", "candidate-agent-dto-1.0.schema.json");
   const schema = JSON.parse(readFileSync(file, "utf-8")) as Record<string, unknown>;
   compiled = new Ajv({ allErrors: true }).compile(schema);
