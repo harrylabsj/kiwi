@@ -135,3 +135,15 @@ it("窗口错配和畸形报表不入缓存", async () => {
   expect((await readSessionWeek(f.input)).read).toBe("fetched");
   expect(f.reads()).toBe(1);
 });
+
+it("周报不能把询价缺失或仅有询价的记录说成全部为零",async()=>{
+  const {input}=fixture("2026-12-01T12:00:00Z");
+  for(const [metric,status] of [[{available:false},"partial"],[{available:true,value:1},"ready"]] as const){
+    const result=await readSessionWeek({...input,refresh:true,fetchReport:async()=>{
+      const report=await input.fetchReport() as {metrics:Record<string,unknown>};
+      report.metrics.inquiry_events=metric;
+      return report;
+    }});
+    expect(result.status).toBe(status);
+  }
+});

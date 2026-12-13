@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "../mcp/server.js";
 import { BULK_SCOPES,bulkCeiling,bulkScope,PRICING_SCOPES,pricingCeiling,pricingScope } from "../auth/merchant-scopes.js";
 import { STORE_NAME_REVIEW } from "../mcp/store-name-input.js";
+import { runObservation } from "./observe.js";
 import { runStoreNames } from "./store-names.js";
 import { runPromotions } from "./promotions.js";
 import { runBuyerTrial } from "./buyer-trial.js";
@@ -77,7 +78,7 @@ import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.2.63";
+const SERVER_VERSION = "0.2.64";
 
 interface StoredBinding {
   openingId?:string;
@@ -370,6 +371,8 @@ class BoundInstance {
 
   // A new instance per CLI invocation. Reuse the verified response only for the
   // same client during that command, not across a token refresh.
+  private readonly observedRefs = new WeakMap<object,string>();
+  verifiedReference(client:object){ return this.observedRefs.get(client); }
   private readonly snapshots=new WeakMap<FixedInstanceMcpClient,Awaited<ReturnType<typeof readOpeningStatus>>>();
   async storeSnapshot(){
     const client=await this.clientFor();
@@ -424,6 +427,7 @@ class BoundInstance {
         await client.initialize();
         const installation=this.binding.openingId;
         if(installation)this.snapshots.set(client,await readOpeningStatus(client,installation,undefined,async status=>{
+          if(typeof status.binding_ref==="string")this.observedRefs.set(client,status.binding_ref);
           if(current.endpoint){
             if(status.binding_ref!==current.endpoint.reference)throw new EndpointUnverified();
             return;
@@ -1813,6 +1817,16 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
       process.stdout.write(JSON.stringify(result)+"\n");
       return result.status==="verified"||result.status==="awaiting_owner"?0:2;
     }
+    if (command === "observe") {
+      if (argv.length !== 1) return 2;
+      const paths = pathsFor(dataDir), binding = loadBinding(paths);
+      const result = binding?.openingId
+        ? await runObservation(new BoundInstance(paths, binding),await readCommandInput(),
+            ()=>bindingSignature(loadBinding(paths))===bindingSignature(binding))
+        : {status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
+      process.stdout.write(JSON.stringify(result)+"\n");
+      return result.status==="verified" || result.status==="partial" ? 0 : 2;
+    }
     if (command === "store-name") {
       if (argv.length !== 1) return 2;
       const paths = pathsFor(dataDir), binding = loadBinding(paths);
@@ -2100,7 +2114,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     process.stderr.write("适配器操作失败（已收敛；请检查本机绑定/密钥/网络）\n");
     return 2;
   }
-  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register|backup] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 store-name|promotions|buyer-check|staff-check|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
+  process.stderr.write("用法：kiwi-workbuddy-adapter setup|serve|status|logout [--data-dir DIR] 或 serve-excel 或 excel-receipt|product-receipt --last [--visibility] 或 runtime [upgrade] 或 device [register|backup] 或 store|recover-store [--publish-file <xlsx> [--sheet 表名] [--update-existing]]|verify-migration|review-publications 或 authorize <授权项目> 或 insights-week [--refresh] 或 activity <项目> [游标] 或 observe|store-name|promotions|buyer-check|staff-check|auto-quote|order|approval|saved-products|check-product|publish-product|retry-product|retry-excel|manage|record|product|edit-product|renew-product|listing|pricing|bulk|terms|questions|quotes|legacy-quotes|reception|inquiry|channels（标准输入）或 check-excel|publish-excel|excel-receipt|prepare-opening-excel --file <xlsx> [--sheet 表名] 或 resume-opening-excel|cancel-opening-excel <选择编号>\n");
   return 2;
 }
 

@@ -108,7 +108,7 @@ export interface BuyerContactRecord {
  * 防御性提取 envelope 中讨论的 SKU（untrusted 输入已过 schema 校验，此处仍不假设
  * 形状）：rfq → payload.items；offer → payload.terms.items；counter_offer →
  * payload.proposed_terms.items；conditional_offer → payload.base_terms.items。
- * inquiry 等无 SKU 动作与未知形状一律返回 []。
+ * inquiry 只读取明确的 subject.sku，无商品指向时不推测。
  */
 export function extractEnvelopeSkus(envelope: NegotiationEnvelope): string[] {
   const payload = envelope.payload as unknown as Record<string, unknown>;
@@ -123,6 +123,13 @@ export function extractEnvelopeSkus(envelope: NegotiationEnvelope): string[] {
       if (typeof sku === "string" && sku !== "") skus.push(sku);
     }
   };
+  if (envelope.action === "inquiry" && payload.type === "inquiry") {
+    const subject=payload.subject;
+    if (subject && typeof subject==="object") {
+      const sku=(subject as Record<string,unknown>).sku;
+      if(typeof sku==="string" && sku.trim() && sku.trim().length<=256 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sku.trim())) skus.push(sku.trim());
+    }
+  }
   collect(payload);
   collect(payload["terms"]);
   collect(payload["proposed_terms"]);
@@ -634,7 +641,15 @@ export class InboundPipeline {
             },
             wire_digest: envelope.digest,
             wire_payload: envelope as unknown as Record<string, unknown>,
-            outcome: { kind: "ok", result: { task_id: taskId, task_state: task.status.state, request_digest: idempotencyDigest } },
+            // Only a non-content fact about a generated plain-text task response.
+            // Not evidence of delivery. Do not copy messages or private lookup results.
+            outcome: { kind: "ok", result: {
+              task_id: taskId, task_state: task.status.state, request_digest: idempotencyDigest,
+              ...(!privateHistoryRead && envelope.action==="inquiry" && envelope.actor==="buyer" &&
+                task.status.message?.role==="agent" && task.status.message.parts.length>0 &&
+                task.status.message.parts.every(part=>part.kind==="text" && !!part.text.trim())
+                ? {inquiry_reply_generated_at:task.status.timestamp} : {}),
+            } },
             occurred_at: envelope.created_at,
           };
           ledgerEvent = this.segmentPayloads
