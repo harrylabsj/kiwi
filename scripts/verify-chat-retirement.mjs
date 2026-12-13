@@ -6,7 +6,7 @@ import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
 import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { seedPromotions, verifyPromotionDecisions } from "./fixtures/promotion-decision.mjs";
+import { seedPromotions, verifyPromotionDecisions, verifyChatPromotions } from "./fixtures/promotion-decision.mjs";
 import { AdapterTokenStore } from "../dist/workbuddy-adapter/token-store.js";
 import { generateKeyPairSync, randomBytes, createHash, sign } from "node:crypto";
 import {
@@ -981,6 +981,11 @@ async function rehearse() {
   await check();
   assert.equal((await mode(existing)).pilot_status, "desktop_authorization_required");
   console.log("PASS interrupted service approvals resumed without duplicate candidates or decisions");
+  const checkChatPromotions = await verifyChatPromotions({
+    ...promotionContext, device, credentialId, bindingRef, authorizeAdapter, verifyDesktop, signOneDecision,
+    restart: () => boot(root,pilot),
+  });
+  await check();
   const desktopAuth = await authorizeAdapter(cookie);
   const granted = desktopAuth.result.access_token;
   assert.equal((await mode(granted)).entry_mode, "legacy");
@@ -1298,6 +1303,7 @@ async function rehearse() {
   try {
     assert.equal(checkRollback(reverted),true);
     assert.equal(checkPromotionRollback(reverted),true);
+    assert.equal(checkChatPromotions(reverted),true);
     for (const receipt of oldChangeReceipts) {
       const decisions = reverted.prepare("SELECT operation_id FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=? AND decision='reject'").all(owner,receipt.candidate_id);
       assert.deepEqual(decisions.map(row=>row.operation_id),[receipt.operation_id]);
@@ -1420,6 +1426,7 @@ async function rehearse() {
       weixin,
       weixin_cutover: weixinCutover,
       retained_old_product_decisions: oldChangeReceipts.length + 1,
+      chat_promotions: {skus:2, min_quantities:[3,5], prices_minor:[1029,975], replay_after_restart:true, withdrawal_verified:true, rollback_verified:true},
       promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},
       resume_decision: {...resumeDecision,rollback_verified:true},
       commit: baseline,

@@ -256,7 +256,7 @@ export function createAuthorizationRequest(input: {
   for (const scope of scopes) {
     if(catalogOnly)continue;
     if ((PRICING_SCOPES.includes(scope)||BULK_SCOPES.includes(scope)) && input.metadata.scopes_supported.includes(scope))continue;
-    if (scope !== "merchant:read" && scope !== "merchant:owner" && scope !== "merchant:excel-publish" && scope !== "merchant:activity-read" && scope !== "merchant:activity-record" && scope !== "merchant:activity-manage" && scope !== "merchant:product-renewal" && scope !== "merchant:product-edit" && scope !== "merchant:listing-manage" && scope !== "merchant:legacy-counter-review" && scope !== "merchant:counter-review" && scope !== "merchant:channels-read" && scope !== "merchant:trial-inquiry" && scope !== "merchant:public-inquiry-control" && scope !== "merchant:reception-control" && scope !== "merchant:auto-quote-control" && scope !== "merchant:quote-terms" && scope !== "merchant:questions-read" && scope !== "merchant:questions-manage") {
+    if (scope !== "merchant:read" && scope !== "merchant:owner" && scope !== "merchant:excel-publish" && scope !== "merchant:activity-read" && scope !== "merchant:activity-record" && scope !== "merchant:activity-manage" && scope !== "merchant:product-renewal" && scope !== "merchant:product-edit" && scope !== "merchant:listing-manage" && scope !== "merchant:legacy-counter-review" && scope !== "merchant:counter-review" && scope !== "merchant:channels-read" && scope !== "merchant:promotion-prepare" && scope !== "merchant:trial-inquiry" && scope !== "merchant:public-inquiry-control" && scope !== "merchant:reception-control" && scope !== "merchant:auto-quote-control" && scope !== "merchant:quote-terms" && scope !== "merchant:questions-read" && scope !== "merchant:questions-manage") {
       throw new Error(`不允许申请 scope：${scope}`);
     }
   }
@@ -274,6 +274,10 @@ export function createAuthorizationRequest(input: {
   }
   if(scopes.includes("merchant:channels-read")&&!input.metadata.scopes_supported.includes("merchant:channels-read")){
     throw new Error("实例未声明收款和微信状态查询");
+  }
+  if (scopes.includes("merchant:promotion-prepare") &&
+      (!scopes.includes("merchant:activity-read") || !input.metadata.scopes_supported.includes("merchant:promotion-prepare"))) {
+    throw new Error("请核对本店促销申请和经营读取权限");
   }
   if (scopes.includes("merchant:trial-inquiry") && !input.metadata.scopes_supported.includes("merchant:trial-inquiry")) {
     throw new Error("实例未声明店主测试询价权限");

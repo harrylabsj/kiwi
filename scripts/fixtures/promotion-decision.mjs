@@ -146,7 +146,7 @@ export async function verifyPromotionDecisions(ctx, cases) {
     assert.equal(descriptor.snapshot.preconditions.promotion_id, promotion_id);
     assert.equal(
       descriptor.snapshot.preconditions.rule.kind,
-      intent === "publish" ? "quantity_tiers" : "limited_price",
+      entry.kind ?? (intent === "publish" ? "quantity_tiers" : "limited_price"),
     );
     assert.deepEqual(descriptor.snapshot.preconditions.sku_refs, ["SKU-1", "SKU-2"]);
     assert.equal(descriptor.snapshot.arguments.broadcast_authorization, undefined);
@@ -236,4 +236,108 @@ export async function verifyPromotionDecisions(ctx, cases) {
     "PASS historical promotions: reject, publish tiers after restart and withdraw; one signed decision each",
   );
   return checkRollback;
+}
+
+// Complete the same path using a new chat proposal, not an old manually seeded candidate.
+export async function verifyChatPromotions(ctx) {
+  const {
+    database,
+    Clock,
+    owner,
+    LegacyPromotions,
+    authorizeAdapter,
+    verifyDesktop,
+    cookie,
+    bindingRef,
+    restart,
+  } = ctx;
+  sample(Clock, database, owner);
+  const auth = await authorizeAdapter(cookie, [
+    "merchant:read",
+    "merchant:activity-read",
+    "merchant:promotion-prepare",
+  ]);
+  const call = async (input) => verifyDesktop(auth, bindingRef, input, ["promotions"]);
+  const before = await call({ action: "list" });
+  const instant = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const input = {
+    action: "preview",
+    skus: ["SKU-2", "SKU-1"],
+    starts: instant(Date.now() - 60000),
+    ends: instant(Date.now() + 1800000),
+    timezone: "UTC",
+    tiers: [
+      { min_quantity: 3, price: "10.29" },
+      { min_quantity: 5, price: "9.75" },
+    ],
+  };
+  const preview = await call(input);
+  assert.equal(preview.status, "preview");
+  assert.deepEqual(preview.skus, ["SKU-1", "SKU-2"]);
+  assert.equal(preview.can_prepare, true, preview.code);
+  assert.deepEqual(await call({ action: "list" }), before);
+  const prepare = { action: "prepare", review_id: preview.review_id };
+  const row = await call(prepare);
+  assert.equal(row.status, "prepared");
+  assert.equal(row.replay, false);
+  const current = async () =>
+    (await call({ action: "list" })).items.find((p) => p.promotion_id === row.promotion_id);
+  assert.equal((await current()).state, "draft");
+  await restart();
+  assert.deepEqual(await call(prepare), { ...row, replay: true });
+  const submitted = { ...row, kind: "quantity_tiers" };
+  await verifyPromotionDecisions(ctx, [submitted]);
+  assert.equal((await current()).state, "active");
+  assert.deepEqual(await call(prepare), { ...row, replay: true });
+  const checkPrice = (withdrawn) => {
+    const db = new DatabaseSync(database);
+    try {
+      const store = new LegacyPromotions({ db });
+      for (const sku of ["SKU-1", "SKU-2"]) {
+        const get = (n) =>
+          store.activeForSku(owner, sku, n).find((r) => r.promotion_id === row.promotion_id)
+            ?.unit_price.amount_minor;
+        assert.equal(get(2), undefined);
+        assert.equal(get(3), withdrawn ? undefined : "1029");
+        assert.equal(get(5), withdrawn ? undefined : "975");
+      }
+    } finally {
+      db.close();
+    }
+  };
+  checkPrice(false);
+  const revoke = await call({
+    action: "preview_withdraw",
+    promotion_id: row.promotion_id,
+    expected_revision: 2,
+  });
+  assert.equal(revoke.intent, "withdraw");
+  const withdrawal = { action: "prepare", review_id: revoke.review_id };
+  const w = await call(withdrawal);
+  assert.equal(w.intent, "withdraw");
+  assert.equal(w.promotion_id, row.promotion_id);
+  assert.equal((await current()).state, "active");
+  assert.deepEqual(await call(withdrawal), { ...w, replay: true });
+  const checkWithdrawn = await verifyPromotionDecisions(ctx, [{ ...w, kind: "quantity_tiers" }]);
+  await restart();
+  assert.equal((await current()).state, "withdrawn");
+  assert.equal((await current()).revision, 3);
+  assert.deepEqual(await call(withdrawal), { ...w, replay: true });
+  checkPrice(true);
+  console.log(
+    "PASS desktop proposed two SKUs, signed two tiers, verified quantities 2/3/5 and withdrew the same promotion",
+  );
+  return (db) => {
+    assert.equal(checkWithdrawn(db), true);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT operation_id FROM workbench_approval_decisions WHERE merchant_id=? AND candidate_id=?",
+        )
+        .all(owner, row.candidate_id)
+        .map((x) => x.operation_id),
+      [submitted.operation],
+    );
+    return true;
+  };
 }
