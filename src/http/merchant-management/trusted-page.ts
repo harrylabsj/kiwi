@@ -7,7 +7,7 @@ import { MERCHANT_THEME_CSS } from "../../merchant-ui/theme.js";
 import { channelPage, type ChannelPages } from "./channel-page.js";
 
 export function createTrustedWorkbenchPageHandler(
-  channels: ChannelPages = {},
+  channels: ChannelPages & { backup?:boolean } = {},
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://trusted-page.internal");
@@ -25,6 +25,10 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (url.pathname === "/merchant/trusted/review" && /^\?display=name_[a-f0-9]{48}$/.test(url.search)) {
       writePage(res, nonce, renderDisplayNameReview(nonce));
+      return;
+    }
+    if (channels.backup && url.pathname === "/merchant/trusted/backup" && !url.search) {
+      writePage(res, nonce, renderBackupPage(nonce));
       return;
     }
     if (url.pathname === "/merchant/trusted/register") {
@@ -94,7 +98,8 @@ const enc=(v)=>{const a=new Uint8Array(v);let s='';for(const b of a)s+=String.fr
 const session=async()=>{const r=await fetch('/merchant/api/session',{credentials:'same-origin'});
 if(r.status===401&&!document.getElementById('sign-in')){
  const ref=new URLSearchParams(location.search).get('ref')||'';
- const next=location.pathname==='/merchant/trusted/register'?'/merchant/trusted/register':
+ const next=location.pathname==='/merchant/trusted/backup'?'/merchant/trusted/backup':
+    location.pathname==='/merchant/trusted/register'?'/merchant/trusted/register':
     location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
     /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
  if(next){const a=document.createElement('a');a.id='sign-in';a.href='/admin/login?next='+encodeURIComponent(next);
@@ -132,6 +137,57 @@ request('inspect').then(item=>{
  };
  go.disabled=false;
 }).catch(()=>{snapshot.textContent='未能核对改名请求';show('请登录原店或回原会话核对有效期和名称。');});`,
+  );
+}
+
+function renderBackupPage(nonce:string):string {
+  return shell(
+    nonce,
+    "添加备用审批凭据",
+    `<h1>添加备用审批凭据</h1>
+    <p id="shop"></p>
+    <p class="warn">请只在自己控制的设备上办理。新增凭据以后可以签署本店审批。此次不会移除原凭据，也不会批准任何经营申请。</p>
+    <p>先在此设备创建新凭据，再用原有凭据单独签名。请在五分钟内完成。若所有原凭据都无法使用，请停止并联系独立恢复渠道。</p>
+    <button id="prepare" disabled>创建新凭据</button>
+    <button id="confirm" disabled>用原凭据确认添加</button>`,
+    `const prepare=document.getElementById('prepare'),confirm=document.getElementById('confirm');
+document.getElementById('shop').textContent='当前店铺 '+location.origin;
+const path='/merchant/api/v1/webauthn/backup/';
+session().then(()=>{prepare.disabled=false;show('尚未创建新凭据');}).catch(()=>show('请先登录原店'));
+prepare.onclick=async()=>{
+ prepare.disabled=true;
+ try{
+   const s=await session();
+   const start=await post(path+'options',{},s.csrf_token);
+   const o=start.options;
+   o.challenge=b64(o.challenge);o.user.id=b64(o.user.id);
+   o.excludeCredentials=o.excludeCredentials.map(c=>({...c,id:b64(c.id)}));
+   const key=await navigator.credentials.create({publicKey:o});
+   if(!key)throw Error();
+   const response={id:key.id,rawId:enc(key.rawId),type:key.type,clientExtensionResults:key.getClientExtensionResults(),
+     response:{clientDataJSON:enc(key.response.clientDataJSON),attestationObject:enc(key.response.attestationObject)}};
+   const staged=await post(path+'stage',{request_id:start.request_id,response},s.csrf_token);
+   const allowed=staged.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}));
+   if(!allowed.length)throw Error();
+   show('新凭据尚未获准审批。请使用原有凭据签名确认添加。');
+   confirm.onclick=async()=>{
+     confirm.disabled=true;
+     try{
+       const remaining=Date.parse(staged.expires_at)-Date.now();
+       if(!(remaining>0))throw Error();
+       const signed=await navigator.credentials.get({publicKey:{challenge:b64(staged.challenge),rpId:staged.rp_id,
+         userVerification:'required',allowCredentials:allowed,timeout:remaining}});
+       if(!signed)throw Error();
+       const assertion={credential_id:signed.id,client_data_json:enc(signed.response.clientDataJSON),
+         authenticator_data:enc(signed.response.authenticatorData),signature:enc(signed.response.signature)};
+       const result=await post(path+'confirm',{request_id:start.request_id,assertion},s.csrf_token);
+       if(result.status!=='registered'||result.credential_count!==allowed.length+1)throw Error();
+       show('备用凭据已登记，原凭据仍有效。当前有 '+result.credential_count+' 个审批凭据。请返回会话核对。');
+     }catch{show('未能核实登记结果。请返回会话核对凭据数量，暂勿重复办理。');}
+   };
+   confirm.disabled=false;
+ }catch{show('未完成登记。若系统已创建凭据，它尚不能用于本店审批。请核对原店和原有凭据。');}
+};`,
   );
 }
 

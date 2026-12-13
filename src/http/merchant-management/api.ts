@@ -507,6 +507,11 @@ export interface MerchantManagementApiOptions {
     expectedRevision: number;
     reason?: string;
   }) => Promise<unknown> | unknown;
+  webauthnBackup?: {
+    actorId: string;
+    origin: string;
+    currentBinding: () => Promise<string | undefined>;
+  };
   /** Independent registration authorization. Management session alone must never satisfy this callback. */
   webauthnRegistration?: {
     rpName: string;
@@ -2821,6 +2826,82 @@ export function createMerchantManagementApiHandler(
         ...(reason !== undefined ? { reason } : {}),
       });
       writeJson(res, 201, prepared, { "x-request-id": requestId });
+      return;
+    }
+
+    if (
+      rest === "/webauthn/backup/options" ||
+      rest === "/webauthn/backup/stage" ||
+      rest === "/webauthn/backup/confirm"
+    ) {
+      const feature = options.webauthnBackup;
+      if (!feature || singleHeader(req, "origin") !== feature.origin)
+        throw new ManagementError("forbidden", "请在原店独立确认页办理。");
+      const auth = requireActor(req);
+      assertWriteGuards(req, auth.sessionId);
+      authorizeOrThrow(auth.ctx, "approvals:decide");
+      const current = () => {
+        const latest = requireActor(req);
+        return (
+          latest.sessionId === auth.sessionId &&
+          latest.ctx.generation === auth.ctx.generation &&
+          latest.ctx.merchantId === options.merchantId &&
+          latest.ctx.actorId === feature.actorId &&
+          latest.ctx.role === "owner" &&
+          latest.ctx.authMethod === "admin-session"
+        );
+      };
+      if (!current()) throw new ManagementError("forbidden", "仅原店店主可登记备用凭据。");
+      const store = requireWorkbenchConfirmations();
+      const body = await readJsonBody(req, 65536);
+      const binding = await feature.currentBinding().catch(() => undefined);
+      if (!binding) throw new ManagementError("unavailable", "暂时无法核实原店。");
+      const ctx = {
+        merchantId: options.merchantId,
+        actorId: feature.actorId,
+        origin: feature.origin,
+        binding,
+        login: createHmac("sha256", csrfKey)
+          .update(JSON.stringify(["backup", auth.sessionId, auth.ctx.generation]))
+          .digest("hex"),
+        current,
+      };
+      if (rest.endsWith("/options")) {
+        objectFields(body, []);
+        writeJson(res, 200, await store.beginBackup(ctx), { "x-request-id": requestId });
+      } else if (rest.endsWith("/stage")) {
+        const fields = objectFields(body, ["request_id", "response"]);
+        const response = requireObject(
+          fields["response"],
+          "response",
+        ) as unknown as RegistrationResponseJSON;
+        const result = await store.stageBackup(
+          ctx,
+          requireString(fields["request_id"], "request_id"),
+          response,
+        );
+        writeJson(res, 200, result, { "x-request-id": requestId });
+      } else {
+        const fields = objectFields(body, ["request_id", "assertion"]);
+        const proof = objectFields(fields["assertion"], [
+          "credential_id",
+          "client_data_json",
+          "authenticator_data",
+          "signature",
+        ]);
+        const assertion = {
+          credentialId: requireString(proof["credential_id"], "credential_id"),
+          clientDataJSON: requireString(proof["client_data_json"], "client_data_json"),
+          authenticatorData: requireString(proof["authenticator_data"], "authenticator_data"),
+          signature: requireString(proof["signature"], "signature"),
+        };
+        const result = store.confirmBackup(
+          ctx,
+          requireString(fields["request_id"], "request_id"),
+          assertion,
+        );
+        writeJson(res, 201, result, { "x-request-id": requestId });
+      }
       return;
     }
 

@@ -59,6 +59,14 @@
 2. 只能按店主明确点名的一笔准备拒绝。按列表逐项复制 approval_id、negotiation_id、sku、quantity、unit、currency、buyer_offer_minor，加 action 为 reject_legacy，不传价格或其他字段。保留或暂不处理时停止。旧版入口不能批准报价，不能给买家发送消息。
 3. awaiting_device 仅表示待签名。由店主本人在 confirmation_url 核对旧记录和决定。禁止代签。签名后通过同一命令传 action 为 status 和原 approval_id。只有 rejected 且 operation_id 匹配才报告本次已拒绝。记录变化、设备未登记、已过期、未执行或缺少回执时保留原状态，禁止自动重提。
 
+## 添加备用审批凭据或换机
+
+店主要求增加备用审批凭据或准备换机，先用 `node scripts/merchant.mjs device` 只读核对原店。credential_count 是本店当前有效凭据数，不代表物理设备数。先问清原有凭据能否使用，不能按“换机”推断授权。找回店铺与新增审批凭据是两件事。
+
+只有店主明确要求添加备用凭据、仍可使用原有凭据且 device_state 为 registered 时，才执行 `node scripts/merchant.mjs device backup`。只将 awaiting_owner 返回的原店 owner_url 交给本人。请本人在自己控制的新设备上打开，登录原店，创建新凭据，再用原凭据确认添加。五分钟内完成，禁止代操作、代签、索取或转述验证材料。任何超时、取消或链接打开都不能视为登记成功。
+
+本人确认后用 device 回读，核对登记前后数量。原凭据保留，新增不批准任何业务申请。没有可用原凭据、未返回入口或结果不一致时停止，不用首次登记重置。登记结果以原店本人页为准，不能依据数量推断某台设备可签名。未完成的申请重启后需重新办理。
+
 ## 登记第一台可信设备
 
 开店和 Excel 上架不需要登记设备。仅在店主要求核对设备或遇到 DEVICE_REQUIRED 时，运行 `node scripts/merchant.mjs device`，不传入登记码或地址。registered 只表示本店已有登记，不保证当前设备可以签名。recovery_required 时通过独立渠道恢复，不能再按首次登记办理。

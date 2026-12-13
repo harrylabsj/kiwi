@@ -217,7 +217,10 @@ export async function readOpeningStatus(
       "not_configured",
       "authorization_required",
     ].includes(s.device_state)
-      ? { device_state: s.device_state }
+      ? { device_state: s.device_state,
+          ...(s.device_state==="registered" && s.backup_available===true &&
+              typeof s.credential_count==="number" && Number.isSafeInteger(s.credential_count) && s.credential_count>0
+            ? { backup_available:true, credential_count:s.credential_count } : {}) }
       : {}),
     ...(typeof s.runtime_version === "string" &&
     /^(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/.test(s.runtime_version)

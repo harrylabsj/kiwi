@@ -132,36 +132,42 @@ function decisionInput(
   };
 }
 
+function testRegistration(pair: {
+  publicKey: import("node:crypto").KeyObject;
+}): VerifiedRegistrationResponse {
+  const jwk = pair.publicKey.export({ format: "jwk" });
+  const x = Buffer.from(jwk.x ?? "", "base64url");
+  const y = Buffer.from(jwk.y ?? "", "base64url");
+  const cose = isoCBOR.encode(
+    new Map<number, number | Uint8Array>([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, x],
+      [-3, y],
+    ]),
+  );
+  return {
+    verified: true,
+    registrationInfo: {
+      fmt: "none",
+      aaguid: "00000000-0000-0000-0000-000000000000",
+      credential: { id: "registered-credential", publicKey: cose, counter: 0 },
+      credentialType: "public-key",
+      attestationObject: new Uint8Array(),
+      userVerified: true,
+      credentialDeviceType: "singleDevice",
+      credentialBackedUp: false,
+      origin: ORIGIN,
+      rpID: RP_ID,
+    },
+  };
+}
+
 describe("Workbench WebAuthn trusted confirmation", () => {
   it("persists a credential only after server-side attestation + UV verification", async () => {
     const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const jwk = pair.publicKey.export({ format: "jwk" });
-    const x = Buffer.from(jwk.x ?? "", "base64url");
-    const y = Buffer.from(jwk.y ?? "", "base64url");
-    const cose = isoCBOR.encode(
-      new Map<number, number | Uint8Array>([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, x],
-        [-3, y],
-      ]),
-    );
-    const verified: VerifiedRegistrationResponse = {
-      verified: true,
-      registrationInfo: {
-        fmt: "none",
-        aaguid: "00000000-0000-0000-0000-000000000000",
-        credential: { id: "registered-credential", publicKey: cose, counter: 0 },
-        credentialType: "public-key",
-        attestationObject: new Uint8Array(),
-        userVerified: true,
-        credentialDeviceType: "singleDevice",
-        credentialBackedUp: false,
-        origin: ORIGIN,
-        rpID: RP_ID,
-      },
-    };
+    const verified=testRegistration(pair);
     const registrationDb = new DatabaseSync(":memory:");
     const registrationStore = new WorkbenchConfirmationStore({
       db: registrationDb,
@@ -399,5 +405,138 @@ describe("Workbench WebAuthn trusted confirmation", () => {
     expect(
       (db.prepare("SELECT count(*) count FROM workbench_approval_outbox").get() as { count: number }).count,
     ).toBe(100);
+  });
+});
+
+describe("adding a backup approval credential", () => {
+  const context = {
+    origin: ORIGIN,
+    merchantId: MERCHANT,
+    actorId: "owner-a",
+    binding: "bound_" + "a".repeat(64),
+    login: "login-a",
+    current: () => true,
+  };
+  function prepared() {
+    const { db, actors } = fixture();
+    let stamp = NOW;
+    const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const store = new WorkbenchConfirmationStore({
+      db,
+      now: () => stamp,
+      registrationVerifier: async () => testRegistration(keys),
+    });
+    const stage = async () => {
+      const { request_id: id } = await store.beginBackup(context);
+      const next = await store.stageBackup(context, id, {} as RegistrationResponseJSON);
+      const descriptor = {
+        confirmationId: "",
+        requestRef: "",
+        challenge: next.challenge,
+        expiresAt: next.expires_at,
+      };
+      return { id, descriptor, proof: assertion(descriptor, actors[0]!) };
+    };
+    return {
+      db,
+      store,
+      actors,
+      stage,
+      expire: () => {
+        stamp = EXPIRES;
+      },
+    };
+  }
+  it.each([
+    "binding",
+    "login",
+    "merchant",
+    "origin",
+    "actor",
+    "revoked",
+    "expired",
+    "restart",
+    "authority",
+    "other-key",
+    "other-request",
+    "cancelled",
+    "counter-reset",
+  ])("does not confer authority on a staged credential after %s", async (scenario) => {
+    const { db, store, actors, stage, expire } = prepared();
+    try {
+      const { id, descriptor, proof } = await stage();
+      const ctx = { ...context };
+      let input = proof;
+      if (scenario === "binding") ctx.binding = "bound_" + "b".repeat(64);
+      if (scenario === "login") ctx.login = "other";
+      if (scenario === "merchant") ctx.merchantId = "other";
+      if (scenario === "origin") ctx.origin = "https://other.example";
+      if (scenario === "actor") ctx.actorId = "operator-b";
+      if (scenario === "authority") ctx.current = () => false;
+      if (scenario === "revoked")
+        store.revokeCredential(actors[0]!.credentialId, MERCHANT, ctx.actorId);
+      if (scenario === "expired") expire();
+      if (scenario === "other-key") input = assertion(descriptor, actors[1]!);
+      if (scenario === "other-request") input = (await stage()).proof;
+      if (scenario === "cancelled") input = assertion(descriptor, actors[0]!, { flags: 1 });
+      if (scenario === "counter-reset") {
+        db.prepare("UPDATE workbench_webauthn_credentials SET sign_count=3").run();
+        input = assertion(descriptor, actors[0]!, { signCount: 0 });
+      }
+      const active =
+        scenario === "restart" ? new WorkbenchConfirmationStore({ db, now: () => NOW }) : store;
+      expect(() => active.confirmBackup(ctx, id, input)).toThrow();
+      expect(
+        db
+          .prepare(
+            "SELECT 1 FROM workbench_webauthn_credentials WHERE credential_id='registered-credential'",
+          )
+          .get(),
+      ).toBeUndefined();
+      expect(db.prepare("SELECT 1 FROM workbench_approval_decisions").get()).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+  it("rolls back counter and enrollment together and rejects replay and parallel obsolete requests", async () => {
+    const { db, store, stage, actors } = prepared();
+    try {
+      const a = await stage(),
+        b = await stage();
+      expect(store.backupCount(MERCHANT, context.actorId, ORIGIN)).toBe(1);
+      db.exec(
+        "CREATE TRIGGER fail_add BEFORE INSERT ON workbench_webauthn_credentials BEGIN SELECT RAISE(ABORT,'disk unavailable'); END",
+      );
+      expect(() => store.confirmBackup(context, a.id, a.proof)).toThrow();
+      expect(
+        db
+          .prepare("SELECT sign_count FROM workbench_webauthn_credentials WHERE credential_id=?")
+          .get(actors[0]!.credentialId)?.sign_count,
+      ).toBe(0);
+      db.exec("DROP TRIGGER fail_add");
+      expect(store.confirmBackup(context, a.id, a.proof)).toEqual({
+        status: "registered",
+        credential_count: 2,
+      });
+      expect(() => store.confirmBackup(context, a.id, a.proof)).toThrow();
+      expect(() => store.confirmBackup(context, b.id, b.proof)).toThrow();
+      expect(store.backupCount(MERCHANT, context.actorId, ORIGIN)).toBe(2);
+      expect(db.prepare("SELECT 1 FROM workbench_confirmation_requests").get()).toBeUndefined();
+      expect(db.prepare("SELECT 1 FROM workbench_approval_outbox").get()).toBeUndefined();
+      await expect(stage()).rejects.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+  it("empty and revoked registries cannot start a backup ceremony", async () => {
+    const { store, db, actors } = prepared();
+    try {
+      await expect(store.beginBackup({ ...context, actorId: "new" })).rejects.toThrow();
+      store.revokeCredential(actors[0]!.credentialId, MERCHANT, context.actorId);
+      await expect(store.beginBackup(context)).rejects.toThrow();
+      expect(store.firstDeviceStatus(MERCHANT, context.actorId, ORIGIN)).toBe("recovery_required");
+    } finally {
+      db.close();
+    }
   });
 });

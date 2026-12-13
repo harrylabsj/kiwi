@@ -395,6 +395,25 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
   assert.equal(options.excludeCredentials.length, 0);
   assert.equal((await readDevice()).device_state, "started");
   assert.ok((await post("options", {}, code)).status >= 400);
+  const {device,credentialId,build}=testCredential(options);
+  const finish = registration_id + "/verify";
+  const secondLogin = await login("/merchant/trusted/register");
+  const another = secondLogin.headers.get("set-cookie").split(";")[0];
+  assert.notEqual(another, cookie);
+  assert.ok((await post(finish, build(), code, another)).status >= 400);
+  assert.ok((await post(finish, build(false), code)).status >= 400);
+  assert.equal((await readDevice()).device_state, "started");
+  const result = await post(finish, build(), code);
+  assert.equal(result.status, 201);
+  assert.equal((await result.json()).credential_id, credentialId);
+  assert.ok((await post(finish, build(), code)).status >= 400);
+  assert.ok((await post("options", {}, code)).status >= 400);
+  assert.deepEqual(await readDevice(true), { status: "verified", device_state: "registered", credential_count:1 });
+  console.log("PASS empty device registry -> private registration -> verified WebAuthn credential");
+  return { device, credentialId };
+}
+
+function testCredential(options){
   const device = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const raw = randomBytes(24);
   const credentialId = raw.toString("base64url");
@@ -440,24 +459,125 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
       },
     };
   };
-  const finish = registration_id + "/verify";
-  const secondLogin = await login("/merchant/trusted/register");
-  const another = secondLogin.headers.get("set-cookie").split(";")[0];
-  assert.notEqual(another, cookie);
-  assert.ok((await post(finish, build(), code, another)).status >= 400);
-  assert.ok((await post(finish, build(false), code)).status >= 400);
-  assert.equal((await readDevice()).device_state, "started");
-  const result = await post(finish, build(), code);
-  assert.equal(result.status, 201);
-  assert.equal((await result.json()).credential_id, credentialId);
-  assert.ok((await post(finish, build(), code)).status >= 400);
-  assert.ok((await post("options", {}, code)).status >= 400);
-  assert.deepEqual(await readDevice(true), { status: "verified", device_state: "registered" });
-  console.log("PASS empty device registry -> private registration -> verified WebAuthn credential");
-  return { device, credentialId };
+  return {device,credentialId,build};
 }
 
 let signatureCounter = 0;
+function signChallenge(options,device,credentialId,flags=5){
+  const clientData = Buffer.from(
+    JSON.stringify({
+      type: "webauthn.get",
+      challenge: options.challenge,
+      origin,
+      crossOrigin: false,
+    }),
+  );
+  const authenticator = Buffer.alloc(37);
+  createHash("sha256").update(options.rp_id).digest().copy(authenticator);
+  authenticator[32] = flags;
+  authenticator.writeUInt32BE(++signatureCounter, 33);
+  const assertion = {
+    credential_id: credentialId,
+    client_data_json: clientData.toString("base64url"),
+    authenticator_data: authenticator.toString("base64url"),
+    signature: sign(
+      "sha256",
+      Buffer.concat([authenticator, createHash("sha256").update(clientData).digest()]),
+      device.privateKey,
+    ).toString("base64url"),
+  };
+  return assertion;
+}
+
+async function registerBackup({ auth, bindingRef, cookie, session, device, credentialId }) {
+  const desktop = (backup = false) =>
+    verifyDesktop(auth, bindingRef, undefined, backup ? ["device", "backup"] : ["device"]);
+  const entry = await desktop(true);
+  assert.deepEqual(entry, {
+    status: "awaiting_owner",
+    device_state: "registered",
+    credential_count: 1,
+    owner_url: origin + "/merchant/trusted/backup",
+  });
+  const page = await request("/merchant/trusted/backup");
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /navigator.credentials.create/);
+  assert.match(html, /navigator.credentials.get/);
+  assert.doesNotMatch(html, /x-registration-authorization/);
+  const second = await login("/merchant/trusted/backup");
+  assert.equal(second.headers.get("location"), "/merchant/trusted/backup");
+  const other = second.headers.get("set-cookie").split(";")[0];
+  const post = async (action, body, who = cookie, from = origin) => {
+    const authSession =
+      who === cookie
+        ? await session()
+        : await request("/merchant/api/session", { headers: { cookie: who } });
+    return request("/merchant/api/v1/webauthn/backup/" + action, {
+      method: "POST",
+      headers: {
+        cookie: who,
+        origin: from,
+        "content-type": "application/json",
+        "x-csrf-token": (await authSession.json()).csrf_token,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+  assert.equal((await post("options", {}, cookie, "https://other.app.workbuddy.host")).status, 403);
+  const start = await post("options", {});
+  assert.equal(start.status, 200);
+  const { request_id, options } = await start.json();
+  assert.deepEqual(
+    options.excludeCredentials.map((c) => c.id),
+    [credentialId],
+  );
+  const next = testCredential(options);
+  const stage = { request_id, response: next.build() };
+  assert.ok((await post("stage", stage, other)).status >= 400);
+  assert.ok((await post("stage", { request_id, response: next.build(false) })).status >= 400);
+  const staged = await post("stage", stage);
+  assert.equal(staged.status, 200);
+  const proof = await staged.json();
+  assert.deepEqual(
+    proof.allow_credentials.map((c) => c.id),
+    [credentialId],
+  );
+  assert.equal((await desktop()).credential_count, 1);
+  assert.ok(
+    (
+      await post("confirm", {
+        request_id,
+        assertion: signChallenge(proof, next.device, next.credentialId),
+      })
+    ).status >= 400,
+  );
+  assert.ok(
+    (
+      await post("confirm", {
+        request_id,
+        assertion: signChallenge(proof, device, credentialId, 1),
+      })
+    ).status >= 400,
+  );
+  const signed = { request_id, assertion: signChallenge(proof, device, credentialId) };
+  assert.ok((await post("confirm", signed, other)).status >= 400);
+  assert.equal((await desktop()).credential_count, 1);
+  const saved = await post("confirm", signed);
+  assert.equal(saved.status, 201);
+  assert.deepEqual(await saved.json(), { status: "registered", credential_count: 2 });
+  assert.ok((await post("confirm", signed)).status >= 400);
+  assert.deepEqual(await desktop(), {
+    status: "verified",
+    device_state: "registered",
+    credential_count: 2,
+  });
+  console.log(
+    "PASS existing credential signed backup registration, only two active, no approval submitted",
+  );
+  return next;
+}
+
 async function signOneDecision({ descriptor, cookie, session, device, credentialId, expected = 202 }) {
   const post = async (path, value) => {
     const sessionData = await (await session()).json();
@@ -477,28 +597,7 @@ async function signOneDecision({ descriptor, cookie, session, device, credential
   const options = await opts.json();
   assert.equal(options.rp_id, new URL(origin).hostname);
   assert.ok(options.allow_credentials.some((c) => c.id === credentialId));
-  const clientData = Buffer.from(
-    JSON.stringify({
-      type: "webauthn.get",
-      challenge: options.challenge,
-      origin,
-      crossOrigin: false,
-    }),
-  );
-  const authenticator = Buffer.alloc(37);
-  createHash("sha256").update(options.rp_id).digest().copy(authenticator);
-  authenticator[32] = 5;
-  authenticator.writeUInt32BE(++signatureCounter, 33);
-  const assertion = {
-    credential_id: credentialId,
-    client_data_json: clientData.toString("base64url"),
-    authenticator_data: authenticator.toString("base64url"),
-    signature: sign(
-      "sha256",
-      Buffer.concat([authenticator, createHash("sha256").update(clientData).digest()]),
-      device.privateKey,
-    ).toString("base64url"),
-  };
+  const assertion=signChallenge(options,device,credentialId);
   const decided = await post("approvals/" + descriptor.candidate_id + "/decisions", {
     confirmation_id: descriptor.confirmation_id,
     decision: descriptor.decision,
@@ -656,7 +755,8 @@ async function declineOldCounter({ pending, queue, cookie, session, bindingRef, 
   assert.equal(queue.list("approved").length, 0);
   assert.equal(queue.list("rejected")[0].approved_minor, undefined);
   console.log("PASS legacy quote rejected through desktop, owner device and worker");
-  return { decisionRef: receipt.item.operation_id, device, credentialId };
+  const backup=await registerBackup({auth,bindingRef,cookie,session,device,credentialId});
+  return { decisionRef: receipt.item.operation_id, device, credentialId, backup };
 }
 
 async function rehearse() {
@@ -935,7 +1035,7 @@ async function rehearse() {
   assert.match(await (await request("/merchant/")).text(), /商家工作台/);
   const bindingRef = (await mode(existing)).binding_ref;
   assert.match(bindingRef, /^bound_[a-f0-9]{64}$/);
-  const { decisionRef, device, credentialId } = await declineOldCounter({
+  const { decisionRef, device, credentialId, backup } = await declineOldCounter({
     pending,
     queue,
     cookie,
@@ -948,8 +1048,8 @@ async function rehearse() {
   const productDecision = await rejectOldDraft({
     cookie,
     session,
-    device,
-    credentialId,
+    device:backup.device,
+    credentialId:backup.credentialId,
     bindingRef,
     oldDraft,
     existing,
@@ -1072,6 +1172,10 @@ async function rehearse() {
   assert.equal((await request("/merchant/api/session")).status, 401);
   assert.equal((await request("/merchant/trusted/confirm?ref=wcr_demo")).status, 200);
   assert.equal((await request("/merchant/trusted/register")).status, 200);
+  assert.deepEqual(await verifyDesktop(desktopAuth,bindingRef,undefined,["device","backup"]),{
+    status:"awaiting_owner", device_state:"registered", credential_count:2,
+    owner_url:origin+"/merchant/trusted/backup",
+  });
   assert.equal((await request("/.well-known/agent-card.json")).status, 200);
   assert.equal((await request("/readyz")).status, 200);
   assert.equal((await login("/merchant/")).headers.get("location"), "/");
@@ -1079,7 +1183,7 @@ async function rehearse() {
   assert.equal((await login(reviewPath)).headers.get("location"), reviewPath);
   assert.equal((await login(reviewPath + "&next=external")).headers.get("location"), "/");
   assert.deepEqual(await productDecision.call("status"), productDecision.receipt);
-  for (const page of ["/merchant/trusted/collection", "/merchant/trusted/weixin"]) {
+  for (const page of ["/merchant/trusted/collection", "/merchant/trusted/weixin", "/merchant/trusted/backup"]) {
     assert.equal((await request(page)).status, 200);
     assert.equal((await login(page)).headers.get("location"), page);
     assert.equal((await login(page + "?next=external")).headers.get("location"), "/");
@@ -1301,6 +1405,9 @@ async function rehearse() {
   assert.deepEqual(await readCollection(), summary);
   const reverted = new DatabaseSync(join(data, "state.sqlite"), { readOnly: true });
   try {
+    const roster=reverted.prepare("SELECT credential_id,sign_count FROM workbench_webauthn_credentials WHERE merchant_id=? AND actor_id=? AND revoked_at IS NULL").all(owner,actor);
+    assert.equal(roster.length,2);
+    for(const id of [credentialId,backup.credentialId])assert.ok(roster.some(row=>row.credential_id===id && row.sign_count>0));
     assert.equal(checkRollback(reverted),true);
     assert.equal(checkPromotionRollback(reverted),true);
     assert.equal(checkChatPromotions(reverted),true);
@@ -1359,6 +1466,7 @@ async function rehearse() {
   assert.equal((await mode(granted)).entry_mode, "legacy");
   assert.deepEqual(await readCollection(), summary);
   assert.equal(await channel(), "enabled");
+  assert.equal((await mode(granted)).credential_count,2);
   const disabled = await updateCollection("/disable", {
     expected_version: summary.version,
     confirm_disable: true,
@@ -1444,6 +1552,8 @@ async function rehearse() {
       blocked_unverified_binding: true,
       held_pending_approval: true,
       first_device_from_empty: true,
+      backup_device:{active:2,old_signature_required:true,staged_not_active:true,cross_session_denied:true,
+        replay_denied:true,backup_signed_product_rejection:true,both_retained_on_rollback:true,rechecked_after_upgrade:true,conversation_login:true},
       registration_independent_grant: true,
       rejected_missing_user_verification: true,
       rejected_cross_session_registration: true,
