@@ -153,8 +153,17 @@ export async function hostFixture(
   };
 }
 
-export async function stageIsolatedOpening(root, origin, name) {
+export async function stageIsolatedOpening(root, origin, name, lookup) {
   const sample = await hostFixture(root, origin);
+  if (lookup) {
+    const original = sample.providers.verifiedApplication;
+    sample.providers.verifiedApplication = async () => {
+      const app = await original();
+      const { catalog, confirmedOpening } = lookup();
+      app.storeInventory.catalog = { ...catalog, accountScope: app.accountScope };
+      return { ...app, confirmedOpening };
+    };
+  }
   const prepared = await sample.open().prepare(name);
   assert.equal(prepared.status, "prepared", prepared.code);
   assert.equal(prepared.replay, false);
@@ -180,6 +189,12 @@ export async function stageIsolatedOpening(root, origin, name) {
   assert.equal(sample.custody[0].identity.owner, opening.runtime_owner);
   return {
     opening,
+    attestation: {
+      inventory: (await sample.providers.verifiedApplication()).storeInventory,
+      deployment: await sample.providers.verifiedDeployment(),
+      release: sample.release.artifactSha256,
+      installed: JSON.parse(readFileSync(join(sample.target, "build-manifest.json"), "utf8")).artifact_sha256,
+    },
     send: async (child, selection) => {
       sample.providers.startAdapter = () => child;
       const result = await sample.open().handoff(selection);
