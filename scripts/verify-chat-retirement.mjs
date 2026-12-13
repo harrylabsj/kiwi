@@ -43,7 +43,7 @@ const baseline = "ae38aa2871980b955c83e5db2776773dc143c0dd";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
 if (args.length && !(args.length === 2 && ["--history", "--cloud-tgz"].includes(args[0])))
-  throw Error("Optional: --history original-git-repo OR --cloud-tgz original-0.12.43.tgz");
+  throw Error("Optional: --history original-git-repo OR --cloud-tgz <0.12.43 or 0.12.48 npm archive>");
 const published = args[0] === "--cloud-tgz";
 // Keep disposable store data on a persistent volume, as required by the cloud
 // runtime. Isolate the published program from the checkout's node_modules.
@@ -805,13 +805,13 @@ async function prepareBaseline() {
     target: "node22",
     format: "esm",
   });
-  return { source: "historical_sources", source_commit: baseline };
+  return { source: "historical_sources", version: read(join(old, "package.json")).version, source_commit: baseline };
 }
 
 async function rehearse() {
   for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
   const baselineProgram = await prepareBaseline();
-  console.log("PASS prepared 0.12.43 baseline", baselineProgram.source);
+  console.log("PASS prepared", baselineProgram.version, "baseline", baselineProgram.source);
   const weixin = await verifyWeixinContinuity({ old, root, scratch, load });
   const { writeAdminCredentials } = await load(old, "auth/merchant-sessions");
   writeAdminCredentials(data, { principalId: actor, merchantId: owner, password });
@@ -1820,7 +1820,7 @@ async function rehearse() {
   assert.equal(unexpectedWrites, 0);
   console.log(
     JSON.stringify({
-      baseline: "0.12.43",
+      baseline: baselineProgram.version,
       baseline_program: baselineProgram,
       weixin,
       weixin_cutover: weixinCutover,
@@ -1832,7 +1832,7 @@ async function rehearse() {
       linked_approvals:{original_requests:5,operator_requests:2,signatures:9,feed_events:2,revoked_operator_held:true,receipt_after_upgrade:true,restart_verified:true,rollback_verified:true,clock_held:true},
       promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},
       resume_decision: {...resumeDecision,rollback_verified:true},
-      commit: baseline,
+      commit: baselineProgram.source_commit,
       candidate: read(join(root, "package.json")).version,
       sku_count: 2,
       storage_preserved: true,

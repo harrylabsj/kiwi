@@ -30,7 +30,16 @@ type Info = {
   uncertain_rows?: number[];
   unsent_rows?: number[];
 };
-type Work = { preview?: boolean; job?: Journal; committing?: boolean };
+type Work = { preview?: boolean; job?: Journal; committing?: boolean; indexScope?: string };
+
+// Releases through 0.12.48 keyed recent indices by the verified binding only.
+// Newer owner-scoped operations append the actor ID to the exact same tuple.
+export function listingScopeKey(binding: FileListingPreview["binding"], actorId?: string): string {
+  const fields = [binding.merchant_id, binding.agent_id, binding.binding_id, binding.key_id, binding.runtime_origin];
+  check(fields.every(value => typeof value === "string" && value.length > 0));
+  if (actorId !== undefined) fields.push(actorId);
+  return sha256Hex(JSON.stringify(fields));
+}
 type Receipt = {
   schema_version: string;
   draft_id: string;
@@ -195,8 +204,12 @@ function scan(input: Options | (Omit<Options, "scope" | "tableDigest"> & {scope:
         receiptIds.add(id);
       } else if (/^recent-[0-9a-f]{64}\.json(\.preview)?$/.test(name)) {
         const id = read<string>(join(receipts, name));
-        if (name.endsWith(".preview")) include(id).preview = true;
-        else include(id).committing = true;
+        const task = include(id);
+        const indexScope = name.slice("recent-".length, "recent-".length + 64);
+        check(task.indexScope === undefined || task.indexScope === indexScope);
+        task.indexScope = indexScope;
+        if (name.endsWith(".preview")) task.preview = true;
+        else task.committing = true;
       } else if (!name.endsWith(".check")) throw Error("Incomplete receipt directory");
     });
   }
@@ -212,7 +225,11 @@ function scan(input: Options | (Omit<Options, "scope" | "tableDigest"> & {scope:
   if (work.size) check(directory(join(root, "drafts")));
   for (const [id, task] of work) {
     const draft = input.draft(id);
-    const legacy = draft.scope_id === undefined && !task.job && (offline || !task.committing);
+    const legacy = draft.scope_id === undefined && !task.job;
+    // The live draft reader also verifies that all five fields belong to the
+    // current store. An index cannot confer ownership or settle a publication.
+    if (task.indexScope !== undefined)
+      check(task.indexScope === (legacy ? listingScopeKey(draft.binding) : draft.scope_id));
     check(
       (legacy || matches(draft.scope_id)) &&
         draft.items.length &&
