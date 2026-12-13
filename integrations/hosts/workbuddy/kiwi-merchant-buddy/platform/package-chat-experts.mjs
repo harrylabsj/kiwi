@@ -15,7 +15,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createChatPreview, createChatPilot, renderPlatformChat } from "./chat-pilot.mjs";
-import { roles, lead, candidateVersion, buildMarketCandidate } from "./chat-experts.mjs";
+import { roles, lead, candidateVersion, buildMarketCandidate, teamCoordinator } from "./chat-experts.mjs";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const adapter = resolve(root, "../../kiwi-merchant-instance-stdio");
@@ -159,12 +159,12 @@ function buildPlugin(spec, stage, out, store) {
       "displayName: " + JSON.stringify(member?.name ?? manifest.displayName),
       "profession: " + JSON.stringify(member?.profession ?? manifest.profession),
       "avatar: " + avatar,
-      "skills:",
-      ...role.skills.map((skill) => "  - " + skill),
+      ...(role === lead ? [] : ["skills:", ...role.skills.map((skill) => "  - " + skill)]),
       "---",
     ];
     const name = member?.name.zh ?? manifest.displayName.zh;
-    add(dir, "agents/" + id + ".md", [...header, "", "# " + name, "", role.prompt, ""].join("\n"));
+    const prompt = role === lead ? teamCoordinator(manifest) : role.prompt;
+    add(dir, "agents/" + id + ".md", [...header, "", "# " + name, "", prompt, ""].join("\n"));
   }
   for (const [image, id] of avatars) {
     if (!/^avatars\/[\w-]+\.png$/.test(image)) throw Error("头像引用不合法");
