@@ -12,7 +12,7 @@ import {
   renderPlatformChat,
   supersededSkills,
 } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
-import { buildMarketCandidate } from "../kiwi-merchant-buddy/platform/chat-experts.mjs";
+import { buildMarketCandidate, teamCoordinator } from "../kiwi-merchant-buddy/platform/chat-experts.mjs";
 import { singleSheetXlsx } from "../../../../dist/fs/office-xml.js";
 import { buildChatExperts, validateChatCard } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
 const root = fileURLToPath(new URL("../kiwi-merchant-buddy/platform/", import.meta.url));
@@ -202,6 +202,22 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         }
       }
       if (manifest.expertType === "team") {
+        const leadPath = "./agents/" + manifest.teamInfo.leadAgent + ".md";
+        const coordinator = readFileSync(join(dir, leadPath), "utf8");
+        assert.doesNotMatch(coordinator, /^skills:|scripts\/merchant|publish-excel/m);
+        assert.match(coordinator, /TeamCreate.*subagent_type.*SendMessage/);
+        assert.match(coordinator, /开店加上架只交开通顾问/);
+        assert.match(coordinator, /单独查表只交报价助理/);
+        for (const id of manifest.teamInfo.memberAgents) {
+          assert.equal(coordinator.split("- " + id + "（").length, 2);
+          assert.ok(manifest.agents.includes("./agents/" + id + ".md"));
+        }
+        const wrong = structuredClone(manifest);
+        wrong.members.find(m => m.role === "member").role = "lead";
+        assert.throws(() => teamCoordinator(wrong), /不匹配/);
+        const missing = structuredClone(manifest);
+        missing.teamInfo.memberAgents[0] = "unknown-agent";
+        assert.throws(() => teamCoordinator(missing), /不匹配/);
         for (const member of manifest.members) assert.ok(existsSync(join(dir, member.avatar)));
         for (const name of ["setting.json", "settings.json"])
           assert.equal(read(join(dir, name)).agent, manifest.agentName);
