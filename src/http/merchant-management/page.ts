@@ -2737,9 +2737,9 @@ ${collectionView}
             '<select id="pf-hr"><option value="">不修改</option><option value="set">按左侧勾选设置</option></select></td></tr>' +
             "</table>" +
             '<div class="row" style="margin-top:8px"><button class="act primary" onclick="draftPolicyForm()">生成规则草稿</button>' +
-            '<span class="muted">促销与库存来源等复杂字段仍用下方高级模式。</span></div><div id="polformresult"></div></div>' +
+            '<span class="muted">促销等复杂字段仍用下方高级模式。</span></div><div id="polformresult"></div></div>' +
             '<div class="card"><h2>高级：JSON patch 模式</h2>' +
-            '<p class="muted">仅用于促销、库存来源等无法用上表表达的完整 patch；字段名以策略 schema 文档为准，不在页面枚举。</p>' +
+            '<p class="muted">仅用于促销等无法用上表表达的完整 patch。文件商品店按本店商品表核对库存，修改来源文字不会接通外部仓库。</p>' +
             '<textarea id="patch" rows="8" aria-label="高级规则 JSON patch"></textarea>' +
             '<div class="row" style="margin-top:8px"><button class="act" onclick="draftPolicy()">保存草稿</button>' +
             '<span class="muted">保存后生成草稿摘要，再点提交才生效。</span></div><div id="polresult"></div></div>'

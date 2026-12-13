@@ -694,9 +694,15 @@ async function verifyBuyer(sku, manual = false, amount = 2990) {
   const result = await client.sendMessage(envelopeToMessage(envelope));
   const reply = JSON.stringify(result);
   assert.equal(requests(), prior + 1);
+  if (amount === null) {
+    assertPrivateValuesAbsent(reply);
+    assert.match(reply, /暂时无法从商品源确认|could not confirm SKU/);
+    assert.doesNotMatch(reply.replace(/T\d\d:\d\d:\d\d\.\d{3}Z/g, ""), /29\.9|amount_minor|unit_price/);
+    return;
+  }
   if (manual) {
     assertPrivateValuesAbsent(reply);
-    assert.doesNotMatch(reply, /29\.9|amount_minor|unit_price/);
+    assert.doesNotMatch(reply.replace(/T\d\d:\d\d:\d\d\.\d{3}Z/g, ""), /29\.9|amount_minor|unit_price/);
     assert.match(reply, /本店已关闭自动报价/);
     if (process.argv.includes("--no-quote-queue")) {
       assert.match(reply, /本次未登记待办/);
@@ -1988,6 +1994,18 @@ async function run() {
       inquiry:sent.inquiry,reply_observed:sent.reply_observed,restart_receipt:true,unchanged_products:true,...counts()}));
     return;
   }
+  if (process.argv.includes("--inventory")) {
+    const {verifyInventory}=await import("./fixtures/inventory-check.mjs");
+    const inventory=await verifyInventory({root,state,table,args,env,counts,stop,start,verifyBuyer});
+    if (installedReport) {
+      await stop();
+      assert.equal(installedReport.starts, installedReport.shutdowns);
+      assert.ok(installedReport.starts >= 2);
+    }
+    console.log(JSON.stringify({result:"PASS",inventory,...counts(),
+      ...(installedReport?{installed_runtime:installedReport}:{})}));
+    return;
+  }
   if (process.argv.includes("--staff-check")) {
     const before = counts();
     const check = spawn(process.execPath, [...args, "staff-check"], {
@@ -2185,7 +2203,7 @@ try {
     error.name,
     error.stack
       .split("\n")
-      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("bulk-rule.mjs:"))
+      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
       .slice(0, 2),
     {
       ...(installedRuntime

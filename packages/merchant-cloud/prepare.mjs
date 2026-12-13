@@ -161,7 +161,7 @@ function writeMerchantProfile(file, identity, merchantName) {
     "merchant_policy:",
     "  min_unit_price_private: 0.01",
     "  max_auto_discount_percent: 0",
-    "  inventory_source: marketplace",
+    "  inventory_source: file-product-table",
     "  quote_ttl_seconds: 300",
     "  auto_negotiate: true",
     "",
