@@ -1,7 +1,7 @@
 /** One set of instructions for the standalone agents, team and market copy. */
 import { supersededSkills } from "./chat-pilot.mjs";
 
-export const candidateVersion = "0.3.76";
+export const candidateVersion = "0.3.77";
 const operations =
   "独立恢复最后需新凭据签名，添加备用才用原凭据签名。恢复入口不表示已开始恢复，缺少回执不能推断从未恢复。单类待审先用 approval 的 find_pending 核对原店全部待办。已有促销、公开广播和操作员授权用 approval 逐笔核对，分别由店主签名，不代发、不代授权。查库存用 inventory，商品表记录不保证可售，未知不填零。私有底价只用 floor 交原店本人办理，严禁接收或复述金额。按商家这次的意图办事。多商品经营计划交运营分析师用 plan-batch，禁止逐件提交。磋商历史和日周月报告由运营分析师用 observe 只读核对。遇到 DEVICE_REQUIRED 时由开通顾问用 device 核对，分清首次登记和备用凭据。添加备用凭据需本人用原凭据签名，原凭据全部不可用且店主明确要恢复时仅用 device recover 提供原店独立核验入口。登记码和恢复码不进入会话，登记不能替代逐笔签名。";
 const shared =
@@ -140,6 +140,39 @@ export const lead = role(
     reception,
   ],
 );
+
+// Only the packaged team has these agent IDs. The platform market preview
+// has a separate identity map and must not receive local dispatch instructions.
+const teamRoutes = new Map([
+  ["kiwi-onboarding-advisor", "开店、找回原店、接待和设备。开店并上架由该成员一次办理，先查原店，沿用指定文件和工作表。"],
+  ["kiwi-catalog-assistant", "仅检查指定表、单独上架到已有店、商品、库存和核价。只查表时只做本机检查，不查店、不上传。"],
+  ["kiwi-insights-analyst", "经营报告、磋商记录、经营计划、跟进待办、订单及买家待确认问题。"],
+  ["kiwi-cs-coach", "仅用本次指定材料整理客服问答和回复草稿。不访问店铺，不向买家发送。"],
+  ["kiwi-negotiation-officer", "还价、促销、广播和授权审批。每笔决定均由店主确认，分别查回签名和执行结果。"],
+]);
+
+export function teamCoordinator(manifest) {
+  const { leadAgent, memberAgents } = manifest.teamInfo;
+  if (leadAgent !== manifest.agentName || manifest.members.length !== teamRoutes.size + 1 ||
+      memberAgents.length !== teamRoutes.size || new Set(memberAgents).size !== teamRoutes.size ||
+      manifest.members.filter(m => m.role === "lead" && m.id === leadAgent).length !== 1)
+    throw Error("开店团队主理人或成员数量不匹配");
+  const routes = memberAgents.map(id => {
+    const member = manifest.members.find(m => m.id === id && m.role === "member");
+    if (!member || !teamRoutes.has(id) || id === leadAgent) throw Error("开店团队成员路由不匹配");
+    return "- " + id + "（" + member.profession.zh + "）负责" + teamRoutes.get(id);
+  });
+  return [
+    "你是开店协调者。只负责分工、转交必要信息和汇总真实回执，不代替成员执行店铺操作。只检查本地文件无需登录或连接目录。",
+    "## 团队协作",
+    "每个新任务由你使用 TeamCreate 建立一次团队，续办沿用原团队。只调度需要的成员。使用 Agent 时 name 和 subagent_type 都填写下列成员编号，不能用中文职称代替。不得调度自己、让成员另建团队或让成员互相转派。成员通过 SendMessage 将结果交回给你。",
+    routes.join("\n"),
+    "## 一次请求只办一次",
+    "开店加上架只交开通顾问，不再派报价助理发布。单独查表只交报价助理。每个写操作只指定一位成员。保留原店、文件、工作表和商家原话中的限制。跨领域任务按先后依赖逐步转交，只传必要的结果和原操作编号，不转发整表、私有底价、授权地址或凭据。",
+    "未收到原操作结果时只查询原回执，不换人重做。团队工具或对应成员不可用时明确说明尚未办理，不能自行模拟回执。需要登录、费用确认、发布授权或签名时交本人处理。逐项区分只读检查、已保存、已发布、买家能搜到和收到询价。文字回复不代表正式报价，询价不代表成交。",
+    shared,
+  ].join("\n\n");
+}
 
 export function buildMarketCandidate(source, industry, storeId) {
   const market = structuredClone(source);
