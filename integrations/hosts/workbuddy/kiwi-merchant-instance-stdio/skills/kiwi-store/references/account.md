@@ -15,6 +15,8 @@
 
 ## 旧店切换前核对商品
 
+若 store 返回 approval_in_progress，保留原入口，先核对尚未完成的设备登记或本人确认。approval_recovery_required 表示无法确认本店原审批凭据仍可用，按接待与审批说明核对恢复条件。不能自动更换设备、清空待办或强制切换。完成本人操作后须重新核对桌面读取和实际入口。
+
 店主明确要核对原店迁移条件或确认整份商品能否从会话读取时，先查 store。新店或已经切换的店铺不重复迁移。只有原店已授权且在试点范围内，才在本机执行 `node scripts/merchant.mjs verify-migration`，不加参数，不要索取地址、编号、口令、凭据或另一份 Excel。
 
 - verified 仅说明已完整核对 products_checked 件商品，未更改商品或切换入口。后续实际入口以重新查询 store 的 entry_mode 为准。desktop_read_required 表示还需要核对，不代表丢失了原店商品。

@@ -79,6 +79,44 @@ export function pilotCollectionRevision(db:DatabaseSync,owner:string,principal:s
   return proof?.state==="enabled" && proof.version===pin ? pin : undefined;
 }
 
+// Preserve the legacy entry if a store lost its signing authority. A store
+// that never enrolled a credential may still open without an extra device step.
+function approvalDeviceHold(db:DatabaseSync,merchant:string,actor:string,origin:string,now:number) {
+  const keys=db.prepare(
+    "SELECT credential_id,rp_id,origin,public_key_pem,sign_count,revoked_at FROM workbench_webauthn_credentials WHERE merchant_id=? AND actor_id=?"
+  ).all(merchant,actor);
+  const active=keys.filter(k=>k.revoked_at===null);
+  if (!active.length && (keys.length || db.prepare(
+    "SELECT 1 FROM workbench_webauthn_registrations WHERE merchant_id=? AND actor_id=? AND used_at IS NOT NULL LIMIT 1"
+  ).get(merchant,actor) || db.prepare(
+    "SELECT 1 FROM workbench_approval_decisions WHERE merchant_id=? AND actor_id=? LIMIT 1"
+  ).get(merchant,actor))) return "approval_recovery_required";
+  for(const key of active){
+    if(key.origin!==origin || key.rp_id!==new URL(origin).hostname ||
+       typeof key.credential_id!=="string" || !key.credential_id ||
+       typeof key.sign_count!=="number" || !Number.isSafeInteger(key.sign_count) || key.sign_count<0 ||
+       typeof key.public_key_pem!=="string") return "approval_recovery_required";
+    try{
+      const publicKey=createPublicKey(key.public_key_pem);
+      if(publicKey.asymmetricKeyType!=="ec" || publicKey.asymmetricKeyDetails?.namedCurve!=="prime256v1")
+        return "approval_recovery_required";
+    }catch{return "approval_recovery_required";}
+  }
+  // An older, unsigned page is obsolete once that exact generation has a
+  // decision. Never block forever on expired or superseded pages.
+  const open=db.prepare(`SELECT expires_at FROM workbench_webauthn_registrations
+    WHERE merchant_id=? AND actor_id=? AND used_at IS NULL
+    UNION ALL SELECT r.expires_at FROM workbench_confirmation_requests r
+    WHERE r.merchant_id=? AND r.consumed_at IS NULL AND NOT EXISTS (
+      SELECT 1 FROM workbench_approval_decisions d WHERE d.merchant_id=r.merchant_id
+        AND d.candidate_id=r.candidate_id AND d.approval_generation=r.approval_generation)`).all(merchant,actor,merchant);
+  for(const row of open){
+    const until=Date.parse(String(row.expires_at));
+    if(!Number.isFinite(until))return "check_unavailable";
+    if(until>now)return "approval_in_progress";
+  }
+}
+
 type Options = {
   config: CloudRuntimeConfig;
   owner: string;
@@ -146,37 +184,48 @@ export async function evaluateChatPilot(input: Options) {
       const version=input.collection();
       return !!version && proof.state==="enabled" && version===proof.version;
     };
-    if(!channelsReady())return "protected_channel_in_use";
-    if (
-      input.pending() > 0 ||
-      db
-        .prepare(
-          "SELECT 1 FROM workbench_approval_outbox WHERE merchant_id=? AND status IN ('pending','leased') LIMIT 1",
-        )
-        .get(owner)
-    )
-      return "pending_approval";
-    if (
-      db
-        .prepare(
-          "SELECT 1 FROM merchant_management_operations WHERE merchant_id=? AND status IN ('accepted','running','unknown') LIMIT 1",
-        )
-        .get(owner) ||
-      db
-        .prepare(
-          "SELECT 1 FROM workbench_approval_operations WHERE merchant_id=? AND status IN ('accepted','running','unknown') LIMIT 1",
-        )
-        .get(owner) ||
-      db
-        .prepare(
-          "SELECT 1 FROM workbench_reconciliation_jobs WHERE merchant_id=? AND status<>'completed' LIMIT 1",
-        )
-        .get(owner)
-    )
-      return "pending_reconciliation";
     const now = input.now ?? Date.now;
-    if(!desktopGrants({dir:config.dataDir,owner,principal,now},!!input.collection||!!input.weixin).size)
-      return "desktop_authorization_required";
+    // Repeat the local checks after network I/O. The desktop grant and
+    // approval database can change while the original publication is checked.
+    const localHold = () => {
+      if (input.state !== "OPERATING") return "service_not_operating";
+      if (!channelsReady()) return "protected_channel_in_use";
+      const pending = input.pending();
+      if (!Number.isSafeInteger(pending) || pending < 0) return "check_unavailable";
+      if (
+        pending > 0 ||
+        db
+          .prepare(
+            "SELECT 1 FROM workbench_approval_outbox WHERE merchant_id=? AND status IN ('pending','leased') LIMIT 1",
+          )
+          .get(owner)
+      )
+        return "pending_approval";
+      if (
+        db
+          .prepare(
+            "SELECT 1 FROM merchant_management_operations WHERE merchant_id=? AND status IN ('accepted','running','unknown') LIMIT 1",
+          )
+          .get(owner) ||
+        db
+          .prepare(
+            "SELECT 1 FROM workbench_approval_operations WHERE merchant_id=? AND status IN ('accepted','running','unknown') LIMIT 1",
+          )
+          .get(owner) ||
+        db
+          .prepare(
+            "SELECT 1 FROM workbench_reconciliation_jobs WHERE merchant_id=? AND status<>'completed' LIMIT 1",
+          )
+          .get(owner)
+      )
+        return "pending_reconciliation";
+      const deviceHold = approvalDeviceHold(db,owner,principal,config.publicOrigin,now());
+      if(deviceHold) return deviceHold;
+      if (!desktopGrants({dir:config.dataDir,owner,principal,now},!!input.collection||!!input.weixin).size)
+        return "desktop_authorization_required";
+    };
+    const initial=localHold();
+    if(initial)return initial;
     const active = await input.binding();
     if (
       !active?.cardRevision ||
@@ -193,8 +242,9 @@ export async function evaluateChatPilot(input: Options) {
     if(review.status==="pending")return "pending_publication";
     if(review.status!=="clear"||review.pending_batches!==0||review.open_previews!==0||
       review.uncertain_items!==0||review.unsent_items!==0)return "publication_check_unavailable";
-    if (Date.parse(active.expiresAt) <= now()) return "binding_not_verified";
-    if(!channelsReady())return "protected_channel_in_use";
+    if (Date.parse(active.expiresAt) <= now() || active.merchantId!==input.catalogMerchant()) return "binding_not_verified";
+    const changed=localHold();
+    if(changed)return changed;
     if(!input.desktopReadVerified(active))return "desktop_read_required";
     return "enabled";
   } catch {
