@@ -981,6 +981,8 @@ function mountRuntimeUpgrade(sequence) {
       bootstrap_required: "首次授权码无效，请向部署者核对。",
       account_mismatch: "当前 WorkBuddy 账号与本店绑定的账号不符。",
       binding_mismatch: "当前商家身份与已登记的升级授权不符。",
+      UPGRADE_APPROVAL_PENDING: "本店还有待签名或未核实的操作，请先核对原申请。不要重复提交或清空待办。",
+      UPGRADE_APPROVAL_STATE_UNVERIFIED: "暂时无法核实本店审批状态，请保留原版本。",
       UPGRADE_BUSY: "本店已有升级在进行，请查询原操作。",
       OPERATION_NOT_PREPARED: "升级状态已变化，请重新查询。"
     };

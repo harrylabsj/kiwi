@@ -437,3 +437,40 @@ describe("cloud managed upgrade supervisor", () => {
     });
   }, 12_000);
 });
+
+it("preserves a prepared release while signing and avoids booting an older release over a pending operation",async()=>{
+ const instance=await createScenario();
+ await instance.addBundle("1.0.0");await instance.addBundle("2.0.0");
+ const parent=instance.launch("2.0.0");
+ const db=new DatabaseSync(path.join(instance.root,"state.sqlite"));
+ try{
+   const id=await instance.prepare();
+   expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_APPROVAL_STATE_UNVERIFIED"});
+   db.exec(`CREATE TABLE action_candidates(status TEXT,expires_at TEXT);
+   CREATE TABLE workbench_webauthn_registrations(used_at TEXT,expires_at TEXT);
+   CREATE TABLE workbench_confirmation_requests(merchant_id TEXT,candidate_id TEXT,approval_generation INTEGER,consumed_at TEXT,expires_at TEXT);
+   CREATE TABLE workbench_approval_decisions(merchant_id TEXT,candidate_id TEXT,approval_generation INTEGER);
+   CREATE TABLE workbench_approval_outbox(status TEXT);
+   CREATE TABLE workbench_approval_operations(status TEXT);
+   CREATE TABLE merchant_management_operations(status TEXT);
+   CREATE TABLE workbench_reconciliation_jobs(status TEXT);
+   INSERT INTO action_candidates VALUES('pending_approval','2099-01-01T00:00:00Z');`);
+   expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_APPROVAL_PENDING"});
+   expect((await instance.status(id)).operation?.state).toBe("prepared");
+   db.exec("UPDATE action_candidates SET status='rejected'");
+   await instance.request("apply",id);
+   await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="succeeded");
+   const identity=()=>instance.request("identity") as Promise<{pid:number;version:string}>;
+   const before=await identity();
+   db.exec("INSERT INTO workbench_approval_operations VALUES('unknown')");
+   await instance.request("crash");
+   const after=await instance.waitFor(identity,v=>v.pid!==before.pid);
+   expect(after.version).toBe("2.0.0");
+   expect((await instance.status(id)).operation?.state).toBe("succeeded");
+   expect(db.prepare("SELECT status FROM workbench_approval_operations").get()?.status).toBe("unknown");
+   db.exec("UPDATE workbench_approval_operations SET status='succeeded'");
+   await instance.request("crash");
+   const restored=await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="rolled_back");
+   expect(restored.runtimeVersion).toBe("1.0.0");
+ }finally{db.close();await stop(parent);}
+},16000);

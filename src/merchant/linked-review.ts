@@ -16,6 +16,8 @@ type Context = {
   clock: Pick<ClockSafetyStore, "assertTimeSensitiveWritesAllowed">;
   approvedPromotion: (candidate: string, operation: string) => boolean;
   now?: () => number;
+  /** Only the committed outbox may resume an approved, still unclaimed operation. */
+  resumingApproval?: boolean;
 };
 const text = (value: unknown, limit: number, multiline = false): value is string =>
   typeof value === "string" &&
@@ -68,7 +70,7 @@ export function linkedReview(c: WriteApprovalCandidate, ctx: Context) {
     !ctx.actor ||
     !ctx.merchant ||
     c.principal_id !== ctx.actor ||
-    c.status !== "pending_approval" ||
+    (c.status !== "pending_approval" && !(ctx.resumingApproval && c.status === "approved")) ||
     !(Date.parse(c.expires_at) > now) ||
     contentHash(a) !== c.arguments_hash ||
     contentHash(c.preconditions) !== c.preconditions_hash
