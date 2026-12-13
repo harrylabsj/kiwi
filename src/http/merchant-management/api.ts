@@ -257,6 +257,7 @@ export interface MerchantManagementApiOptions {
   merchantId: string;
   merchantName?: string;
   merchantNameNeedsUpdate?: boolean;
+  privateFloor?:ReturnType<typeof import("../../cloud/private-floor.js").createPrivateFloor>;
   orderCorrection?:OrderCorrectionAccess;
   displayReview?: {
     owner: string;
@@ -1956,6 +1957,26 @@ export function createMerchantManagementApiHandler(
         if (error instanceof ManagementError) throw error;
         throw new ManagementError("unavailable", "本店商品资料或规则暂不可读取。");
       }
+      return;
+    }
+    if (rest === "/policy/private-floor") {
+      const floor=options.privateFloor;
+      if(!floor||singleHeader(req,"origin")!==floor.origin)
+        throw new ManagementError("forbidden","请在原店本人页核对报价规则。");
+      const auth=requireActor(req);
+      assertWriteGuards(req,auth.sessionId);
+      authorizeOrThrow(auth.ctx,"policy:draft");
+      const current=()=>{
+        const live=requireActor(req);
+        return live.sessionId===auth.sessionId&&live.ctx.authMethod==="admin-session"&&live.ctx.role==="owner"&&
+          live.ctx.actorId===floor.owner&&live.ctx.merchantId===options.merchantId&&live.ctx.generation===auth.ctx.generation;
+      };
+      if(!current())throw new ManagementError("forbidden","仅原店店主可以更改私有规则。");
+      const body=requireObject(await readJsonBody(req,2048),"input");
+      const binding=await floor.binding().catch(()=>undefined);
+      if(!binding)throw new ManagementError("unavailable","暂时无法核实原店。");
+      const login=createHmac("sha256",csrfKey).update(JSON.stringify(["floor",auth.sessionId,auth.ctx.generation,floor.owner,options.merchantId])).digest("hex");
+      writeJson(res,200,floor.review(body,binding,login,current),{"x-request-id":requestId});
       return;
     }
     if (rest === "/orders/manual-correction") {

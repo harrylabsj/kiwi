@@ -20,6 +20,7 @@ export async function verifyBulkRule({
   start,
   extendOwner,
   verifyBuyer,
+  privateFloor,
 }) {
   const file = join(state, "products.json"),
     products = readFileSync(file);
@@ -80,16 +81,41 @@ export async function verifyBulkRule({
     basePolicy: {},
   });
   const quotes = [];
+  const floorUpdate=async mode=>{
+    const target=await command({action:"manage",scope:"product",sku},"floor");
+    assert.equal(target.status,"awaiting_owner");
+    const request_id=target.request_id;
+    const view=await privateFloor({action:"inspect",request_id});
+    assert.equal(view.sku,sku);
+    assert.equal(view.configured,mode==="clear");
+    const input={request_id,mode,...(mode==="set"?{amount:"27.77"}:{})};
+    const preview=await privateFloor({...input,action:"preview",snapshot:view.snapshot});
+    assert.equal(preview.status,"preview");
+    const confirmed=await privateFloor({...input,action:"confirm",snapshot:preview.snapshot});
+    assert.equal(confirmed.status,"applied");
+    const receipt=await command({action:"receipt",request_id},"floor");
+    assert.deepEqual(receipt,{status:"applied",changed_since:false});
+    const readBack=await command(read);
+    assert.deepEqual(readBack.rule,trial.after);
+    if(mode==="set"){
+      assert.ok(policy.current().policy.price_floors[sku]===27.77);
+      await stop();
+      await start();
+      assert.deepEqual(await command({action:"receipt",request_id},"floor"),receipt);
+    }else assert.equal(policy.current().policy.price_floors?.[sku],undefined);
+  };
   // A configured SKU cap and positive private floor route sub-boundary
   // requests to approval. Use distinct negotiations for each offered price.
   assert.equal(policy.current().version, restored.version);
-  for (const [value, bid] of [
+  for (const [value, bid, change] of [
     [9, 2691],
     [9, 2841],
     [10, 2691],
     [11, 2691],
+    ...(privateFloor?[[10,2691,"set"],[10,2691,"clear"]]:[]),
   ]) {
-    const attempt = value + "_" + bid;
+    if(change)await floorUpdate(change);
+    const attempt = value + "_" + bid + (change??"");
     const handler = createMerchantHandler({
       productSource: source.source,
       ledger: new LedgerStore({ dir: join(root, "bulk-ledger-" + attempt), now }),
@@ -117,6 +143,7 @@ export async function verifyBulkRule({
         taskId: "task_" + id,
         senderIdentity: "buyer:local-fixture",
       });
+      assert.doesNotMatch(JSON.stringify(result),/:"?(?:27\.77|2777)"?[,}]|price_floors|min_unit_price_private|floor_minor/);
       if (result.kind === "declined") return { declined: result.reasonCode };
       return result.message?.parts[0]?.data.knp_envelope.payload;
     };
@@ -131,7 +158,7 @@ export async function verifyBulkRule({
       },
     });
     const base = price(counter?.base_terms);
-    if (value === 9 && bid === 2691) {
+    if ((value === 9 && bid === 2691)||change==="set") {
       assert.equal(counter?.declined, "approval_required");
       quotes.push({ quantity: value, bid_minor: bid, decision: "approval_required" });
       continue;
@@ -157,6 +184,8 @@ export async function verifyBulkRule({
   await verifyBuyer(sku);
   assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 1 });
   return {
+    ...(privateFloor?{private_rule:{applied:true,receipt_after_restart:true,blocked_low_counter:true,
+      no_private_amount_in_result:true,clear_restored_ordinary_rules:true}}:{}),
     ordinary_grant_cannot_apply: true,
     ordinary_percent: 5,
     bulk_percent: 10,

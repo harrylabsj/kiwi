@@ -476,3 +476,64 @@ it("人工订单更正仅在原店精确页面预览后确认，预览和返回�
  expect(actions).toEqual(["inspect","preview","preview","confirm"]);
  expect(field("status").textContent).toContain("更正已保存");
 });
+
+it("私有底价页面需两次一致输入及明确确认，进入页面和返回修改都不保存",async()=>{
+ const ref="fl_"+"a".repeat(48);
+ const path="/merchant/trusted/review?floor="+ref;
+ for(const wrong of [path+"&amount=11",path+"&next=external",path.slice(0,-1),path+"&floor="+ref])
+   expect((await fetch(base+wrong)).status).toBe(404);
+ const response=await fetch(base+path);
+ expect(response.status).toBe(200);
+ expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+ const html=await response.text();
+ expect(html).not.toMatch(/innerHTML|localStorage|postMessage|price_floors|min_unit_price_private/);
+ expect(html).not.toContain(ref);
+ expect(html.match(/type="password"/g)).toHaveLength(2);
+ const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+ type Node={value:string;checked:boolean;disabled:boolean;hidden:boolean;textContent:string;
+  onclick?:()=>Promise<void>;onchange?:()=>void};
+ const nodes=new Map<string,Node>();
+ const el=(key:string)=>{
+  if(!nodes.has(key))nodes.set(key,{value:"",checked:false,disabled:false,hidden:false,textContent:""});
+  return nodes.get(key)!;
+ };
+ const calls:string[]=[];
+ const summary={scope:"product",sku:"A",title:"<a>product</a>",default_configured:true,configured:true,affected:1,overrides:0};
+ script.runInNewContext({window:{},location:new URL(base+path),URLSearchParams,
+   document:{getElementById:el},fetch:async(url:string,init?:{body:string})=>{
+     if(url.endsWith("/session"))return Response.json({csrf_token:"fixed"});
+     expect(url).toBe("/merchant/api/v1/policy/private-floor");
+     const body=JSON.parse(init!.body);
+     expect(body.request_id).toBe(ref);calls.push(body.action);
+     if(body.action==="inspect")return Response.json({...summary,status:"review",expires_at:new Date(Date.now()+300000).toISOString(),snapshot:"start"});
+     if(body.mode==="set")expect(body.amount).toBe("19.37");
+     else expect(body).not.toHaveProperty("amount");
+     if(body.action==="preview"){
+       expect(body.snapshot).toBe("start");
+       return Response.json({...summary,status:"preview",snapshot:"check",mode:body.mode});
+     }
+     expect(body.snapshot).toBe("check");
+     return Response.json({status:"applied"});
+   }});
+ await new Promise(resolve=>setImmediate(resolve));
+ expect(calls).toEqual(["inspect"]);
+ expect(el("scope").textContent).toContain("<a>product</a>");
+ el("value").value="19.37";el("repeat").value="19.36";
+ await el("review").onclick!();
+ expect(calls).toEqual(["inspect"]);
+ el("repeat").value="19.37";
+ await el("review").onclick!();
+ expect(calls).toEqual(["inspect","preview"]);
+ expect(el("value").value+el("repeat").value).toBe("");
+ expect([...nodes.values()].map(n=>n.textContent).join("")).not.toContain("19.37");
+ await el("back").onclick!();
+ await el("save").onclick!();
+ expect(calls).toHaveLength(2);
+ el("clear").checked=true;el("clear").onchange!();
+ await el("review").onclick!();
+ expect(el("effect").textContent).toContain("按全店默认底价");
+ await el("save").onclick!();
+ await el("save").onclick!();
+ expect(calls).toEqual(["inspect","preview","preview","confirm"]);
+ expect(el("status").textContent).toContain("已保存");
+});
