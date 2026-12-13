@@ -11,6 +11,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { PassThrough } from "node:stream";
+import { createOpeningHost } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
 import { readAdapterReceipt } from "../kiwi-merchant-instance-stdio/opening-result.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -163,6 +164,7 @@ test("withhold desktop access on mismatched or incomplete deployment evidence", 
   for (const change of [
     { ready: false },
     { reused: false },
+    { version: "0.12.43" },
     { appId: "other" },
     { origin: "https://renamed.app.workbuddy.host" },
     { digest: "sha256:" + "0".repeat(64) },
@@ -972,4 +974,71 @@ test("private result requires one complete bounded JSON line and a consistent ex
     assert.deepEqual(await read(text,code),{status:"unknown",code:"CHECK_ORIGINAL_RECEIPT"});
   }
   assert.throws(()=>readAdapterReceipt({stdout:null}));
+});
+
+test("an empty current task or an incomplete account view cannot open a second store",async()=>{
+  const f=await fixture(),workbook=exampleWorkbook(f);
+  const base={scope:"account",accountScope:f.app.accountScope,complete:true,existingStores:0};
+  let approvals=0;
+  f.providers.authorizePublication=async()=>{approvals++;return true};
+  for(const [source,code] of [
+    [undefined,"ACCOUNT_STORES_UNVERIFIED"],
+    [{...base,scope:"task"},"ACCOUNT_STORES_UNVERIFIED"],
+    [{...base,complete:false},"ACCOUNT_STORES_UNVERIFIED"],
+    [{...base,accountScope:"sha256:"+"b".repeat(64)},"ACCOUNT_STORES_UNVERIFIED"],
+    [{...base,existingStores:null},"ACCOUNT_STORES_UNVERIFIED"],
+    [{...base,existingStores:1},"EXISTING_STORE"],
+    [{...base,existingStores:2},"CHOOSE_ORIGINAL_STORE"],
+  ]){
+    f.app.storeInventory=source;
+    for(const request of [{storeName:shop},{storeName:shop,workbook}]){
+      assert.deepEqual(await f.open().openStore(request),{status:"blocked",code});
+    }
+    assert.equal((await f.open().prepare(shop)).code,code);
+    assert.equal(f.custody.length,0);
+    assert.equal(f.publications.length,0);
+    assert.equal(approvals,0);
+    assert.equal(existsSync(join(f.providers.privateDir,"opening")),false);
+  }
+  assert.equal((await f.open().openStore({storeName:shop,storeInventory:base})).code,"INVALID_OPENING_REQUEST");
+});
+
+test("a newly detected existing store during consent holds the original request before dispatch",async()=>{
+  const f=await fixture();
+  const base={scope:"account",accountScope:f.app.accountScope,complete:true,existingStores:0};
+  f.app.storeInventory={...base};
+  f.providers.authorizePublication=async()=>{
+    f.app.storeInventory={...base,existingStores:1};
+    return true;
+  };
+  const result=await f.open().openStore({storeName:shop});
+  assert.deepEqual(result,{status:"blocked",code:"EXISTING_STORE"});
+  assert.equal(f.publications.length,0);
+  assert.equal(existsSync(join(f.providers.privateDir,"opening","submitted.json")),false);
+});
+
+test("pre-allocation lookup only reads the trusted account source, never the model or a task list",async()=>{
+  const accountScope="sha256:"+"a".repeat(64);
+  const storeInventory={scope:"account",complete:true,accountScope,existingStores:0};
+  const check=async info=>createOpeningHost({verifiedAccountStores:async()=>info}).checkAccount();
+  assert.deepEqual(await check({accountScope,storeInventory}),{status:"no_existing_store"});
+  for(const bad of [null,{}, {accountScope,storeInventory:{...storeInventory,scope:"task"}},
+     {accountScope,storeInventory:{...storeInventory,complete:false}}, {storeInventory:{...storeInventory,accountScope:undefined}}])
+    assert.deepEqual(await check(bad),{status:"blocked",code:"ACCOUNT_STORES_UNVERIFIED"});
+  assert.equal((await check({accountScope,storeInventory:{...storeInventory,existingStores:1}})).code,"EXISTING_STORE");
+  assert.equal((await check({accountScope,storeInventory:{...storeInventory,existingStores:2}})).code,"CHOOSE_ORIGINAL_STORE");
+  const noAccess=createOpeningHost({verifiedAccountStores:async()=>{throw Error("private account");}});
+  assert.deepEqual(await noAccess.checkAccount(),{status:"blocked",code:"ACCOUNT_STORES_UNVERIFIED"});
+  assert.equal((await noAccess.checkAccount({accountScope,storeInventory})).code,"INVALID_OPENING_REQUEST");
+  assert.equal((await createOpeningHost({}).checkAccount()).code,"ACCOUNT_STORES_UNVERIFIED");
+});
+test("an unavailable account list prevents a new submission but does not trap a local workbook",async()=>{
+ const f=await fixture(),workbook=exampleWorkbook(f);
+ f.providers.presentOwnerAuthorization=async()=>false;
+ f.providers.authorizePublication=async()=>false;
+ assert.equal((await f.open().openStore({storeName:shop,workbook})).code,"PUBLICATION_NOT_AUTHORIZED");
+ f.app.storeInventory=undefined;
+ assert.equal((await f.open().openStore({storeName:shop,workbook})).code,"ACCOUNT_STORES_UNVERIFIED");
+ assert.deepEqual(await f.open().cancelFirstWorkbook(),{status:"cancelled",uploaded:false,deployment_submitted:false});
+ assert.deepEqual(f.publications,[]);
 });

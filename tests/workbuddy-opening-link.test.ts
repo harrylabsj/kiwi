@@ -359,3 +359,27 @@ it.each([
   socket.emit("message", reply);
   expect(await other).toBe(false);
 });
+
+it("原应用已发布仍须核对本次实际运行版本，未核实前不保存原店绑定",async()=>{
+  const opening=seed();
+  const link=parseOpeningLink({opening,expected_runtime:"0.12.48"});
+  expect(link.expectedRuntime).toBe("0.12.48");
+  for(const value of ["latest","0.12","0.12.48\n","0.12.48/path",false,null,12]){
+    expect(()=>parseOpeningLink({opening,expected_runtime:value})).toThrow();
+  }
+  const data:Record<string,unknown>={source:"file-product-table",opening_id:link.id,service_state:"OPERATING",
+    connection:"published",card_published:true,excel_authorized:true,local_products:0};
+  let bound=0;
+  const check=()=>readOpeningStatus({
+    listTools:async()=>[{name:"kiwi_merchant_store_status"},{name:"kiwi_merchant_publish_excel"}],
+    callTool:async()=>({text:"",structuredContent:data,isError:false}),
+  },link.id,undefined,async()=>{bound++},link.expectedRuntime);
+  for(const version of [undefined, "0.12.43", "0.12.49",null]){
+    data.runtime_version=version;
+    await expect(check()).rejects.toThrow("Original runtime version is not confirmed");
+  }
+  expect(bound).toBe(0);
+  data.runtime_version=link.expectedRuntime;
+  expect((await check()).status).toBe("ready_for_excel");
+  expect(bound).toBe(1);
+});

@@ -98,7 +98,22 @@ function verifyProgram(release) {
   );
   return dir;
 }
-function inspectTarget(workspace, verified, receiptOnly = false) {
+// Only the trusted host can check account-wide store discovery. WorkBuddy's
+// task-scoped inspect may return an empty list even for an existing merchant.
+// The current reserved placeholder is excluded from existing Kiwi stores.
+function requireNewStore(verified) {
+  const inventory = verified?.storeInventory;
+  requireMatch(
+    validHash(verified?.accountScope) && inventory && inventory.scope === "account" && inventory.complete === true &&
+      inventory.accountScope === verified.accountScope &&
+      Number.isSafeInteger(inventory.existingStores) && inventory.existingStores >= 0,
+    "ACCOUNT_STORES_UNVERIFIED",
+  );
+  requireMatch(inventory.existingStores === 0,
+    inventory.existingStores === 1 ? "EXISTING_STORE" : "CHOOSE_ORIGINAL_STORE");
+}
+
+function inspectTarget(workspace, verified, receiptOnly, openingNew) {
   requireMatch(
     verified &&
       (verified.newStore === true || (receiptOnly && verified.newStore === false)) &&
@@ -110,6 +125,7 @@ function inspectTarget(workspace, verified, receiptOnly = false) {
       hostOrigin.test(verified.origin),
     "HOST_VERIFICATION_REQUIRED",
   );
+  if (openingNew) requireNewStore(verified);
   const app = resolveBoundDirectory({ workspace, appId: verified.appId, origin: verified.origin });
   const marker = join(
     app.workspace,
@@ -182,7 +198,20 @@ async function guarded(run) {
 /** Host-only methods. Providers must obtain current account/application evidence
  * independently. Never implement them using model supplied fields or local markers. */
 export function createOpeningHost(host) {
-  async function current(receiptOnly = false) {
+  // No app, workspace, file, deployment or credential is needed for this
+  // private pre-allocation check. Never accept a model-supplied inventory.
+  async function checkAccount(...args) {
+    return guarded(async () => {
+      requireMatch(!args.length,"INVALID_OPENING_REQUEST");
+      requireMatch(typeof host?.verifiedAccountStores==="function","ACCOUNT_STORES_UNVERIFIED");
+      let evidence;
+      try { evidence=await host.verifiedAccountStores(); }
+      catch { throw new Hold("ACCOUNT_STORES_UNVERIFIED"); }
+      requireNewStore(evidence);
+      return {status:"no_existing_store"};
+    });
+  }
+  async function current(receiptOnly = false, openingNew = !receiptOnly) {
     requireMatch(
       typeof host.verifiedApplication === "function" &&
         typeof host.verifiedRelease === "function" &&
@@ -191,7 +220,7 @@ export function createOpeningHost(host) {
         typeof host.startAdapter === "function",
       "HOST_VERIFICATION_REQUIRED",
     );
-    const app = inspectTarget(host.workspace, await host.verifiedApplication(), receiptOnly);
+    const app = inspectTarget(host.workspace, await host.verifiedApplication(), receiptOnly, openingNew);
     const root = realpathSync(host.privateDir),
       stat = lstatSync(root);
     requireMatch(
@@ -427,7 +456,7 @@ export function createOpeningHost(host) {
           (typeof excelSelection === "string" && /^xsel_[a-f0-9]{48}$/.test(excelSelection)),
         "INVALID_SELECTION",
       );
-      const { app, dir } = await current(!!session);
+      const { app, dir } = await current(!!session, false);
       requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
       const record = document(join(dir, "prepared.json"));
       requireMatch(
@@ -456,12 +485,13 @@ export function createOpeningHost(host) {
           deployed.origin === app.origin &&
           deployed.reused === true &&
           deployed.digest === record.digest &&
+          (!Object.hasOwn(deployed,"version") || deployed.version === record.version) &&
           (phase === "installed" || (session && phase === "pending")) &&
           deployed.accountScope === app.accountScope,
         "DEPLOYMENT_NOT_VERIFIED",
       );
       if (phase === "pending") return { status: "awaiting_deployment" };
-      const refreshed = await current(!!session);
+      const refreshed = await current(!!session, false);
       requireMatch(
         refreshed.app.target === record.target &&
           refreshed.dir === dir &&
@@ -570,6 +600,7 @@ export function createOpeningHost(host) {
       const packet = Buffer.from(
         JSON.stringify({
           opening,
+          ...(session ? { expected_runtime: record.version } : {}),
           ...(privateOwner ? { private_owner: true, owner_checks: "v1" } : {}),
           ...(share ? { share_link: share } : {}),
           ...(excelSelection ? { excel_selection: excelSelection } : {}),
@@ -595,6 +626,7 @@ export function createOpeningHost(host) {
               evidence.origin === app.origin &&
               evidence.accountScope === app.accountScope &&
               evidence.digest === record.digest &&
+              (!Object.hasOwn(evidence,"version") || evidence.version === record.version) &&
               evidence.reused === true &&
               installationState(evidence) === "installed" &&
               desktopLocation(latest.app, dir) === session.desktop &&
@@ -708,7 +740,7 @@ export function createOpeningHost(host) {
     try {
       const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
       const record = document(join(dir, "prepared.json"));
-      const verified = await current();
+      const verified = await current(false,false);
       requireMatch(
         verified.app.target === app.target &&
           verified.dir === dir &&
@@ -728,7 +760,7 @@ export function createOpeningHost(host) {
       // may finish clearing the intent. Never claim a missing file was withdrawn.
       const cleared = await local.check();
       requireMatch(cleared.status === "verified", cleared.code);
-      const latest = await current();
+      const latest = await current(false,false);
       requireMatch(
         latest.app.target === app.target &&
           latest.dir === dir &&
@@ -971,6 +1003,7 @@ export function createOpeningHost(host) {
     });
   }
   return {
+    checkAccount,
     openStore: (input) =>
       input === undefined
         ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })
