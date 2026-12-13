@@ -66,7 +66,7 @@ interface RecordedCall {
   input?: PublicationDraftInput | string;
 }
 
-function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?: string } = {}) {
+function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?: string; storeState?: string } = {}) {
   return {
     saveDraft: async (token: string, input: PublicationDraftInput) => {
       calls.push({ method: "saveDraft", token, input });
@@ -121,6 +121,7 @@ function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?
     fetchServiceStatus: async (token: string) => {
       calls.push({ method: "fetchServiceStatus", token });
       return {
+        ...(options.storeState?{catalog_store_state:options.storeState}:{}),
         first_product: {started_at: NOW, published_at: NOW, received_at: null},
         account: { merchant_id: MERCHANT_ID, email_verified: true },
         onboarding: {
@@ -136,7 +137,7 @@ function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?
   } as unknown as MerchantPublicationClient;
 }
 
-function tools(calls: RecordedCall[], options: { withCredential?: boolean; fail?: boolean; expiresAt?: string } = {}) {
+function tools(calls: RecordedCall[], options: { withCredential?: boolean; fail?: boolean; expiresAt?: string; storeState?: string } = {}) {
   const store = vault("test-secret");
   if (options.withCredential !== false) {
     store.put(MERCHANT_ID, CREDENTIAL, "2099-01-01T00:00:00.000Z");
@@ -246,6 +247,17 @@ describe("目录工具（kiwi_catalog_*）", () => {
     expect(payload.note).not.toMatch(/工作台|配对码/);
   });
 
+  it.each(["unverified","multiple","history","no_catalog_record","intent_only"])(
+    "仅按当前账号解释 %s，不能透露待确认地址或提供新店授权",async state=>{
+      const calls:RecordedCall[]=[];
+      const {bundle}=tools(calls,{storeState:state});
+      const result=await bundle.call("kiwi_catalog_get_service_status",{},["catalog:read"]);
+      const payload=JSON.parse(text(result));
+      expect(payload.catalog_store_state).toBe(state);
+      expect(payload.onboarding.authorization_url).toBe("");
+      expect(payload.note).toContain("不能授权创建应用或部署");
+      expect(calls.map(c=>c.method)).toEqual(["fetchServiceStatus"]);
+    });
   it("scope 不足时写工具被拒绝（不只靠 tools/list 过滤）", async () => {
     const calls: RecordedCall[] = [];
     const { bundle } = tools(calls);
