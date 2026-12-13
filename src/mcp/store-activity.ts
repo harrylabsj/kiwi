@@ -19,6 +19,7 @@ export interface StoreActivitySource {
   >;
   pending: () => WriteApprovalCandidate[];
   approval?: (candidateId: string) => Record<string, unknown>;
+  correction?: ReturnType<typeof import("../merchant-core/orders/manual-corrections.js").createManualCorrections>["summary"];
   orderReceipt?: (order: ReturnType<MerchantOperationsFacade["listOrders"]>[number]) => boolean;
   batch?: ReturnType<typeof import("./plan-batch.js").createPlanBatch>;
   manage?: ReturnType<typeof import("./manage-activity.js").createActivityManager>;
@@ -28,7 +29,7 @@ export interface StoreActivitySource {
 export function readStoreActivity(source: StoreActivitySource, args: Record<string, unknown>) {
   const { section, limit = 10, cursor = "0" } = args;
   const lookup = orderSelector(args);
-  const targeted = ["order_ref", "record_id", "evidence_source"].some((field) =>
+  const targeted = ["order_ref", "record_id", "evidence_source","correction_ref"].some((field) =>
     Object.hasOwn(args, field),
   );
   if (
@@ -163,7 +164,9 @@ export function readStoreActivity(source: StoreActivitySource, args: Record<stri
           ? [
               {
                 ...publicOrder(single),
-                ...(single.source_namespace === "workbuddy-manual"
+                ...(single.evidence_source==="manual_report" && source.correction
+                  ? {correction:source.correction(single,"record_id" in lookup?lookup.correction_ref:undefined)}:{}),
+                ...(single.source_namespace === "workbuddy-manual" && !single.source_version?.startsWith("kiwi.manual.v1.")
                   ? { submission_verified: source.orderReceipt?.(single) === true }
                   : {}),
               },

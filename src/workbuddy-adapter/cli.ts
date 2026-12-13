@@ -79,7 +79,7 @@ import { AdapterTokenStore, type StoredAdapterToken } from "./token-store.js";
 
 const DEFAULT_DATA_DIR = path.join(homedir(), ".kiwi", "workbuddy-adapter");
 const BODY_LIMIT = 16 * 1024;
-const SERVER_VERSION = "0.2.66";
+const SERVER_VERSION = "0.2.67";
 
 interface StoredBinding {
   openingId?:string;
@@ -1885,10 +1885,14 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     if(command==="order"){
       if(argv.length!==1)return 2;
       const paths=pathsFor(dataDir),binding=loadBinding(paths);
-      const result=binding?.openingId ? await runOrder(new BoundInstance(paths,binding),await readCommandInput()):
-        {status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
+      const store=binding?.openingId?new BoundInstance(paths,binding):undefined;
+      const result=binding&&store ? await runOrder(store,await readCommandInput(),{
+        origin:createFixedInstanceBinding({instanceUrl:binding.instanceUrl,issuer:binding.issuer}).instanceOrigin,
+        current:()=>bindingSignature(loadBinding(paths))===bindingSignature(binding),
+        verified:async()=> (await store.storeSnapshot()).card_verified===true,
+      }):{status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
       process.stdout.write(JSON.stringify(result)+"\n");
-      return ["found","ambiguous","not_found"].includes(String(result.status))?0:2;
+      return ["found","ambiguous","not_found","awaiting_owner","corrected"].includes(String(result.status))?0:2;
     }
     if(command==="approval"){
       if(argv.length!==1)return 2;

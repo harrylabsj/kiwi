@@ -1,10 +1,19 @@
 import { contentDigest } from "../negotiation/jcs.js";
 
+export const correctionPattern = "^oc_[a-f0-9]{48}$";
+export function validCorrectionRef(v: unknown): v is string {
+  return typeof v === "string" && new RegExp(correctionPattern).test(v);
+}
 export const orderRecordPattern =
   "^ord_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+export const isOrderReviewPath = (value: string) =>
+  /^\/merchant\/trusted\/review\?order=ord_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}&request=oc_[a-f0-9]{48}$/.test(
+    value,
+  );
 export const evidenceSources = ["manual_report", "csv_import", "external_verified"] as const;
 export const orderNumberRef = (orderNo: string) => contentDigest(["manual_order", orderNo]);
-export type OrderSelector = { order_ref: string; evidence_source?: string } | { record_id: string };
+export type OrderSelector =
+  { order_ref: string; evidence_source?: string } | { record_id: string; correction_ref?: string };
 type Fields = Record<string, unknown>;
 export function validRecordId(value: unknown): value is string {
   return typeof value === "string" && new RegExp(orderRecordPattern).test(value);
@@ -15,6 +24,12 @@ export function isEvidenceSource(value: unknown): value is (typeof evidenceSourc
 
 export function orderSelector(args: Fields): OrderSelector | undefined {
   const keys = Object.keys(args).sort().join();
+  if (
+    keys === "correction_ref,record_id,section" &&
+    validRecordId(args.record_id) &&
+    validCorrectionRef(args.correction_ref)
+  )
+    return { record_id: args.record_id, correction_ref: args.correction_ref };
   if (keys === "record_id,section" && validRecordId(args.record_id))
     return { record_id: args.record_id };
   if (typeof args.order_ref !== "string" || !/^sha256:[a-f0-9]{64}$/.test(args.order_ref)) return;

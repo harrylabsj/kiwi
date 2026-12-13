@@ -44,6 +44,7 @@ import {createCounterReview,counterDecisionExecutor} from "../merchant/counter-r
 import { createStoreBulk } from "./store-bulk.js";
 import { createStorePricing } from "./store-pricing.js";
 import { createProductPublisher } from "./merchant-excel.js";
+import {createManualCorrections} from "../merchant-core/orders/manual-corrections.js";
 import {createPlanBatch} from "../mcp/plan-batch.js";
 import {createActivityManager} from "../mcp/manage-activity.js";
 import { createStoreRecorder,createOrderReceiptCheck } from "../mcp/store-records.js";
@@ -1261,13 +1262,10 @@ export async function bootstrapCloudRuntime(
       });
     }
     const workbenchConfirmations = new WorkbenchConfirmationStore({ db: managementDb });
+    let orderCorrection:import("../http/merchant-management/order-correction.js").OrderCorrectionAccess|undefined;
     if(signedStoreEnabled&&directConnection&&productsFilePath){
       const connection=directConnection;
-      deviceAccess=firstDevice({
-        file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
-        dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
-        merchantId:profile.owner_id,actorId:profile.agent_id,confirmations:workbenchConfirmations,
-        currentBinding:async()=>{
+      const currentBinding=async()=>{
           const active=await connection.getVerifiedBinding();
           if(!active?.cardRevision||active.runtimeOrigin!==config.publicOrigin||
              active.keyThumbprint!==publicKeyThumbprint(signingIdentity.publicKeyPem)||
@@ -1275,8 +1273,18 @@ export async function bootstrapCloudRuntime(
              loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
             return;
           return storeBindingReference(active);
-        },
+      };
+      deviceAccess=firstDevice({
+        file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
+        dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
+        merchantId:profile.owner_id,actorId:profile.agent_id,confirmations:workbenchConfirmations,currentBinding,
       });
+      if(storeActivity&&managementContext&&recordsEnabled){
+        const store=createManualCorrections({db:managementDb,actor:profile.agent_id,merchant:profile.owner_id,
+          governance:managementContext.governance,originalVerified:createOrderReceiptCheck(managementDb,profile.owner_id,profile.agent_id)});
+        storeActivity.correction=store.summary;
+        orderCorrection={store,origin:config.publicOrigin,owner:profile.agent_id,binding:currentBinding};
+      }
     }
     if(signedStoreEnabled && storeActivity && fileProductSource){
       const db=managementDb;
@@ -1560,6 +1568,7 @@ export async function bootstrapCloudRuntime(
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,
       dialogTools: fileProductSource !== undefined,
+      orderCorrection,
       ...(storeNames ? { displayReview: {owner:profile.agent_id, run:storeNames.ownerReview} } : {}),
       merchantDisplayName: {
         current: () => displayNames.current(),
