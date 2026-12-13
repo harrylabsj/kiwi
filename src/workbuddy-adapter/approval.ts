@@ -22,7 +22,11 @@ export async function runApproval(
     (input.action !== "status" &&
       input.action !== "review_rejection" &&
       input.action !== "review_promotion_approval" &&
-      input.action !== "review_promotion_rejection") ||
+      input.action !== "review_promotion_rejection" &&
+      !(
+        typeof input.action === "string" &&
+        /^review_linked_(promotion|broadcast)_(approval|rejection)$/.test(input.action)
+      )) ||
     typeof input.candidate_id !== "string" ||
     !new RegExp(candidatePattern).test(input.candidate_id)
   )
@@ -78,6 +82,10 @@ export async function runApproval(
     const result = { candidate_id, tool, risk, expires_at, candidate_status };
     if (operation_status !== undefined || operation_id !== undefined || decision !== undefined) {
       if (
+        item.linked_stage !== undefined ||
+        item.linked_approve !== undefined ||
+        item.linked_reject !== undefined ||
+        item.linked_hold !== undefined ||
         reject_review !== undefined ||
         item.promotion_approve !== undefined ||
         item.promotion_reject !== undefined ||
@@ -91,15 +99,115 @@ export async function runApproval(
           candidate_status !== (decision === "reject" ? "rejected" : "executed"))
       )
         return unknown;
-      return { status: "verified", ...result, operation_id, operation_status, decision };
+      const next = item.linked_candidate_id,
+        partial = item.linked_partial,
+        recorded = item.feed_recorded;
+      const proof = operation_status === "succeeded" && decision === "approve";
+      const first = tool === "kiwi_workbench_promotion_publish" && risk === "promotion_publish";
+      const second = tool === "kiwi_workbench_broadcast_publish" && risk === "broadcast_publish";
+      if (
+        next !== undefined &&
+        (!proof ||
+          !first ||
+          partial !== undefined ||
+          typeof next !== "string" ||
+          next === candidate_id ||
+          !new RegExp(candidatePattern).test(next))
+      )
+        return unknown;
+      if (partial !== undefined && (!proof || !first || partial !== true)) return unknown;
+      if (recorded !== undefined && (!proof || !second || recorded !== true)) return unknown;
+      return {
+        status: "verified",
+        ...result,
+        operation_id,
+        operation_status,
+        decision,
+        ...(next ? { linked_candidate_id: next } : {}),
+        ...(partial ? { linked_partial: true } : {}),
+        ...(recorded ? { feed_recorded: true } : {}),
+      };
     }
+    if (
+      item.linked_candidate_id !== undefined ||
+      item.linked_partial !== undefined ||
+      item.feed_recorded !== undefined
+    )
+      return unknown;
+    const stage = item.linked_stage;
+    const wantsLinked = String(input.action).startsWith("review_linked_");
+    if (stage !== undefined) {
+      const hold = item.linked_hold,
+        yes = item.linked_approve,
+        no = item.linked_reject;
+      const valid = (key: unknown): key is string =>
+        typeof key === "string" && /^[a-f0-9]{64}$/.test(key);
+      if (
+        candidate_status !== "pending_approval" ||
+        reject_review !== undefined ||
+        item.promotion_hold !== undefined ||
+        item.promotion_approve !== undefined ||
+        item.promotion_reject !== undefined ||
+        !(stage === "promotion" || stage === "broadcast") ||
+        risk !== stage + "_publish" ||
+        tool !== "kiwi_workbench_" + stage + "_publish" ||
+        !valid(no) ||
+        (hold === undefined
+          ? !valid(yes) || yes === no
+          : yes !== undefined ||
+            typeof hold !== "string" ||
+            ![
+              "LINKED_WORKFLOW_CONFLICT",
+              "LINKED_CLOCK_UNVERIFIED",
+              "LINKED_PROMOTION_CHANGED",
+              "LINKED_TIME_INVALID",
+            ].includes(hold))
+      )
+        return unknown;
+      if (input.action === "status")
+        return {
+          status: "verified",
+          ...result,
+          linked_stage: stage,
+          ...(hold ? { linked_hold: hold } : {}),
+        };
+      if (
+        !wantsLinked ||
+        !String(input.action).startsWith("review_linked_" + stage + "_") ||
+        Date.parse(expires_at) <= Date.now()
+      )
+        return { status: "blocked", code: "LINKED_REVIEW_REQUIRED" };
+      const decision = String(input.action).endsWith("_approval") ? "approve" : "reject";
+      const key = decision === "approve" ? yes : no;
+      if (!valid(key)) return { status: "blocked", code: hold };
+      const url = new URL("/merchant/trusted/review", binding.instanceOrigin);
+      url.searchParams.set("linked_" + stage + "_" + decision, input.candidate_id);
+      url.searchParams.set("revision", key);
+      return {
+        status: "awaiting_owner",
+        ...result,
+        linked_stage: stage,
+        decision,
+        owner_url: url.href,
+      };
+    }
+    if (
+      item.linked_approve !== undefined ||
+      item.linked_reject !== undefined ||
+      item.linked_hold !== undefined
+    )
+      return unknown;
+    if (wantsLinked) return { status: "blocked", code: "LINKED_REVIEW_UNAVAILABLE" };
     const hold = item.promotion_hold;
     if (
       hold !== undefined &&
       (typeof hold !== "string" ||
-        !["PROMOTION_PRODUCTS_CHANGED", "PROMOTION_CLOCK_UNVERIFIED", "PROMOTION_ENDED", "PROMOTION_BROADCAST_PENDING"].includes(
-          hold,
-        ) ||
+        ![
+          "PROMOTION_PRODUCTS_CHANGED",
+          "PROMOTION_CLOCK_UNVERIFIED",
+          "PROMOTION_ENDED",
+          "PROMOTION_BROADCAST_PENDING",
+        ].includes(hold) ||
         candidate_status !== "pending_approval" ||
         tool !== "kiwi_workbench_promotion_publish" ||
         risk !== "promotion_publish" ||

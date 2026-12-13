@@ -47,7 +47,7 @@ export function createTrustedWorkbenchPageHandler(
     }
     if (
       url.pathname === "/merchant/trusted/review" &&
-      /^\?(?:reject|promotion_approve|promotion_reject)=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
+      /^\?(?:reject|promotion_approve|promotion_reject|linked_(?:promotion|broadcast)_(?:approve|reject))=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
         url.search,
       )
     ) {
@@ -389,15 +389,21 @@ function renderPromotionReviewPage(nonce: string): string {
     `<h1>核对一笔促销申请</h1><p class="warn">打开页面不会提交决定。请先查看原申请的商品、价格和时段，再由本人决定是否签名。</p>
     <p id="target"></p><button id="go" disabled>查看原促销申请</button>`,
     `const args=new URLSearchParams(location.search);
-const decision=args.has('promotion_approve')?'approve':'reject';
-const id=args.get('promotion_'+decision),revision=args.get('revision'),go=document.getElementById('go');
+const field=args.keys().next().value, linked=field.startsWith('linked_'), broadcast=field.startsWith('linked_broadcast_');
+const decision=field.endsWith('_approve')?'approve':'reject';
+const id=args.get(field),revision=args.get('revision'),go=document.getElementById('go');
+if(linked){
+ document.querySelector('h1').textContent=broadcast?'核对关联公开广播':'核对带广播草稿的促销';
+ document.querySelector('.warn').textContent=broadcast?'本次只办理已经存在的广播申请。请查看完整原文和公开范围，再由本人决定。':'本次只办理促销。通过后如生成广播草稿，公开发布仍须另行确认。';
+ go.textContent=broadcast?'查看原广播草稿':'查看关联促销';
+}
 document.getElementById('target').textContent=(decision==='approve'?'拟批准':'拟拒绝')+' · 申请编号 '+id;
 session().then(()=>{go.disabled=false;show('尚未提交决定');}).catch(()=>show('请登录原店后继续'));
 go.onclick=async()=>{
  go.disabled=true;
  try{
    const s=await session();
-   const item=await post('/merchant/api/v1/confirmations',{candidate_id:id,decision,promotion_review:revision},s.csrf_token);
+   const item=await post('/merchant/api/v1/confirmations',{candidate_id:id,decision,...(linked?{linked_review:revision}:{promotion_review:revision})},s.csrf_token);
    if(typeof item.request_ref!=='string'||!/^wcr_[A-Za-z0-9_-]{43}$/.test(item.request_ref))throw Error();
    location.replace('/merchant/trusted/confirm?ref='+item.request_ref);
  }catch{show('请返回会话核对原店、促销状态、服务时间和可信设备。尚未提交决定。');}
@@ -427,14 +433,33 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
  if(approve)lines.push('批准单价 '+yuan(a.approved_minor),'商品小计 '+yuan(a.subtotal_minor)+'（不含额外费用）');
  lines.push(legacy&&a.expires_at===null?'旧记录未注明到期时间':'还价到期 '+new Date(a.expires_at).toLocaleString('zh-CN'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
  document.getElementById('snapshot').textContent=lines.join('\\n');
-}else if(Object.hasOwn(snapshot,'promotion_review')){
+ }else if(Object.hasOwn(snapshot,'linked_review')&&snapshot.linked_stage==='broadcast'){
+ const a=snapshot.arguments,b=a.input,p=snapshot.linked_promotion,approve=projection.decision==='approve';
+ if(snapshot.tool!=='kiwi_workbench_broadcast_publish'||snapshot.decision!==projection.decision||
+    snapshot.candidate_id!==projection.candidate_id||(!approve&&projection.decision!=='reject')||
+    !p||!p.promotion_id||!Number.isSafeInteger(p.revision)||!a.workflow_id||
+    snapshot.preconditions.broadcast_id!==a.broadcast_id||snapshot.preconditions.exists!==false||
+    !b||b.audience!=='public'||!b.title||!b.body||!b.kind||(b.promotion_ref&&b.promotion_ref!==p.promotion_id)||
+    (approve&&p.status!=='published'))throw Error('关联广播信息不完整，请回原店核对。');
+ const title=approve?'批准发布公开广播':'拒绝发布公开广播';
+ document.querySelector('h1').textContent=title;
+ document.querySelector('.warn').textContent=approve?'下列原文将写入本店公开动态，可能被买家读取。不会代客下单，发布不代表送达。':'只拒绝这条广播。已发布的促销不会因此撤回。';
+ document.getElementById('go').textContent='签名并'+title;
+ const lines=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,'关联促销 '+p.promotion_id+' · 版本 '+p.revision,
+  '活动时段 '+p.starts_at+' 至 '+p.ends_at,'公开范围 所有可读取本店动态的人','类型 '+JSON.stringify(b.kind),
+  '涉及商品 '+(b.sku_refs?.length?b.sku_refs.map(v=>JSON.stringify(v)).join('、'):'未列出'),
+  '广播截止 '+(b.effective_until||'未设置，活动结束不会自动删除广播'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'),
+  '标题 '+JSON.stringify(b.title),'正文（仅供核对）',b.body];
+ document.getElementById('snapshot').textContent=lines.join('\\n');
+}else if(Object.hasOwn(snapshot,'promotion_review')||Object.hasOwn(snapshot,'linked_review')){
  const publish=snapshot.tool==='kiwi_workbench_promotion_publish';
  const a=snapshot.arguments,p=snapshot.preconditions,approve=projection.decision==='approve';
  const check=(v)=>{if(!v)throw Error('促销申请信息不完整，请回原店核对。');};
  check((publish||snapshot.tool==='kiwi_workbench_promotion_withdraw')&&(approve||projection.decision==='reject')&&
    snapshot.decision===projection.decision&&snapshot.candidate_id===projection.candidate_id&&
    a&&p&&a.promotion_id===p.promotion_id&&a.expected_revision===p.revision&&Number.isSafeInteger(p.revision)&&
-   !Object.hasOwn(a,'broadcast_authorization')&&p.status===(publish?'draft':'published')&&
+   (Object.hasOwn(snapshot,'linked_review')?(snapshot.linked_stage==='promotion'&&publish&&a.workflow_id&&a.broadcast_authorization&&
+    snapshot.linked_promotion?.promotion_id===p.promotion_id):!Object.hasOwn(a,'broadcast_authorization'))&&p.status===(publish?'draft':'published')&&
    Array.isArray(p.sku_refs)&&p.sku_refs.length&&p.sku_refs.every(s=>typeof s==='string'&&s.trim())&&
    Date.parse(p.ends_at)>Date.parse(p.starts_at));
  const title=(approve?'批准':'拒绝')+(publish?'发布促销':'撤回促销');
@@ -459,6 +484,7 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
  lines.push('确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
  document.querySelector('h1').textContent=title;
  document.querySelector('.warn').textContent=approve?'执行成功后会改变本店适用的促销规则。不会群发或代客下单。':'仅拒绝这笔申请，原促销状态保持不变。';
+ if(snapshot.linked_stage==='promotion')document.querySelector('.warn').textContent=approve?'本次只批准活动规则。执行后可生成一条待审广播，不会自动公开广播。广播须本人另行签名。':'只拒绝这笔促销及其关联草稿，不会公开广播。';
  document.getElementById('go').textContent='签名并'+title;
  document.getElementById('snapshot').textContent=lines.join('\\n');
 }else if(snapshot.tool==='kiwi_workbench_service_resume'){
@@ -501,7 +527,7 @@ if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve
 }else document.getElementById('snapshot').textContent=JSON.stringify(projection.snapshot,null,2);
 document.getElementById('go').disabled=false;return s;};
 let sessionData;load().then(s=>sessionData=s).catch(e=>show(String(e.message||e)));
-document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};const receipt=await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token);show(projection.decision==='reject'||['kiwi_owner_counter_decision','kiwi_workbench_service_resume'].includes(projection.snapshot.tool)?'签名已提交。请回到原会话核对该笔执行结果。':receipt);document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
+document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};const receipt=await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token);show(projection.decision==='reject'||projection.snapshot.linked_stage||['kiwi_owner_counter_decision','kiwi_workbench_service_resume'].includes(projection.snapshot.tool)?'签名已提交。请回到原会话核对该笔执行结果。':receipt);document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
   );
 }
 

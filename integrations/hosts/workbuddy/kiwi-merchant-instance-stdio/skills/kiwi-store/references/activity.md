@@ -59,6 +59,15 @@
 5. 核对商品、时段、各档单价和发布或撤回意图。店主明确要求提交且 can_prepare 为 true，才在五分钟内用 `{"action":"prepare","review_id":"本次预览编号"}`。prepared 只表示申请已登记。replay 表示原单，按原 candidate_id 用 approval 查结果。超时或断线只核对原请求；如有结果不明，查经营待审，不自动换新方案。原申请已批准或拒绝不能再提交。店主明确要批准时按下节办理，签名后查审批与活动状态。
 6. PROMOTION_PENDING 先查待审。PROMOTION_OVERLAP 表示同一商品同时段已有活动。PROMOTION_PRODUCTS_CHANGED、PROMOTION_CHANGED 或 CHECK_PROMOTION_PRODUCTS 要核对原店、商品有效期和版本。CHECK_PROMOTION_PRICE 时核对活动单价与报价规则，不反推私有金额。PROMOTION_CLOCK_UNVERIFIED 时不能提交发布。不得自行调整时间、覆盖活动、绕开本人签名或群发。
 
+### 一笔促销带一条公开广播
+
+商家要求处理历史活动与关联的公开动态时，先用 `node scripts/merchant.mjs approval`，标准输入传 `{"action":"status","candidate_id":"原申请编号"}`。只查这一笔。不能把两次审批合并，不能接受收件人、修改原文或新建群发。多笔匹配先问清。编号由原店返回，不猜、不对外展示。
+
+1. linked_stage 为 promotion 时，当前决定只针对促销。店主明确要求同意或拒绝该单后，分别用 review_linked_promotion_approval 或 review_linked_promotion_rejection。参数只有 action 和原 candidate_id。awaiting_owner 时仅把本次 owner_url 交给本人核对商品、价格和活动时间，停下等待本人签名。
+2. 签名后按原编号查 status。只有 operation_status 为 succeeded 才能报告该项执行成功。拒绝促销后不再办广播。批准后如有 linked_candidate_id，只用这个编号查询第二笔。linked_partial 表示活动与广播未全部完成。没有回执不能以列表消失推断发布，也不能重新提交。
+3. linked_stage 为 broadcast 时告知这是本店公开动态，所有能访问动态的人均可读取。必须由店主另行明确决定是否公开。批准用 review_linked_broadcast_approval，拒绝用 review_linked_broadcast_rejection。仅使用第二笔编号。交给本人在原店核对标题、正文、商品、截止时间和公开范围，再另行签名。批准活动、同意草稿、打开页面均不授权发布广播。不得代签或在会话转述原文。
+4. 第二笔拒绝不撤回已发布的促销。仅当第二笔批准执行成功且 feed_recorded 为 true 才能说已写入公开动态，不能称已推送、送达或已读。时间未核实、促销变更、关联冲突或回执不明时明确说明并保留原单，不能改走普通审批。若只要求处理其中一步，完成该步就停下。
+
 ### 待审批的促销发布或撤回
 
 本节仅处理本店已经存在且不含群发的促销待审。先用 status 查原单并按 tool 末尾区分 promotion_publish（申请发布促销）与 promotion_withdraw（申请撤回促销）。要停止正在生效的促销，须有对应的撤回申请。拒绝发布申请和批准撤回申请含义不同。多笔匹配时先澄清时间和操作，不猜编号，不批量清空。
