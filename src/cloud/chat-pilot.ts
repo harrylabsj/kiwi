@@ -1,6 +1,7 @@
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { auditedCollectionSwitch } from "../merchant-core/collection/alipay-store.js";
 import { DatabaseSync } from "node:sqlite";
 import { A2A_SIGNING_KEY_FILE, loadA2aSigningIdentityFromFile } from "../a2a/signing-key.js";
 import { readAdminCredentials } from "../auth/merchant-sessions.js";
@@ -74,13 +75,8 @@ export function checkPilotState(config: CloudRuntimeConfig, owner: string) {
 // opaque revision. A flag, a client name or a reported enabled state alone
 // never waives channel retention. The version must belong to the same owner.
 export function pilotCollectionRevision(db:DatabaseSync,owner:string,principal:string,pin:string){
-  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(pin))return;
-  const row=db.prepare(`SELECT c.version FROM alipay_collection_config c
-    JOIN alipay_collection_audit a ON a.merchant_id=c.merchant_id AND a.version=c.version
-    JOIN alipay_collection_audit_changes x ON x.version=a.version
-    WHERE c.merchant_id=? AND c.version=? AND c.enabled=1 AND a.enabled=1 AND a.actor_id=?`)
-    .get(owner,pin,principal);
-  return row?.version===pin?pin:undefined;
+  const proof=auditedCollectionSwitch(db,owner,principal);
+  return proof?.state==="enabled" && proof.version===pin ? pin : undefined;
 }
 
 type Options = {
@@ -144,10 +140,11 @@ export async function evaluateChatPilot(input: Options) {
         }
       }
       if(input.weixin&&(!credentials?.isFile()||!input.weixin()))return false;
-      const enabled=db.prepare("SELECT version FROM alipay_collection_config WHERE merchant_id=? AND enabled=1").get(owner);
-      if(!input.collection)return !enabled;
+      const proof=auditedCollectionSwitch(db,owner,principal);
+      if(!proof)return false;
+      if(!input.collection)return proof.state==="disabled";
       const version=input.collection();
-      return !!version && version===enabled?.version && version===pilotCollectionRevision(db,owner,principal,version);
+      return !!version && proof.state==="enabled" && version===proof.version;
     };
     if(!channelsReady())return "protected_channel_in_use";
     if (

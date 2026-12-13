@@ -589,10 +589,14 @@ function alipayCollectionInput(fields: Record<string, unknown>): Omit<AlipayColl
 /** Apply the same input checks at an isolated cutover, without returning
  * any raw or masked payment data to the migration client. */
 export function validStoredCollection(config:AlipayCollectionConfig):boolean {
+  return config.enabled && validCollectionDetails(config);
+}
+
+export function validCollectionDetails(config:AlipayCollectionConfig):boolean {
   try {
     const parsed=alipayCollectionInput({enabled:config.enabled,recipient:config.recipient,
       account:config.account,qr_png_base64:config.qrPngBase64});
-    return parsed.enabled && parsed.recipient===config.recipient && parsed.account===config.account;
+    return parsed.enabled===config.enabled && parsed.recipient===config.recipient && parsed.account===config.account;
   }catch{return false;}
 }
 
@@ -937,7 +941,7 @@ export function createMerchantManagementApiHandler(
         return;
       }
       if (method !== "POST" || (draftId === undefined &&
-          !["begin", "poll", "cancel", "disconnect", "confirm-replies", "confirm-conversation", "stop-model", "clear-conversation", "revoke-conversation", "followup-preference"].includes(action))) {
+          !["begin", "reconnect", "poll", "cancel", "disconnect", "confirm-replies", "confirm-conversation", "stop-model", "clear-conversation", "revoke-conversation", "followup-preference"].includes(action))) {
         throw new ManagementError("not_found", "微信通道路由不存在。");
       }
       assertWriteGuards(req, auth.sessionId);
@@ -986,8 +990,8 @@ export function createMerchantManagementApiHandler(
         } else if (action === "clear-conversation") channel.clearConversation(owner);
         else channel.revokeConversation(owner);
         writeJson(res, 200, { ok: true });
-      } else if (action === "begin") {
-        writeJson(res, 200, await channel.begin(owner));
+      } else if (action === "begin" || action === "reconnect") {
+        writeJson(res, 200, await channel.begin(owner, action==="reconnect"));
       } else if (action === "disconnect") {
         await channel.disconnect(owner);
         writeJson(res, 200, { status: "disconnected" });

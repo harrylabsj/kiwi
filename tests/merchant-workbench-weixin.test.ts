@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,7 +18,7 @@ import { MerchantWeixinChannel } from "../src/merchant/weixin-channel.js";
 import type { WeixinOwnerConversationOptions } from "../src/merchant/weixin-owner-conversation.js";
 import { createOwnerInventoryReader } from "../src/merchant/weixin-owner-inventory.js";
 import { MerchantClientError, type ExactMerchantProduct } from "../src/agent/merchant/types.js";
-import { loadSyncState, saveCredentials, saveSyncState } from "../src/weixin/credentials.js";
+import { loadCredentials, loadSyncState, saveCredentials, saveSyncState } from "../src/weixin/credentials.js";
 import { IlinkClient } from "../src/weixin/ilink-client.js";
 import { WeixinError, type BotCredentials, type QrcodeStatus } from "../src/weixin/types.js";
 
@@ -549,13 +549,131 @@ describe("merchant Workbench Weixin channel", () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  async function staleChannel() {
+    const owner = await login();
+    const file = credentialsPath();
+    const cursor = path.join(path.dirname(file), "sync.json");
+    mkdirSync(path.dirname(file), { recursive: true });
+    saveCredentials(file, { ...credentials, saved_at: new Date(now - 10000).toISOString() });
+    saveSyncState(cursor, { get_updates_buf: "initial", seen: ["already"] });
+    getUpdates.mockRejectedValueOnce(new WeixinError("auth", "expired"));
+    channel.restore();
+    await vi.waitFor(() => expect(channel.connectionState()).toBe("reconnect_required"));
+    const reconnect = async () => {
+      const result = await request("/reconnect", owner);
+      expect(result.status).toBe(200);
+      const data = (await result.json()) as { attempt_id: string; qr_rows: string[] };
+      expect(data.qr_rows.length).toBeGreaterThan(1);
+      return { attempt_id: data.attempt_id };
+    };
+    return { owner, file, cursor, reconnect };
+  }
+
+  it.each([
+    "account",
+    "bot",
+    "origin",
+    "cancel",
+    "wrong-login",
+    "probe-error",
+    "expired",
+    "revoked",
+    "cursor-changed",
+    "bad-response",
+  ])("retains the original session when reconnection cannot be verified: %s", async (mode) => {
+    const { owner, file, cursor, reconnect } = await staleChannel();
+    const old = readFileSync(file);
+    expect((await request("/reconnect", await login("operator"))).status).toBe(403);
+    expect((await request("/reconnect", owner, {}, "https://foreign.example")).status).toBe(403);
+    expect((await request("/reconnect", owner, { token: "unused" })).status).toBe(422);
+    const attempt = await reconnect();
+    expect((await request("/begin", owner)).status).toBe(409);
+    expect((await request("/disconnect", owner)).status).toBe(409);
+    const candidate = { ...credentials, bot_token: "test-rotation" };
+    if (mode === "account") candidate.ilink_user_id = "different";
+    if (mode === "bot") candidate.ilink_bot_id = "different";
+    if (mode === "origin") candidate.base_url = "https://other.example";
+    getQrcodeStatus.mockResolvedValueOnce({ state: "confirmed", credentials: candidate });
+    if (mode === "cancel") expect((await request("/cancel", owner, attempt)).status).toBe(200);
+    getUpdates.mockImplementationOnce(async (buf, creds, _signal, strict) => {
+      expect(buf).toBe("initial");
+      expect(creds.bot_token).toBe("test-rotation");
+      expect(strict).toBe(true);
+      if (mode === "probe-error") throw new WeixinError("auth", "bad");
+      if (mode === "revoked") sessions.revokeMerchantSessions(MERCHANT);
+      if (mode === "expired") now += 9 * 60 * 1000;
+      if (mode === "cursor-changed")
+        saveSyncState(cursor, { get_updates_buf: "external", seen: [] });
+      return {
+        messages: [],
+        next_sync_buf: mode === "bad-response" ? "" : "advanced",
+        longpoll_timeout_ms: 1000,
+      };
+    });
+    const result = await request("/poll", mode === "wrong-login" ? await login() : owner, attempt);
+    expect(result.status).toBeGreaterThanOrEqual(400);
+    expect(await result.text()).not.toMatch(/test-rotation|fixture-bot-secret|fixture-paired-user/);
+    expect(readFileSync(file)).toEqual(old);
+    expect(loadSyncState(cursor).get_updates_buf).toBe(
+      mode === "cursor-changed" ? "external" : "initial",
+    );
+    expect(channel.connectionState()).toBe("reconnect_required");
+    if (["account", "bot", "origin", "cancel", "wrong-login"].includes(mode))
+      expect(getUpdates).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("reuses the first verified poll once, retains the cursor and suppresses replayed pings after restart", async () => {
+    const { owner, file, cursor, reconnect } = await staleChannel();
+    const attempt = await reconnect();
+    const ping = {
+      account: "fixture-paired-user",
+      from_user_id: "fixture-paired-user",
+      message_id: "ping",
+      text: "/ping",
+      context_token: "fixture-context",
+    };
+    getQrcodeStatus.mockResolvedValueOnce({
+      state: "confirmed",
+      credentials: { ...credentials, bot_token: "rotated" },
+    });
+    getUpdates.mockResolvedValueOnce({
+      messages: [ping, ping],
+      next_sync_buf: "second",
+      longpoll_timeout_ms: 35000,
+    });
+    const response = await request("/poll", owner, attempt);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "confirmed" });
+    expect(getUpdates).toHaveBeenCalledTimes(2);
+    expect(getUpdates.mock.calls[1]![0]).toBe("initial");
+    expect(getUpdates.mock.calls[1]![3]).toBe(true);
+    expect(loadCredentials(file).bot_token).toBe("rotated");
+    expect(loadSyncState(cursor).get_updates_buf).toBe("second");
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect((await request("/poll", owner, attempt)).status).toBe(404);
+    expect((await request("/reconnect", owner)).status).toBe(409);
+    await channel.close();
+    channel = newChannel();
+    getUpdates.mockResolvedValueOnce({
+      messages: [ping],
+      next_sync_buf: "third",
+      longpoll_timeout_ms: 35000,
+    });
+    channel.restore();
+    await vi.waitFor(() => expect(channel.connectionState()).toBe("connected"));
+    expect(getUpdates.mock.calls[2]![0]).toBe("second");
+    expect(loadSyncState(cursor).get_updates_buf).toBe("third");
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("restores the same binding on restart but does not start a second poller in the same data directory", async () => {
     const owner = await login();
     const attempt = await begin(owner);
     getQrcodeStatus.mockResolvedValueOnce(confirmed);
     getUpdates.mockRejectedValueOnce(new WeixinError("session_stale", "fixture secret detail"));
     expect((await request("/poll", owner, attempt)).status).toBe(200);
-    expect(await (await request("", owner)).json()).toEqual({ status: "reconnect_required", configured: true });
+    expect(await (await request("", owner)).json()).toEqual({ status: "reconnect_required", configured: true,can_reconnect:true });
     const replacement = newChannel();
     try {
       expect(replacement.status()).toEqual({ status: "unavailable", configured: false });

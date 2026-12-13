@@ -50,6 +50,38 @@ export class AlipayCollectionConflict extends Error {
 }
 
 /** Tenant-local data. Raw values never belong in management projections or logs. */
+export function auditedCollectionSwitch(db: DatabaseSync, merchantId: string, actor: string) {
+  const current = db
+    .prepare("SELECT enabled, version FROM alipay_collection_config WHERE merchant_id=?")
+    .get(merchantId);
+  const latest = db
+    .prepare(
+      `SELECT a.version, a.actor_id, a.enabled, x.version AS recorded
+     FROM alipay_collection_audit a LEFT JOIN alipay_collection_audit_changes x ON a.version=x.version
+     WHERE a.merchant_id=? ORDER BY a.rowid DESC LIMIT 1`,
+    )
+    .get(merchantId);
+  if (!current && !latest) return { state: "disabled" as const, version: null };
+  if (
+    !current ||
+    !latest ||
+    latest.actor_id !== actor ||
+    latest.version !== current.version ||
+    latest.recorded !== current.version ||
+    typeof current.version !== "string" ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      current.version,
+    ) ||
+    latest.enabled !== current.enabled ||
+    (current.enabled !== 0 && current.enabled !== 1)
+  )
+    return;
+  return {
+    state: current.enabled === 1 ? ("enabled" as const) : ("disabled" as const),
+    version: current.version,
+  };
+}
+
 export class AlipayCollectionStore {
   constructor(private readonly db: DatabaseSync, readonly merchantId: string) {
     inImmediateTransaction(db, () => {
@@ -88,6 +120,24 @@ export class AlipayCollectionStore {
   isEnabled(): boolean {
     return !!this.db.prepare("SELECT 1 FROM alipay_collection_config WHERE merchant_id=? AND enabled=1")
       .get(this.merchantId);
+  }
+
+  /** A switch without matching local configuration and owner audit is not verified.
+   * The result never describes recipient ownership, settlement or payment availability. */
+  verifiedSwitch(
+    actorId: string,
+    valid: (input: AlipayCollectionConfig) => boolean,
+  ): "enabled" | "disabled" | "unavailable" {
+    try {
+      const proof = auditedCollectionSwitch(this.db, this.merchantId, actorId);
+      if (!proof) return "unavailable";
+      if (proof.version === null) return "disabled";
+      const current = this.current();
+      if (!current || current.version !== proof.version || !valid(current)) return "unavailable";
+      return proof.state;
+    } catch {
+      return "unavailable";
+    }
   }
 
   current(): AlipayCollectionConfig | undefined {
