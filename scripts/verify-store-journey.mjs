@@ -955,6 +955,8 @@ async function run() {
   save(configFile, config);
   ownerAccount = await account();
   const host = await hostFixture(root, origin, installedRuntime ? developmentProgram : undefined);
+  const staleRuntime=process.argv.includes("--stale-runtime");
+  let simulateOldVersion=staleRuntime;
   const inline = process.argv.includes("--inline-receipt");
   const switchAtReturn = process.argv.includes("--switch-at-return");
   const lostFirstReceipt = process.argv.includes("--lost-first-receipt");
@@ -1018,7 +1020,8 @@ async function run() {
   let responseLost = false;
   host.providers.presentOwnerAuthorization = async (request) => {
     presentations++;
-    if (recheckOwner) assert.ok(presentations <= 2);
+    if (staleRuntime) assert.equal(presentations,simulateOldVersion?1:2);
+    else if (recheckOwner) assert.ok(presentations <= 2);
     else assert.equal(presentations, retryStore && onlyStore ? 2 : 1);
     assert.ok(Object.isFrozen(request) && Object.isFrozen(request.target));
     assert.deepEqual(request.target, credentialTarget);
@@ -1089,6 +1092,7 @@ async function run() {
     assert.equal(desktopDir, desktop);
     adapter = spawn(process.execPath, [...args, "finish-opening"], {
       env: { ...env, KIWI_OPENING_LINK_FD: "3",
+        ...(simulateOldVersion?{KIWI_FIXTURE_STALE_RUNTIME:"1"}:{}),
         ...(lostFirstReceipt ? {KIWI_FIXTURE_LOSE_FIRST_RECEIPT:"1"} : {}) },
       stdio: ["ignore", "pipe", "ignore", "pipe", "ipc"],
       timeout: 125000,
@@ -1253,6 +1257,23 @@ async function run() {
   assert.deepEqual(await host.open().resumeStore(), { status: "opening_in_progress" });
   assert.equal(presentations, 1);
   assert.deepEqual(starts.slice(-2), ["/livez=200", "/readyz=503"]);
+  if(staleRuntime){
+    assert.ok(!recheckOwner&&!inline&&!onlyStore&&!denied);
+    const prior=ownerRequest;
+    await consent(prior,false,false,()=>{});
+    assert.deepEqual(await next(),{status:"blocked",code:"OPENING_RUNTIME_MISMATCH"});
+    assert.equal((await closed)[0],2);
+    for(const f of ["binding.json","token.enc","recent-excel.enc"])assert.equal(existsSync(join(desktop,f)),false);
+    assert.equal(existsSync(join(desktop,"first-excel.enc")),true);
+    assert.equal(counts().listing,0);
+    assert.equal(host.publications.length,1);
+    simulateOldVersion=false;
+    assert.deepEqual(await host.open().resumeStore(),{status:"handed_off"});
+    assert.equal(presentations,2);
+    assert.deepEqual(ownerRequest.target,prior.target);
+    assert.notEqual(ownerRequest.authorizationUrl,prior.authorizationUrl);
+    console.log("PASS stale running version held, original workbook retained, no resubmission");
+  }
   if (recheckOwner) {
     assert.equal(onlyStore, false);
     assert.equal(denied, false);
@@ -1703,7 +1724,7 @@ async function run() {
   if (!inline) assert.deepEqual(resumedHost, { status: "handed_off" });
   const replay = inline ? resumedHost : await next();
   assert.deepEqual(starts.slice(-2), ["/livez=200", "/readyz=200"]);
-  assert.equal(presentations, recheckOwner ? 2 : 1);
+  assert.equal(presentations, recheckOwner||staleRuntime ? 2 : 1);
   assert.equal((await closed)[0], 0);
   if (recheckOwner)
     assert.deepEqual(ownerChecks, ["bind", "bind", "dispatch", "resume", "dispatch", "resume"]);
@@ -2143,7 +2164,8 @@ async function run() {
     JSON.stringify({
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
-      one_call: !correctBeforeDeployment && !recheckOwner,
+      one_call: !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(staleRuntime?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
       ...(recheckOwner
         ? {
             owner_checks: ownerChecks,

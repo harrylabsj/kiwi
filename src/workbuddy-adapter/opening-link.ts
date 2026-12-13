@@ -24,6 +24,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
         k !== "share_link" &&
         k !== "excel_selection" &&
         k !== "private_owner" &&
+        k !== "expected_runtime" &&
         k !== "owner_checks",
     )
   )
@@ -40,6 +41,9 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
     (data.owner_checks !== "v1" || data.private_owner !== true)
   )
     throw Error("Invalid owner checks");
+  if (Object.hasOwn(data,"expected_runtime") && (typeof data.expected_runtime!=="string" ||
+      !/^(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/.test(data.expected_runtime)))
+    throw Error("Invalid expected runtime");
   const opening = parseNewStoreRequest(data.opening);
   const created = Date.parse(opening.created_at);
   if (
@@ -62,6 +66,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
   return {
     ...(typeof data.excel_selection === "string" ? { excelSelection: data.excel_selection } : {}),
     ...(data.private_owner === true ? { privateOwner: true as const } : {}),
+    ...(typeof data.expected_runtime==="string"?{expectedRuntime:data.expected_runtime}:{}),
     id: openingId(opening),
     binding: createFixedInstanceBinding({ instanceUrl: opening.origin + "/mcp" }),
     expiresAt: Math.min(created + 30 * 60000, now + 5 * 60000),
@@ -157,11 +162,16 @@ async function privatePipeJson(): Promise<unknown> {
   }
 }
 
+export class OpeningRuntimeMismatch extends Error {
+  constructor(){super("Original runtime version is not confirmed");}
+}
+
 export async function readOpeningStatus(
   client: Pick<FixedInstanceMcpClient, "callTool" | "listTools">,
   expectedId?: string,
   priorInstall?: string,
   onPublished?: (status: Record<string, unknown>) => Promise<void>,
+  expectedRuntime?: string,
 ) {
   const tools = await client.listTools();
   if (!tools.some((t) => t.name === statusTool)) throw Error("Store status unavailable");
@@ -179,6 +189,10 @@ export async function readOpeningStatus(
     (priorInstall !== undefined && s.opening_id !== priorInstall)
   )
     throw Error("Wrong installation");
+  // A deployment receipt and an HTTP liveness response do not establish
+  // which Kiwi version is serving this authenticated store right now.
+  if(expectedRuntime!==undefined && s.runtime_version!==expectedRuntime)
+    throw new OpeningRuntimeMismatch();
   const excelAuthorized =
     s.excel_authorized === true && tools.some((t) => t.name === "kiwi_merchant_publish_excel");
   const published = s.connection === "published" && s.card_published === true;
@@ -337,6 +351,7 @@ export async function waitForActivation(
       last = next;
       unreachable = false;
     } catch (error) {
+      if (error instanceof OpeningRuntimeMismatch) return {status:"blocked",code:"OPENING_RUNTIME_MISMATCH"};
       if (!(error instanceof InstanceUnavailableError))
         return { status: "unverified", code: "CHECK_ORIGINAL_STORE" };
       unreachable = true;

@@ -40,6 +40,7 @@ export function readAdapterReceipt(child) {
                 "AUTHORIZATION_DENIED",
                 "PRIVATE_OWNER_REQUIRED",
                 "OWNER_CONTEXT_UNVERIFIED",
+                "OPENING_RUNTIME_MISMATCH",
                 "EXISTING_STORE",
                 "SELECTION_NOT_ACTIVE",
                 "CHECK_ORIGINAL_STORE",

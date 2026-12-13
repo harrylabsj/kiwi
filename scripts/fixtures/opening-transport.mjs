@@ -27,6 +27,19 @@ globalThis.fetch = (input, init) => {
         new Response(response.body, { status: response.status, headers: response.headers }),
     );
   }
+  // Test a stale process after the platform has accepted a new deployment.
+  // Only this disposable loopback fixture reports the prior version.
+  if(process.env.KIWI_FIXTURE_STALE_RUNTIME==="1" && url.pathname==="/mcp" &&
+     typeof init?.body==="string" && JSON.parse(init.body)?.params?.name==="kiwi_merchant_store_status"){
+    return send(base.origin+url.pathname,init).then(async response=>{
+      const raw=await response.text();
+      const changed=raw.replace(/("runtime_version"\s*:\s*")\d+\.\d+\.\d+"/g,'$10.12.43"');
+      assert.notEqual(changed,raw);
+      const headers=new Headers(response.headers);
+      headers.delete("content-length");
+      return new Response(changed,{status:response.status,headers});
+    });
+  }
   if (trace) {
     const method = url.pathname === "/mcp" ? JSON.parse(init.body).params?.name : undefined;
     const action = method === "kiwi_merchant_publish_excel" ? "publish" : "authenticated";
