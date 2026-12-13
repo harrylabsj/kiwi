@@ -1807,6 +1807,8 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
         argv[1]==="recover"&&!page?{status:"blocked",code:"RECOVERY_NOT_AVAILABLE",device_state:state}:{
         device_state:state,...(count?{credential_count:count}:{}),
         ...(info?.last_recovery_at?{last_recovery_at:info.last_recovery_at}:{}),
+        ...(page==="recover"?{entry_only:true,recovery_started:false,credentials_changed:false,
+          recovery_history:info?.last_recovery_at?"latest_receipt_returned":"unverified"}:{}),
         ...(stored && page ? {status:"awaiting_owner",
           owner_url:createFixedInstanceBinding({instanceUrl:stored.instanceUrl,issuer:stored.issuer}).instanceOrigin+"/merchant/trusted/"+page}
           : {status:"verified"}),
@@ -1923,7 +1925,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
         createFixedInstanceBinding({instanceUrl:binding.instanceUrl,issuer:binding.issuer}),
         await readCommandInput()):{status:"blocked",code:"VERIFY_ORIGINAL_INSTALLATION"};
       process.stdout.write(JSON.stringify(result)+"\n");
-      return result.status==="verified"||result.status==="awaiting_owner"?0:2;
+      return ["verified","awaiting_owner","ambiguous","no_pending_match"].includes(String(result.status))?0:2;
     }
     if(command==="legacy-quotes"){
       if(argv.length!==1)return 2;

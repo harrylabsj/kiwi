@@ -1,10 +1,10 @@
 import type { FixedInstanceMcpClient } from "./mcp-client.js";
 import type { FixedInstanceBinding } from "./binding.js";
-import { ACTIVITY_TOOL, candidatePattern } from "../mcp/store-activity-schema.js";
+import { ACTIVITY_TOOL, candidatePattern, pendingKind } from "../mcp/store-activity-schema.js";
 
 type Input = Record<string, unknown>;
 type Store = {
-  ensureToken(): Promise<{ scope: string[] }>;
+  ensureToken(): Promise<{ scope: string[]; access_token?: string }>;
   clientFor(): Promise<Pick<FixedInstanceMcpClient, "listTools" | "callTool">>;
 };
 // All actions here only read. Only the original authenticated owner page may
@@ -19,30 +19,35 @@ export async function runApproval(
 ): Promise<Input> {
   const invalid = { status: "invalid", code: "INVALID_APPROVAL_QUERY" };
   const unknown = { status: "unknown", code: "CHECK_APPROVAL_RECEIPT" };
+  if (!input) return invalid;
+  const find = input.action === "find_pending";
+  if (find && (Object.keys(input).sort().join() !== "action,kind" || !pendingKind(input.kind)))
+    return invalid;
   if (
-    !input ||
-    Object.keys(input).sort().join() !== "action,candidate_id" ||
-    (input.action !== "status" &&
-      input.action !== "review_rejection" &&
-      input.action !== "review_promotion_approval" &&
-      input.action !== "review_promotion_rejection" &&
-      !(typeof input.action === "string" && ownerAction.test(input.action)) &&
-      !(
-        typeof input.action === "string" &&
-        /^review_linked_(promotion|broadcast)_(approval|rejection)$/.test(input.action)
-      )) ||
-    typeof input.candidate_id !== "string" ||
-    !new RegExp(candidatePattern).test(input.candidate_id)
+    !find &&
+    (Object.keys(input).sort().join() !== "action,candidate_id" ||
+      (input.action !== "status" &&
+        input.action !== "review_rejection" &&
+        input.action !== "review_promotion_approval" &&
+        input.action !== "review_promotion_rejection" &&
+        !(typeof input.action === "string" && ownerAction.test(input.action)) &&
+        !(
+          typeof input.action === "string" &&
+          /^review_linked_(promotion|broadcast)_(approval|rejection)$/.test(input.action)
+        )) ||
+      typeof input.candidate_id !== "string" ||
+      !new RegExp(candidatePattern).test(input.candidate_id))
   )
     return invalid;
   try {
-    const { scope } = await store.ensureToken();
+    const first = await store.ensureToken();
+    const { scope } = first;
     if (!scope.includes("merchant:activity-read") || !scope.includes("merchant:read"))
       return { status: "blocked", code: "ACTIVITY_AUTHORIZATION_REQUIRED" };
     const client = await store.clientFor();
     const response = await client.callTool(ACTIVITY_TOOL, {
       section: "approvals",
-      candidate_id: input.candidate_id,
+      ...(find ? { pending_kind: input.kind } : { candidate_id: input.candidate_id }),
     });
     const body = response.structuredContent;
     if (
@@ -51,11 +56,60 @@ export async function runApproval(
       body.truncated ||
       body.source !== "store-operations" ||
       body.section !== "approvals" ||
-      body.total !== 1 ||
       !Array.isArray(body.items) ||
-      body.items.length !== 1 ||
       body.next_cursor !== null
     )
+      return unknown;
+    if (find) {
+      const latest = await store.ensureToken();
+      if (
+        !latest.scope.includes("merchant:activity-read") ||
+        !latest.scope.includes("merchant:read") ||
+        latest.access_token !== first.access_token ||
+        body.pending_kind !== input.kind ||
+        typeof body.checked_pending !== "number" ||
+        !Number.isSafeInteger(body.checked_pending) ||
+        typeof body.total !== "number" ||
+        !Number.isSafeInteger(body.total) ||
+        body.total < 0 ||
+        body.total > body.checked_pending ||
+        typeof body.observed_at !== "string" ||
+        !Number.isFinite(Date.parse(body.observed_at)) ||
+        new Date(body.observed_at).toISOString() !== body.observed_at
+      )
+        return unknown;
+      if (body.total !== 1) {
+        if (body.items.length) return unknown;
+        return {
+          status: body.total === 0 ? "no_pending_match" : "ambiguous",
+          kind: input.kind,
+          matches: body.total,
+          checked_pending: body.checked_pending,
+          observed_at: body.observed_at,
+        };
+      }
+      const match = body.items[0];
+      const kind = String(input.kind);
+      const expectedRisk = kind.startsWith("grant_")
+        ? "authorization_change"
+        : kind.startsWith("broadcast_")
+          ? "broadcast_publish"
+          : kind === "service_resume"
+            ? "service_resume"
+            : "promotion_publish";
+      if (
+        !match ||
+        match.tool !== "kiwi_workbench_" + input.kind ||
+        match.risk !== expectedRisk ||
+        match.candidate_status !== "pending_approval" ||
+        typeof match.candidate_id !== "string" ||
+        !new RegExp(candidatePattern).test(match.candidate_id) ||
+        !(Date.parse(match.expires_at) > Math.max(Date.now(), Date.parse(body.observed_at)))
+      )
+        return unknown;
+      input = { action: "status", candidate_id: match.candidate_id };
+    } else if (body.pending_kind !== undefined) return unknown;
+    if (body.total !== 1 || body.items.length !== 1 || typeof input.candidate_id !== "string")
       return unknown;
     const item = body.items[0] as Input;
     const {
@@ -83,7 +137,21 @@ export async function runApproval(
       )
     )
       return unknown;
-    const result = { candidate_id, tool, risk, expires_at, candidate_status };
+    const result = {
+      candidate_id,
+      tool,
+      risk,
+      expires_at,
+      candidate_status,
+      ...(find
+        ? {
+            kind: body.pending_kind,
+            checked_pending: body.checked_pending,
+            matches: 1,
+            observed_at: body.observed_at,
+          }
+        : {}),
+    };
     if (operation_status !== undefined || operation_id !== undefined || decision !== undefined) {
       if (
         ["owner_kind", "owner_approve", "owner_reject", "owner_hold"].some(
