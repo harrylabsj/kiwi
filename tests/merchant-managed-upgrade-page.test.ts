@@ -160,10 +160,28 @@ describe("工作台运行时升级入口", () => {
     expect([...pane.storage]).toEqual([]);
   });
 
+  it("换版受阻时保持原申请及明确说明，不自动重试或掩盖原因",async()=>{
+    const pane=startPage({available:true},({path})=>{
+      if (path===STATUS || path===TRACKED_STATUS)
+        return Response.json({verified:true, runtimeVersion:"1.0.0", operation:{...OPERATION,state:"prepared"}});
+      if (path===UPGRADE+"/apply") return Response.json({code:"UPGRADE_PUBLICATION_PENDING"},{status:409});
+      throw Error("unexpected request");
+    });
+    await vi.waitFor(()=>expect(pane.report()).toContain("确认后本店将短暂重启"));
+    pane.click("升级到 1.0.1");
+    await vi.waitFor(()=>expect(pane.report()).toContain("核对原批次结果"));
+    expect(pane.storage.get(TRACKED)).toBe(OPERATION.id);
+    expect(pane.buttons().map(b=>b.textContent)).toEqual(["查询当前状态"]);
+    expect(()=>pane.poll()).toThrow();
+    expect(pane.calls.filter(c=>c.path===UPGRADE+"/apply")).toHaveLength(1);
+  });
+
   it.each([
     { state: "succeeded", code: undefined, summary: "已升级，就绪检查通过" },
     { state: "rolled_back", code: "CANDIDATE_NOT_READY", summary: "候选启动失败，已恢复上一版本" },
     { state: "failed", code: "DOWNLOAD_FAILED", summary: "升级未完成" },
+    { state: "rolled_back", code: "UPGRADE_PUBLICATION_PENDING", summary: "暂缓换版，当前仍运行 1.0.0。商品预览" },
+    { state: "failed", code: "UPGRADE_PUBLICATION_STATE_UNVERIFIED", summary: "无法核对原店商品发布记录" },
   ])("店主确认后仅提交一次，断线按状态恢复并展示 $state", async ({ state, code, summary }) => {
     let csrf = "initial";
     let phase = "original";

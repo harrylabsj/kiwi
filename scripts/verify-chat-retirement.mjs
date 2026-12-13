@@ -1,6 +1,7 @@
 // Local rehearsal. Extract pinned historical sources, never run git checkout,
 // deploy or read a real shop. The original and candidate use one disposable store.
 import assert from "node:assert/strict";
+import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
 import {verifyApprovalRecovery} from "./fixtures/approval-recovery.mjs";
@@ -1126,6 +1127,7 @@ async function rehearse() {
   await boot(root, pilot);
   const held = await mode(granted);
   assert.equal(held.pilot_status, "pending_publication");
+  assert.equal(checkPublicationRollback(data), "pending");
   assert.equal(held.entry_mode, "legacy");
   const review = async () =>
     (await (await adapter(granted)).callTool("kiwi_merchant_publication_review", {}))
@@ -1142,9 +1144,12 @@ async function rehearse() {
   // A restart must not silently modify the store even when a match now exists.
   await boot(root, pilot);
   assert.equal((await mode(granted)).pilot_status, "pending_publication");
+  assert.equal(checkPublicationRollback(data), "pending");
   const settled = await review();
   assert.equal(settled.status, "clear");
   assert.equal(settled.recovered_items, 1);
+  assert.equal(checkPublicationRollback(data), "clear");
+  console.log("PASS offline upgrade check held original publication until explicit reconciliation");
   assert.equal((await review()).recovered_items, 0);
   assert.equal((await mode(granted)).entry_mode, "legacy");
   await boot(root, pilot);
@@ -1818,6 +1823,7 @@ async function rehearse() {
       self_reported_client_insufficient: true,
       stale_stock_blocked: true,
       rechecked_after_rollback: true,
+      publication_rollback_held_until_reconciled: true,
       revoked_desktop_restored_legacy: true,
       refreshed_grant_preserved_entry: true,
       blocked_unverified_binding: true,
