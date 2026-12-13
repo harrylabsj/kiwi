@@ -124,7 +124,7 @@ export async function verifyUpgradedWorkbook({
     assert.equal(draft.status, 201);
     const id = (await draft.json()).candidate.candidate_id;
     const approval = pending(id);
-    console.log("PASS original 0.12.43 shop has two products and a pending decision");
+    console.log("PASS original", baseline.version, "shop has two products and a pending decision");
     const { createMerchantConnectionService } = await load("cloud/connect-service");
     const connection = createMerchantConnectionService({
       dataDir: state,
@@ -183,7 +183,7 @@ export async function verifyUpgradedWorkbook({
     };
     const before = await oldListings();
     console.log(
-      "PASS original 0.12.43 enrollment, signed binding, public card and two searchable products",
+      "PASS original", baseline.version, "enrollment, signed binding, public card and two searchable products",
     );
     await boot();
     assert.deepEqual(pending(id), approval);
