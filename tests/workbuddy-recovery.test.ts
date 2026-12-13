@@ -82,6 +82,10 @@ function fixture() {
   const flags = {
     published: true,
     verified: true,
+    state: "recoverable" as string | undefined,
+    lookupRef: ref,
+    lookupRevision: 5,
+    cardRevision: 5,
     agent,
     merchant,
     ref,
@@ -158,7 +162,7 @@ function fixture() {
         issuer_kid: signer.keyid,
         issuer_thumbprint: publicKeyThumbprint(issuer.publicKey),
         governance: { publication_state: flags.published ? "ACTIVE" : "PAUSED" },
-        card_revision: 5,
+        card_revision: flags.cardRevision,
         card_etag: "card5",
       });
     }
@@ -261,7 +265,9 @@ function fixture() {
                   listings: { used: 2 },
                   account: { merchant_id: flags.merchant, email_verified: flags.verified },
                   onboarding: { status: "published" },
-                  card: { agent_id: flags.agent, origin: flags.origin, published: true },
+                  catalog_store_state: flags.state,
+                  card: { agent_id: flags.agent, origin: flags.origin, published: true,
+                    ...(flags.state===undefined?{}:{binding_ref:flags.lookupRef,card_revision:flags.lookupRevision}) },
                 }),
               },
             ],
@@ -397,8 +403,38 @@ it("新设备用两次独立的 PKCE 授权恢复原店，不再创建名片，�
     /enrollments|card-publications|runtime-bindings|listings\/publish/,
   );
 });
+it("旧版目录缺少新字段时仍须验证原店签名及在线设备",async()=>{
+  const f=fixture();
+  f.flags.state=undefined;
+  expect(await f.run()).toMatchObject({status:"ready_for_excel"});
+  expect(f.challenges.length).toBeGreaterThan(0);
+});
+
+it.each([
+  ["multiple","CHOOSE_ORIGINAL_STORE"],["history","ORIGINAL_STORE_HISTORY"],
+  ["pending","CHECK_ORIGINAL_OPENING"],["intent_only","CHECK_ORIGINAL_OPENING"],
+  ["no_catalog_record","STORE_NOT_ACTIVE"],["unverified","ORIGINAL_STORE_UNVERIFIED"],
+  ["new_store","ORIGINAL_STORE_UNVERIFIED"],
+])("目录状态 %s 不能选店、发起店主授权或创建本地绑定",async(state,code)=>{
+  const f=fixture();
+  f.flags.state=state;
+  expect(await f.run()).toMatchObject({status:"blocked",code});
+  expect(f.calls.some(path=>path.startsWith(shop)||path.startsWith(catalog))).toBe(false);
+  expect(existsSync(join(dir,"binding.json"))).toBe(false);
+});
+
+it("两次核验间目录和名片一起换版也须停止，不保存过期的授权",async()=>{
+  const f=fixture();
+  expect(await f.run({afterLookup:()=>{f.flags.lookupRevision=6;f.flags.cardRevision=6;}})).toMatchObject({status:"blocked"});
+  expect(existsSync(join(dir,"binding.json"))).toBe(false);
+  expect(f.sends).toHaveLength(0);
+});
 it.each([
   { verified: false },
+  { lookupRef:"bound_"+"f".repeat(64) },
+  { lookupRevision:4 },
+  { lookupRef:undefined },
+  { lookupRevision:undefined },
   { merchant: "other" },
   { agent: "" },
   { expired: true },

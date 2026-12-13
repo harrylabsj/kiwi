@@ -1042,3 +1042,44 @@ test("an unavailable account list prevents a new submission but does not trap a 
  assert.deepEqual(await f.open().cancelFirstWorkbook(),{status:"cancelled",uploaded:false,deployment_submitted:false});
  assert.deepEqual(f.publications,[]);
 });
+
+test("catalog evidence can hold but cannot substitute for full account discovery", async () => {
+  const f=await fixture(), accountScope=f.app.accountScope;
+  const catalog={accountScope,account:{email_verified:true,merchant_id:"mkt_fixture"},catalog_store_state:"no_catalog_record"};
+  const inventory={scope:"account",accountScope,complete:true,existingStores:0,catalog};
+  const check=async changes=>createOpeningHost({verifiedAccountStores:async()=>({
+    accountScope,storeInventory:{...inventory,...changes},
+  })}).checkAccount();
+  assert.equal((await check({})).status,"no_existing_store");
+  assert.equal((await check({complete:false})).code,"ACCOUNT_STORES_UNVERIFIED");
+  assert.equal((await check({catalog:{...catalog,accountScope:"other"}})).code,"ACCOUNT_STORES_UNVERIFIED");
+  for (const [state,code] of [
+    ["unverified","ACCOUNT_STORES_UNVERIFIED"], ["multiple","CHOOSE_ORIGINAL_STORE"],
+    ["pending","CHECK_ORIGINAL_OPENING"], ["intent_only","CHECK_ORIGINAL_OPENING"],
+    ["history","ORIGINAL_STORE_HISTORY"], ["recoverable","EXISTING_STORE"],
+  ]) {
+    f.app.storeInventory={...inventory,catalog:{...catalog,catalog_store_state:state}};
+    assert.deepEqual(await check(f.app.storeInventory),{status:"blocked",code});
+    assert.deepEqual(await f.open().openStore({storeName:shop}),{status:"blocked",code});
+    assert.equal(f.custody.length,0);
+    assert.equal(f.publications.length,0);
+  }
+});
+test("a second catalog account, history or missing evidence during consent cannot trigger deployment",async()=>{
+  for(const change of ["account","history","lost"]){
+    const f=await fixture(),accountScope=f.app.accountScope;
+    const catalog={accountScope,account:{email_verified:true,merchant_id:"mkt_original"},catalog_store_state:"no_catalog_record"};
+    f.app.storeInventory={scope:"account",accountScope,complete:true,existingStores:0,catalog};
+    f.providers.authorizePublication=async()=>{
+      if(change==="account")catalog.account.merchant_id="mkt_replacement";
+      if(change==="history")catalog.catalog_store_state="history";
+      if(change==="lost")delete f.app.storeInventory.catalog;
+      return true;
+    };
+    const result=await f.open().openStore({storeName:shop});
+    assert.equal(result.code,change==="history"?"ORIGINAL_STORE_HISTORY":"ACCOUNT_STORES_UNVERIFIED");
+    assert.equal(f.publications.length,0);
+    assert.equal(existsSync(join(f.privateDir,"opening","submitted.json")),false);
+    assert.doesNotMatch(readFileSync(join(f.privateDir,"opening","prepared.json"),"utf8"),/mkt_original|mkt_replacement/);
+  }
+});

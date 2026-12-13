@@ -89,6 +89,9 @@ export interface MerchantStats {
 
 /** 商家当前上云/名片/心跳/商品名额状态，只读自 Catalog。 */
 export interface MerchantServiceStatus {
+  /** Catalog-account evidence only. Never establishes WorkBuddy ownership. */
+  readonly catalog_store_state?: "unverified" | "multiple" | "pending" | "history" | "recoverable" |
+    "intent_only" | "no_catalog_record";
   readonly first_product?: Partial<Record<
     "started_at" | "saved_at" | "published_at" | "found_at" | "received_at" | "customer_at", string | null
   >>;
@@ -106,6 +109,8 @@ export interface MerchantServiceStatus {
   };
   readonly card: {
     readonly agent_id?:string;
+    readonly binding_ref?:string;
+    readonly card_revision?:number;
     readonly published: boolean;
     readonly origin: string;
     readonly verification_level: string;
@@ -359,7 +364,23 @@ export class MerchantPublicationClient {
           && Number.isFinite(Date.parse(value)))) first[key] = value;
       }
     }
+    const state = body.catalog_store_state;
+    const modern = state !== undefined;
+    const recoverable = state === "recoverable";
+    const target = typeof card.agent_id==="string" && /^cagt_[a-zA-Z0-9_-]{1,90}$/.test(card.agent_id) &&
+      account.email_verified===true && status==="published" && card.published===true;
+    if ((modern && (typeof state!=="string" ||
+        !["unverified","multiple","pending","history","recoverable","intent_only","no_catalog_record"].includes(state))) ||
+        (recoverable && (!target || typeof card.binding_ref!=="string" ||
+          !/^bound_[a-f0-9]{64}$/.test(card.binding_ref) || !Number.isSafeInteger(card.card_revision) ||
+          Number(card.card_revision)<1 || !asString(card,"origin"))) ||
+        (!recoverable && (card.binding_ref!==undefined || card.card_revision!==undefined ||
+          (modern && card.agent_id!==undefined))) ||
+        ((state==="no_catalog_record" || state==="intent_only") &&
+          (status!=="not_started" || card.published || used>0 || authorizationUrl!=="" || asString(card,"origin")!=="")))
+      throw new CatalogSourceError("response_invalid","inconsistent Catalog store history");
     return {
+      ...(modern ? {catalog_store_state:state as MerchantServiceStatus["catalog_store_state"]} : {}),
       ...(body.first_product === undefined ? {} : { first_product: first }),
       account: {
         merchant_id: asString(account, "merchant_id"),
@@ -371,10 +392,10 @@ export class MerchantPublicationClient {
         expires_at: asString(onboarding, "expires_at"),
       },
       card: {
-        ...(typeof card.agent_id==="string"&&/^cagt_[a-zA-Z0-9_-]{1,90}$/.test(card.agent_id)&&
-            account.email_verified===true&&status==="published"&&card.published===true?{agent_id:card.agent_id}:{}),
+        ...(target && (!modern || recoverable) ? {agent_id:card.agent_id as string} : {}),
+        ...(recoverable ? {binding_ref:card.binding_ref as string,card_revision:card.card_revision as number}:{}),
         published: card.published,
-        origin: asString(card, "origin"),
+        origin: modern && !recoverable ? "" : asString(card, "origin"),
         verification_level: asString(card, "verification_level"),
       },
       presence: {

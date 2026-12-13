@@ -142,7 +142,39 @@ async function account() {
   const cookie = created.headers["set-cookie"].split(";")[0];
   const profile = await bridge("GET", "/v1/accounts/me", undefined, { cookie });
   assert.equal(profile.status, 200);
+  // Exercise the real account status handler through the temporary connector
+  // authorization flow. Credentials stay inside this disposable Catalog fixture.
+  const lookup = async () => {
+    const { MerchantPublicationClient } = await import("../dist/merchant-gateway/catalog-publications.js");
+    const root = "/v1/connector-identity/";
+    const headers = {authorization:"Bearer isolated-recovery-test"};
+    const auth = await bridge("POST",root+"requests",
+      {return_url:"https://connector.kiwi.example/connect/callback",client_label:"local store rehearsal"},headers);
+    assert.ok(auth.status===200 || auth.status===201);
+    const request_id=JSON.parse(auth.text).request.request_id;
+    const accepted=await bridge("POST",root+"requests/"+request_id+"/decision",{decision:"approve"},{cookie});
+    assert.equal(accepted.status,200);
+    const code=new URL(JSON.parse(accepted.text).redirect_url).searchParams.get("code");
+    const issued=await bridge("POST",root+"exchange",{request_id,code},headers);
+    assert.equal(issued.status,200);
+    const token=JSON.parse(issued.text).credential.access_token;
+    assert.ok(token);
+    try {
+      const client=new MerchantPublicationClient({baseUrl:catalog,fetchImpl:transport});
+      return await client.fetchServiceStatus(token);
+    } finally {
+      const revoked=await bridge("POST",root+"revoke",{}, {authorization:"Bearer "+token});
+      assert.equal(revoked.status,200);
+    }
+  };
+  if (process.argv.includes("--recovery-proof")) {
+    const initial=await lookup();
+    assert.equal(initial.catalog_store_state,"no_catalog_record");
+    assert.equal(initial.card.binding_ref,undefined);
+    console.log("PASS authenticated Catalog read found no prior record before the simulated opening");
+  }
   return {
+    lookup,
     accountId: JSON.parse(created.text).account_id,
     merchantId: JSON.parse(profile.text).merchant_id,
   };
@@ -624,11 +656,11 @@ async function verifyOriginalEndpoint() {
     trust: { resolveIssuerKey: kid => kid === "cross-test-issuer" ? trusted : undefined },
     fetchImpl: transport,
   });
-  const status = {
-    account: {merchant_id: ownerAccount.merchantId, email_verified: true},
-    onboarding: {status: session.status},
-    card: {agent_id:session.catalog_agent_id, published:true, origin},
-  };
+  const status = await ownerAccount.lookup();
+  assert.equal(status.catalog_store_state,"recoverable");
+  assert.equal(status.account.merchant_id,ownerAccount.merchantId);
+  assert.equal(status.card.agent_id,session.catalog_agent_id);
+  assert.equal(status.card.card_revision,session.card_revision);
   const proof = origin + "/control/challenge";
   const nonces = new Set();
   let previous;
@@ -648,7 +680,13 @@ async function verifyOriginalEndpoint() {
     previous = await res.json();
     return Response.json(previous);
   };
+  for (const conflict of [{binding_ref:"bound_"+"f".repeat(64)},{card_revision:status.card.card_revision+1}]) {
+    await assert.rejects(resolveOriginalStore({...status,card:{...status.card,...conflict}},source,Date.now,fetchProof),
+      {code:"ORIGINAL_STORE_UNVERIFIED"});
+    assert.equal(nonces.size,0);
+  }
   const first = await resolveOriginalStore(status,source,Date.now,fetchProof);
+  assert.equal(first.id,status.card.binding_ref);
   assert.equal(first.binding.instanceOrigin,origin);
   assert.ok(first.id.startsWith("bound_"));
   await assert.rejects(resolveOriginalStore(status,source,Date.now,async (url,init)=>{
@@ -660,7 +698,9 @@ async function verifyOriginalEndpoint() {
   assert.equal(second.id,first.id);
   assert.equal(nonces.size,2);
   assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:1});
-  return { live_runtime_proofs:nonces.size, replay_rejected:true, credentials_sent:false, original_store_unchanged:true };
+  return { live_runtime_proofs:nonces.size, replay_rejected:true, credentials_sent:false, original_store_unchanged:true,
+    catalog_account_read:true,initial_no_record:true,matched_binding:true,matched_card_revision:true,
+    stale_binding_and_revision_held:true };
 }
 
 async function verifySingleLaunch() {
@@ -987,6 +1027,17 @@ async function run() {
   save(configFile, config);
   ownerAccount = await account();
   const host = await hostFixture(root, origin, developmentProgram);
+  if (process.argv.includes("--recovery-proof")) {
+    const original = host.providers.verifiedApplication;
+    host.providers.verifiedApplication = async () => {
+      const verified = await original();
+      if (verified.newStore) {
+        const status = await ownerAccount.lookup();
+        verified.storeInventory.catalog = {accountScope:verified.accountScope, ...status};
+      }
+      return verified;
+    };
+  }
   const staleArtifact = process.argv.includes("--stale-artifact");
   const staleRuntime = staleArtifact || process.argv.includes("--stale-runtime");
   let simulateOldVersion=staleRuntime;

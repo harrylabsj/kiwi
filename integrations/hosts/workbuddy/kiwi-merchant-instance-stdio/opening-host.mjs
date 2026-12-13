@@ -111,6 +111,20 @@ function requireNewStore(verified) {
   );
   requireMatch(inventory.existingStores === 0,
     inventory.existingStores === 1 ? "EXISTING_STORE" : "CHOOSE_ORIGINAL_STORE");
+  // An authenticated Catalog lookup can veto creation. It can never replace
+  // the independent, complete WorkBuddy account inventory above.
+  if (!Object.hasOwn(inventory,"catalog")) return;
+  const evidence = inventory.catalog;
+  requireMatch(evidence?.accountScope === verified.accountScope &&
+    evidence.account?.email_verified === true && validApp(evidence.account.merchant_id),
+    "ACCOUNT_STORES_UNVERIFIED");
+  const state = evidence.catalog_store_state;
+  if (state === "multiple") throw new Hold("CHOOSE_ORIGINAL_STORE");
+  if (state === "recoverable") throw new Hold("EXISTING_STORE");
+  if (state === "history") throw new Hold("ORIGINAL_STORE_HISTORY");
+  if (state === "pending" || state === "intent_only") throw new Hold("CHECK_ORIGINAL_OPENING");
+  requireMatch(state === "no_catalog_record", "ACCOUNT_STORES_UNVERIFIED");
+  return hash(JSON.stringify(["catalog-account-v1", verified.accountScope, evidence.account.merchant_id]));
 }
 
 function inspectTarget(workspace, verified, receiptOnly, openingNew) {
@@ -125,7 +139,7 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
       hostOrigin.test(verified.origin),
     "HOST_VERIFICATION_REQUIRED",
   );
-  if (openingNew) requireNewStore(verified);
+  const catalogAccount = openingNew ? requireNewStore(verified) : undefined;
   const app = resolveBoundDirectory({ workspace, appId: verified.appId, origin: verified.origin });
   const marker = join(
     app.workspace,
@@ -137,7 +151,7 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
   const target = hash(
     JSON.stringify([verified.accountScope, app.app_id, app.origin, app.workspace, app.local_dir]),
   );
-  return { ...app, target, accountScope: verified.accountScope };
+  return { ...app, target, accountScope: verified.accountScope, catalogAccount };
 }
 function preparedConfig(dir, app, name) {
   const config = document(join(dir, "cloud.config.json")),
@@ -261,7 +275,8 @@ export function createOpeningHost(host) {
         );
         const saved = document(record);
         requireMatch(
-          saved.target === app.target && saved.digest === tree(out) && sameIntent(saved, session),
+          saved.target === app.target && saved.digest === tree(out) && sameIntent(saved, session) &&
+            (!saved.catalogAccount || saved.catalogAccount === app.catalogAccount),
           "INSTALLATION_MISMATCH",
         );
         preparedConfig(out, app, storeName);
@@ -332,7 +347,8 @@ export function createOpeningHost(host) {
         const digest = tree(out);
         const verified = await current();
         requireMatch(
-          verified.app.target === app.target && verified.dir === dir,
+          verified.app.target === app.target && verified.dir === dir &&
+            verified.app.catalogAccount === app.catalogAccount,
           "INSTALLATION_MISMATCH",
         );
         // Only the protected owner vault receives this buffer, never a chat, log or journal.
@@ -352,6 +368,7 @@ export function createOpeningHost(host) {
             digest,
             version: release.version,
             artifact: release.artifactSha256,
+            ...(app.catalogAccount ? {catalogAccount:app.catalogAccount} : {}),
             storeName,
             placeholder: release.placeholderSha256,
             ...(session ? { intent: session.intent } : {}),
@@ -385,6 +402,8 @@ export function createOpeningHost(host) {
         sameIntent(record, session) && (!session || session.dir === dir),
         "INSTALLATION_MISMATCH",
       );
+      requireMatch(!record.catalogAccount || record.catalogAccount===app.catalogAccount,
+        "ACCOUNT_STORES_UNVERIFIED");
       const claim = join(dir, "submitted.json"),
         directory = join(dir, "deployment");
       if (lstatSync(claim, { throwIfNoEntry: false })) {
@@ -422,6 +441,7 @@ export function createOpeningHost(host) {
       requireMatch(allowed === true, "PUBLICATION_NOT_AUTHORIZED");
       if (session) await session.check();
       const check = await current();
+      requireMatch(check.app.catalogAccount === app.catalogAccount,"ACCOUNT_STORES_UNVERIFIED");
       requireMatch(
         check.dir === dir &&
           check.app.target === app.target &&

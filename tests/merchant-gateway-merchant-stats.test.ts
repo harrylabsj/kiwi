@@ -193,3 +193,23 @@ describe("fetchServiceStatus", () => {
     expect(old.listings).toEqual({ used: 1, total: 5, plan: "lite" });
   });
 });
+
+it("目录查店保留原绑定和名片版本，拒绝候选冲突、缺失证据或虚构空店",async()=>{
+  const data={
+    ok:true,catalog_store_state:"recoverable",account:{merchant_id:"mkt_a",email_verified:true},
+    onboarding:{status:"published",authorization_url:"",expires_at:""},
+    card:{published:true,origin:"https://original.app.workbuddy.host",agent_id:"cagt_original",
+      binding_ref:"bound_"+"a".repeat(64),card_revision:2,verification_level:"verified"},
+    presence:{state:"fresh",last_seen_at:""},listings:{used:1,total:5,plan:"lite"},
+  };
+  const lookup=(patch:Record<string,unknown>)=>client(stubFetch({body:{...data,...patch}})).fetchServiceStatus("fixture");
+  expect((await lookup({})).card).toEqual(data.card);
+  for (const patch of [
+    {catalog_store_state:"multiple"},{catalog_store_state:"no_catalog_record"},
+    {catalog_store_state:"bogus"},{card:{...data.card,binding_ref:undefined}},
+    {card:{...data.card,card_revision:0}}, {card:{...data.card,card_revision:2.5}},
+    {card:{...data.card,published:false}},{account:{...data.account,email_verified:false}},
+    {catalog_store_state:"no_catalog_record",card:{published:false,origin:"",verification_level:"unknown"},
+      onboarding:{status:"not_started",authorization_url:"",expires_at:""}},
+  ])await expect(lookup(patch)).rejects.toThrow(/inconsistent Catalog store history/);
+});
