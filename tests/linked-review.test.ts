@@ -32,7 +32,7 @@ function example(broadcast = false) {
     actor_role: "owner",
     action: "broadcast.draft",
     authorization_generation: 0,
-    matched_grant_ids: [],
+    matched_grant_ids: [] as string[],
   };
   const w = {
     workflow_id: "pwf_" + "x".repeat(22),
@@ -216,6 +216,21 @@ it.each([true, false])(
           )
         ).status,
       ).toBe("blocked");
+      delete item.linked_approve;
+      item.linked_hold = "LINKED_DRAFT_AUTH_CHANGED";
+      expect(await ask("status")).toMatchObject({
+        status: "verified",
+        linked_hold: "LINKED_DRAFT_AUTH_CHANGED",
+      });
+      expect(await ask("review_linked_" + stage + "_approval")).toEqual({
+        status: "blocked",
+        code: "LINKED_DRAFT_AUTH_CHANGED",
+      });
+      expect(await ask("review_linked_" + stage + "_rejection")).toMatchObject({
+        status: "awaiting_owner",
+        decision: "reject",
+      });
+      delete item.linked_hold;
       item.linked_approve = item.linked_reject;
       expect((await ask("status")).status).toBe("unknown");
       for (const args of callTool.mock.calls)
@@ -283,3 +298,93 @@ it("does not treat a pending or mismatched receipt as a public feed write", asyn
   delete item.linked_candidate_id;
   expect((await ask()).linked_partial).toBe(true);
 });
+
+it.each([false, true])(
+  "操作员拟稿须核对原授权、全部促销商品及授权代次，审批和执行均适用 %s",
+  (broadcast) => {
+    const f = example(broadcast);
+    const subject = "operator:limited",
+      noticeId = "mgr_" + "a".repeat(22),
+      productId = "mgr_" + "b".repeat(22);
+    const freeze = () => {
+      f.candidate.arguments[broadcast ? "authorization" : "broadcast_authorization"] =
+        structuredClone(f.auth);
+      f.candidate.arguments_hash = contentHash(f.candidate.arguments);
+    };
+    Object.assign(f.auth, {
+      actor_id: subject,
+      actor_role: "operator",
+      matched_grant_ids: [noticeId],
+      authorization_generation: 4,
+    });
+    freeze();
+    const noApproval = {
+      hold: "LINKED_DRAFT_AUTH_CHANGED",
+      approve: undefined,
+      reject: expect.any(String),
+    };
+    expect(f.read()).toMatchObject(noApproval);
+    let notice = { authorized: true, grantIds: [noticeId], generation: 4 };
+    let product = { authorized: true, grantIds: [productId], generation: 4 };
+    const authorizeSubject = vi.fn((shop: string, actor: string, request: { action: string }) => {
+      expect(shop).toBe(merchant);
+      expect(actor).toBe(subject);
+      if (request.action === "broadcast.draft") {
+        expect(request).toEqual({ action: "broadcast.draft", resourceType: "merchant" });
+        return notice;
+      }
+      expect(request).toEqual({
+        action: "product.draft",
+        resourceType: "product",
+        resourceIds: ["TEST"],
+      });
+      return product;
+    });
+    f.ctx.grants = { authorizeSubject };
+    const initial = f.read()!;
+    expect(initial.approve).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(linkedProjection(initial))).not.toMatch(
+      /operator:|mgr_|Private|Original|TEST/,
+    );
+    f.ctx.resumingApproval = true;
+    f.candidate.status = "approved";
+    expect(f.read()?.approve).toBe(initial.approve);
+    for (const change of [
+      { authorized: false },
+      { generation: 5 },
+      { grantIds: [] },
+      { grantIds: ["mgr_" + "c".repeat(22)] },
+    ]) {
+      notice = { authorized: true, generation: 4, grantIds: [noticeId], ...change };
+      expect(f.read()).toMatchObject(noApproval);
+      expect(f.read()?.reject).toBe(initial.reject);
+    }
+    notice = { authorized: true, generation: 4, grantIds: [noticeId] };
+    product = { ...product, authorized: false };
+    expect(f.read()).toMatchObject(noApproval);
+    product = { authorized: true, generation: 4, grantIds: ["mgr_" + "d".repeat(22)] };
+    expect(f.read()?.approve).not.toBe(initial.approve);
+    f.ctx.grants = {
+      authorizeSubject: () => {
+        throw Error("offline");
+      },
+    };
+    expect(f.read()).toMatchObject(noApproval);
+    for (const patch of [
+      { actor_role: "viewer" },
+      { actor_id: owner },
+      { actor_id: "other\ninvalid" },
+      { matched_grant_ids: [] },
+      { matched_grant_ids: [noticeId, noticeId] },
+      { matched_grant_ids: ["unknown"] },
+    ]) {
+      Object.assign(
+        f.auth,
+        { actor_id: subject, actor_role: "operator", matched_grant_ids: [noticeId] },
+        patch,
+      );
+      freeze();
+      expect(f.read()).toBeUndefined();
+    }
+  },
+);

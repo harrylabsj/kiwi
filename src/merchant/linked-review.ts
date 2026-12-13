@@ -1,4 +1,5 @@
 import { contentHash, type WriteApprovalCandidate } from "../agent/merchant/action-candidate.js";
+import type { MerchantGrantStore } from "./grant-store.js";
 import type { MerchantFeedStore } from "./feed-store.js";
 import type { ClockSafetyStore } from "./clock-safety.js";
 import type { MerchantPromotionStore } from "./promotion-store.js";
@@ -10,6 +11,7 @@ type Fields = Record<string, unknown>;
 type Context = {
   merchant: string;
   actor: string;
+  grants?: Pick<MerchantGrantStore, "authorizeSubject">;
   workflows: Pick<PromotionBroadcastWorkflowStore, "get" | "listForRecovery">;
   promotions: Pick<MerchantPromotionStore, "getPromotion">;
   feed: Pick<MerchantFeedStore, "getBroadcast">;
@@ -85,12 +87,23 @@ export function linkedReview(c: WriteApprovalCandidate, ctx: Context) {
     !w.promotion_candidate_id ||
     !b ||
     !auth ||
-    auth.actor_id !== ctx.actor ||
-    auth.actor_role !== "owner" ||
+    !text(auth.actor_id, 160) ||
+    auth.actor_id.trim() !== auth.actor_id ||
     auth.action !== "broadcast.draft" ||
     !Number.isSafeInteger(auth.authorization_generation) ||
     !Array.isArray(auth.matched_grant_ids) ||
-    auth.matched_grant_ids.length ||
+    !(
+      (auth.actor_role === "owner" &&
+        auth.actor_id === ctx.actor &&
+        auth.matched_grant_ids.length === 0) ||
+      (auth.actor_role === "operator" &&
+        auth.actor_id !== ctx.actor &&
+        auth.matched_grant_ids.length > 0 &&
+        auth.matched_grant_ids.every(
+          (grant) => typeof grant === "string" && /^mgr_[A-Za-z0-9_-]{22}$/.test(grant),
+        ) &&
+        new Set(auth.matched_grant_ids).size === auth.matched_grant_ids.length)
+    ) ||
     !equal(auth, publish ? a.broadcast_authorization : a.authorization)
   )
     return;
@@ -139,6 +152,34 @@ export function linkedReview(c: WriteApprovalCandidate, ctx: Context) {
   }
   const stage = publish ? "promotion" : "broadcast";
   const promotion = promotionSnapshot(row);
+  // The original operator needed both grants to prepare this pair. Evaluate
+  // both again at review, signature and worker handoff, even after a restart.
+  // Expiry alone need not bump the generation, so compare the matched IDs too.
+  let operatorGrants: string[] | undefined;
+  if (auth.actor_role === "operator" && ctx.grants) {
+    try {
+      const notice = ctx.grants.authorizeSubject(ctx.merchant, auth.actor_id, {
+        action: "broadcast.draft",
+        resourceType: "merchant",
+      });
+      const products = ctx.grants.authorizeSubject(ctx.merchant, auth.actor_id, {
+        action: "product.draft",
+        resourceType: "product",
+        resourceIds: row.sku_refs,
+      });
+      if (
+        notice.authorized &&
+        products.authorized &&
+        products.grantIds.length &&
+        notice.generation === auth.authorization_generation &&
+        products.generation === notice.generation &&
+        equal([...notice.grantIds].sort(), [...auth.matched_grant_ids].sort())
+      )
+        operatorGrants = [...products.grantIds].sort();
+    } catch {
+      // Unknown grants cannot authorize a publication. The owner can still reject.
+    }
+  }
   const key = (decision: string) =>
     contentHash([
       "linked-public-feed-v1",
@@ -156,10 +197,13 @@ export function linkedReview(c: WriteApprovalCandidate, ctx: Context) {
       promotion,
       b,
       auth,
+      // Preserve existing owner digests and permit a safe rejection after expiry.
+      ...(decision === "approve" && operatorGrants ? [operatorGrants] : []),
     ]).slice(7);
   const reject = key("reject");
   let hold: string | undefined;
-  if (
+  if (auth.actor_role === "operator" && !operatorGrants) hold = "LINKED_DRAFT_AUTH_CHANGED";
+  else if (
     publish &&
     entries.some(
       (e) =>

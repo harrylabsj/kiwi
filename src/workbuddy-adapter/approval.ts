@@ -315,6 +315,7 @@ export async function runApproval(
           : yes !== undefined ||
             typeof hold !== "string" ||
             ![
+              "LINKED_DRAFT_AUTH_CHANGED",
               "LINKED_WORKFLOW_CONFLICT",
               "LINKED_CLOCK_UNVERIFIED",
               "LINKED_PROMOTION_CHANGED",

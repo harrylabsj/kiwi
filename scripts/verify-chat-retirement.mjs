@@ -858,7 +858,12 @@ async function rehearse() {
     database: join(data,"state.sqlite"), owner, actor, session, request, cookie, origin,
   };
   const promotions = await seedPromotions(promotionContext);
-  const linkedRequests = await seedLinkedApprovals(promotionContext);
+  const linkedRequests = await seedLinkedApprovals(promotionContext,{
+    sessions:await load(old,"auth/merchant-sessions"),
+    MerchantGrantStore:(await load(old,"merchant/grant-store")).MerchantGrantStore,
+    createVerifiedActorContext:(await load(old,"merchant/application/actor")).createVerifiedActorContext,
+    oauth:join(data,"oauth.sqlite"),
+  });
   const ownerRequests=await seedOwnerDecisions(promotionContext,{
     MerchantFeedStore:(await load(old,"merchant/feed-store")).MerchantFeedStore,
     MerchantGrantStore:(await load(old,"merchant/grant-store")).MerchantGrantStore,
@@ -1810,7 +1815,7 @@ async function rehearse() {
       retained_old_product_decisions: oldChangeReceipts.length + 1,
       chat_promotions: {skus:2, min_quantities:[3,5], prices_minor:[1029,975], replay_after_restart:true, withdrawal_verified:true, rollback_verified:true},
       owner_approvals:{legacy_requests:8,approved_feed:3,approved_grants:2,rejected:3,stale_decisions_held:2,rollback_verified:true,receipts_after_upgrade:8},
-      linked_approvals:{original_requests:3,signatures:5,feed_events:1,receipt_after_upgrade:true,restart_verified:true,rollback_verified:true,clock_held:true},
+      linked_approvals:{original_requests:5,operator_requests:2,signatures:9,feed_events:2,revoked_operator_held:true,receipt_after_upgrade:true,restart_verified:true,rollback_verified:true,clock_held:true},
       promotion_decisions: {approved: 2, rejected: 1, unsigned_restart: true, rollback_verified: true},
       resume_decision: {...resumeDecision,rollback_verified:true},
       commit: baseline,
