@@ -1,0 +1,994 @@
+/** Private host library. No CLI entry point, account lookup, deployment or
+ * permission issuance. The platform integration owns all of those decisions.
+ * A workspace marker alone has no authority, even if every local hash matches. */
+import { spawnSync } from "node:child_process";
+import { installationState, openingReadiness } from "./opening-readiness.mjs";
+import { readAdapterReceipt } from "./opening-result.mjs";
+import { ownerTarget, waitForOwner } from "./opening-owner.mjs";
+import { createHash, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { Socket } from "node:net";
+import { setTimeout as wait } from "node:timers/promises";
+import { isAbsolute, join, sep } from "node:path";
+import { resolveBoundDirectory } from "../kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/resolve-upgrade-target.mjs";
+
+const hash = (data) => "sha256:" + createHash("sha256").update(data).digest("hex");
+const validHash = (v) => typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v);
+const hostOrigin = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/;
+const validApp = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+const ttl = 30 * 60000;
+class Hold extends Error {}
+function requireMatch(condition, code = "OPENING_NOT_VERIFIED") {
+  if (!condition) throw new Hold(code);
+}
+function read(file) {
+  const stat = lstatSync(file);
+  requireMatch(
+    stat.isFile() && stat.nlink === 1 && stat.size <= 64 * 1024 * 1024,
+    "INVALID_ARTIFACT",
+  );
+  return readFileSync(file);
+}
+function document(file) {
+  return JSON.parse(read(file).toString("utf8"));
+}
+function tree(root) {
+  const entries = [];
+  function visit(dir, prefix) {
+    requireMatch(lstatSync(dir).isDirectory(), "INVALID_ARTIFACT");
+    for (const name of readdirSync(dir)) {
+      requireMatch(!/[\p{Cc}\\]/u.test(name), "INVALID_ARTIFACT");
+      const path = join(dir, name),
+        key = prefix + name;
+      if (lstatSync(path).isDirectory()) visit(path, key + "/");
+      else entries.push(key + "\0" + hash(read(path)));
+    }
+  }
+  visit(root, "");
+  return hash(entries.sort().join("\n"));
+}
+function verifyProgram(release) {
+  requireMatch(
+    release && isAbsolute(release.directory) && validHash(release.artifactSha256),
+    "RELEASE_NOT_VERIFIED",
+  );
+  const dir = realpathSync(release.directory);
+  const manifest = document(join(dir, "build-manifest.json"));
+  const pkg = document(join(dir, "package.json"));
+  requireMatch(
+    manifest.artifact_kind === "kiwi-merchant-cloud-package" &&
+      manifest.artifact_sha256 === release.artifactSha256 &&
+      pkg.name === "@harrylabsj/kiwi-merchant-cloud" &&
+      pkg.version === manifest.runtime_version &&
+      pkg.version === release.version &&
+      /^\d+\.\d+\.\d+$/.test(release.version) &&
+      Array.isArray(manifest.files),
+    "RELEASE_NOT_VERIFIED",
+  );
+  const paths = new Set();
+  const entries = manifest.files.map((item) => {
+    requireMatch(
+      typeof item.path === "string" &&
+        !/[\p{Cc}\\]/u.test(item.path) &&
+        item.path.split("/").every((part) => part && part !== "." && part !== "..") &&
+        !paths.has(item.path) &&
+        validHash(item.sha256),
+      "RELEASE_NOT_VERIFIED",
+    );
+    paths.add(item.path);
+    const path = join(dir, item.path);
+    requireMatch(realpathSync(path) === path, "RELEASE_NOT_VERIFIED");
+    const bytes = read(path);
+    requireMatch(bytes.length === item.size && hash(bytes) === item.sha256, "RELEASE_NOT_VERIFIED");
+    return item.path + "\0" + item.sha256;
+  });
+  requireMatch(
+    ["index.js", "prepare.mjs", "package.json", "deployment-lock.json", "app/cloud/main.js"].every(
+      (p) => paths.has(p),
+    ) && hash(entries.sort().join("\n")) === release.artifactSha256,
+    "RELEASE_NOT_VERIFIED",
+  );
+  return dir;
+}
+function inspectTarget(workspace, verified, receiptOnly = false) {
+  requireMatch(
+    verified &&
+      (verified.newStore === true || (receiptOnly && verified.newStore === false)) &&
+      verified.persistentStorage === true &&
+      verified.a2a === true &&
+      validHash(verified.accountScope) &&
+      validApp(verified.appId) &&
+      typeof verified.origin === "string" &&
+      hostOrigin.test(verified.origin),
+    "HOST_VERIFICATION_REQUIRED",
+  );
+  const app = resolveBoundDirectory({ workspace, appId: verified.appId, origin: verified.origin });
+  const marker = join(
+    app.workspace,
+    "." + (app.app_id.startsWith("wbapp_") ? app.app_id : "wbapp_" + app.app_id) + ".genie",
+  );
+  // WorkBuddy can update non-identity fields in the marker after publication.
+  // The binding is appId + canonical local directory; the marker is never a grant.
+  read(marker);
+  const target = hash(
+    JSON.stringify([verified.accountScope, app.app_id, app.origin, app.workspace, app.local_dir]),
+  );
+  return { ...app, target, accountScope: verified.accountScope };
+}
+function preparedConfig(dir, app, name) {
+  const config = document(join(dir, "cloud.config.json")),
+    o = config.workbuddy_opening;
+  const profile = read(join(dir, "pilot", "merchant.yaml")).toString("utf8");
+  const owner = o?.runtime_owner;
+  requireMatch(
+    o &&
+      Object.keys(o).sort().join() === "app_id,created_at,origin,runtime_owner,store_name" &&
+      o.app_id === app.app_id &&
+      o.origin === app.origin &&
+      o.store_name === name &&
+      /^merchant-[a-f0-9]{32}$/.test(owner) &&
+      Number.isFinite(Date.parse(o.created_at)) &&
+      config.public_origin === app.origin &&
+      config.workbuddy_entry === "conversation" &&
+      config.data_dir === "/workspace/.kiwi-runtime" &&
+      config.products_file === "/workspace/.kiwi-runtime/products.json" &&
+      config.profile === "pilot/merchant.yaml" &&
+      config.a2a_auth === "signature" &&
+      !config.sample &&
+      !config.allow_insecure_catalog &&
+      config.catalog_url === "https://catalog.kiwi.harrylabsj.com" &&
+      profile.includes("\nowner_id: " + owner + "\n") &&
+      profile.includes("\nagent_id: merchant-agent:" + owner + "\n") &&
+      profile.includes("\nname: " + JSON.stringify(name) + "\n"),
+    "INSTALLATION_MISMATCH",
+  );
+  const age = Date.now() - Date.parse(o.created_at);
+  requireMatch(age >= 0 && age < ttl, "OPENING_EXPIRED");
+  return o;
+}
+function checkBootstrap(dir, opening, password) {
+  const data = document(join(dir, "admin-bootstrap.json"));
+  const match = /^scrypt\$16384\$([A-Za-z0-9_-]{22})\$([A-Za-z0-9_-]{43})$/.exec(
+    data.password_hash,
+  );
+  requireMatch(
+    match &&
+      password.length === 43 &&
+      data.merchant_id === opening.runtime_owner &&
+      data.principal_id === "merchant-agent:" + opening.runtime_owner &&
+      timingSafeEqual(
+        scryptSync(password, match[1], 32, { N: 16384 }),
+        Buffer.from(match[2], "base64url"),
+      ),
+    "CREDENTIAL_MISMATCH",
+  );
+}
+async function guarded(run) {
+  try {
+    return await run();
+  } catch (e) {
+    return { status: "blocked", code: e instanceof Hold ? e.message : "CHECK_ORIGINAL_OPENING" };
+  }
+}
+
+/** Host-only methods. Providers must obtain current account/application evidence
+ * independently. Never implement them using model supplied fields or local markers. */
+export function createOpeningHost(host) {
+  async function current(receiptOnly = false) {
+    requireMatch(
+      typeof host.verifiedApplication === "function" &&
+        typeof host.verifiedRelease === "function" &&
+        typeof host.storeCredential === "function" &&
+        typeof host.verifiedDeployment === "function" &&
+        typeof host.startAdapter === "function",
+      "HOST_VERIFICATION_REQUIRED",
+    );
+    const app = inspectTarget(host.workspace, await host.verifiedApplication(), receiptOnly);
+    const root = realpathSync(host.privateDir),
+      stat = lstatSync(root);
+    requireMatch(
+      isAbsolute(host.privateDir) &&
+        lstatSync(host.privateDir).isDirectory() &&
+        stat.isDirectory() &&
+        !(stat.mode & 0o077) &&
+        (process.getuid?.() === undefined || stat.uid === process.getuid()) &&
+        root !== app.workspace &&
+        !root.startsWith(app.workspace + sep) &&
+        !app.workspace.startsWith(root + sep),
+      "PRIVATE_DIRECTORY_REQUIRED",
+    );
+    return { app, dir: join(root, "opening") };
+  }
+  async function prepare(storeName, session) {
+    return guarded(async () => {
+      requireMatch(
+        typeof storeName === "string" &&
+          storeName === storeName.trim() &&
+          storeName.length > 0 &&
+          storeName.length <= 80 &&
+          !/[\p{Cc}]/u.test(storeName),
+        "INVALID_STORE_NAME",
+      );
+      const { app, dir } = await current();
+      if (session)
+        requireMatch(session.target === app.target && session.dir === dir, "INSTALLATION_MISMATCH");
+      const out = join(dir, "deployment"),
+        record = join(dir, "prepared.json");
+      const prior = lstatSync(dir, { throwIfNoEntry: false });
+      if (prior) {
+        requireMatch(
+          prior.isDirectory() &&
+            !(prior.mode & 0o077) &&
+            lstatSync(record, { throwIfNoEntry: false })?.isFile(),
+          "CHECK_ORIGINAL_OPENING",
+        );
+        const saved = document(record);
+        requireMatch(
+          saved.target === app.target && saved.digest === tree(out) && sameIntent(saved, session),
+          "INSTALLATION_MISMATCH",
+        );
+        preparedConfig(out, app, storeName);
+        return {
+          status: "prepared",
+          directory: out,
+          digest: saved.digest,
+          version: saved.version,
+          replay: true,
+        };
+      }
+      const release = await host.verifiedRelease();
+      const source = verifyProgram(release);
+      requireMatch(
+        !source.startsWith(app.workspace + sep) && source !== app.workspace,
+        "RELEASE_NOT_VERIFIED",
+      );
+      // A reserved address must still be a pristine first-publish placeholder.
+      requireMatch(
+        readdirSync(app.local_dir).sort().join() === "index.js,package.json" &&
+          document(join(app.local_dir, "package.json")).name === "kiwi-onboarding-first-publish" &&
+          validHash(release.placeholderSha256) &&
+          tree(app.local_dir) === release.placeholderSha256,
+        "EXISTING_APPLICATION",
+      );
+      mkdirSync(dir, { mode: 0o700 });
+      const child = spawnSync(
+        process.execPath,
+        [
+          join(source, "prepare.mjs"),
+          "--origin",
+          app.origin,
+          "--out",
+          out,
+          "--merchant-name",
+          storeName,
+          "--open-store",
+          app.app_id,
+          "--admin-bootstrap",
+          "--data-dir",
+          "/workspace/.kiwi-runtime",
+          "--skip-install",
+        ],
+        {
+          cwd: source,
+          env: { KIWI_PRIVATE_BOOTSTRAP_FD: "3" },
+          stdio: ["ignore", "pipe", "pipe", "pipe"],
+          maxBuffer: 65536,
+          timeout: 90000,
+        },
+      );
+      const password = child.output?.[3];
+      try {
+        requireMatch(child.status === 0 && Buffer.isBuffer(password), "PREPARATION_FAILED");
+        const result = JSON.parse(child.stdout.toString("utf8"));
+        requireMatch(
+          result.deployment_dir === out &&
+            result.artifact_sha256 === release.artifactSha256 &&
+            result.version === release.version &&
+            !result.sample &&
+            !result.allow_insecure_catalog,
+          "RELEASE_NOT_VERIFIED",
+        );
+        const opening = preparedConfig(out, app, storeName);
+        checkBootstrap(out, opening, password);
+        const digest = tree(out);
+        const verified = await current();
+        requireMatch(
+          verified.app.target === app.target && verified.dir === dir,
+          "INSTALLATION_MISMATCH",
+        );
+        // Only the protected owner vault receives this buffer, never a chat, log or journal.
+        requireMatch(
+          (await host.storeCredential(
+            session?.intent.privateOwner
+              ? ownerTarget(app, opening, digest)
+              : { appId: app.app_id, origin: app.origin, owner: opening.runtime_owner },
+            password,
+          )) === true,
+          "OWNER_CUSTODY_REQUIRED",
+        );
+        writeFileSync(
+          record,
+          JSON.stringify({
+            target: app.target,
+            digest,
+            version: release.version,
+            storeName,
+            placeholder: release.placeholderSha256,
+            ...(session ? { intent: session.intent } : {}),
+          }),
+          { mode: 0o600, flag: "wx", flush: true },
+        );
+        return {
+          status: "prepared",
+          directory: out,
+          digest,
+          version: release.version,
+          replay: false,
+        };
+      } finally {
+        password?.fill(0);
+      }
+    });
+  }
+  // A transport timeout does not prove that the publication failed. Reserve
+  // once before calling the host, then only ask for the original receipt.
+  async function submitOnce(session) {
+    return guarded(async () => {
+      const { app, dir } = await current();
+      requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
+      const record = document(join(dir, "prepared.json"));
+      requireMatch(
+        record.target === app.target && validHash(record.digest),
+        "INSTALLATION_MISMATCH",
+      );
+      requireMatch(
+        sameIntent(record, session) && (!session || session.dir === dir),
+        "INSTALLATION_MISMATCH",
+      );
+      const claim = join(dir, "submitted.json"),
+        directory = join(dir, "deployment");
+      if (lstatSync(claim, { throwIfNoEntry: false })) {
+        const existing = document(claim);
+        requireMatch(
+          existing.target === app.target && existing.digest === record.digest,
+          "INSTALLATION_MISMATCH",
+        );
+        return { status: "awaiting_deployment", replay: true };
+      }
+      requireMatch(
+        typeof host.publishOriginal === "function" &&
+          typeof host.authorizePublication === "function",
+        "HOST_PUBLICATION_UNAVAILABLE",
+      );
+      const request = {
+        appId: app.app_id,
+        origin: app.origin,
+        accountScope: app.accountScope,
+        targetDirectory: app.local_dir,
+        directory,
+        digest: record.digest,
+        version: record.version,
+        ...(session
+          ? { storeName: record.storeName, publishFirstWorkbook: !!record.intent.selection }
+          : {}),
+      };
+      requireMatch(
+        tree(directory) === record.digest && tree(app.local_dir) === record.placeholder,
+        "INSTALLATION_MISMATCH",
+      );
+      preparedConfig(directory, app, record.storeName);
+      if (session) await session.check();
+      const allowed = await host.authorizePublication(Object.freeze(request));
+      requireMatch(allowed === true, "PUBLICATION_NOT_AUTHORIZED");
+      if (session) await session.check();
+      const check = await current();
+      requireMatch(
+        check.dir === dir &&
+          check.app.target === app.target &&
+          tree(directory) === record.digest &&
+          tree(app.local_dir) === record.placeholder,
+        "INSTALLATION_MISMATCH",
+      );
+      preparedConfig(directory, app, record.storeName);
+      const evidence = session ? { prepared: hash(JSON.stringify(record)) } : {};
+      requireMatch(
+        !session || hash(read(join(dir, "prepared.json"))) === evidence.prepared,
+        "INSTALLATION_MISMATCH",
+      );
+      writeFileSync(
+        claim,
+        JSON.stringify({ target: app.target, digest: record.digest, ...evidence }),
+        {
+          mode: 0o600,
+          flag: "wx",
+          flush: true,
+        },
+      );
+      try {
+        await host.publishOriginal(request);
+      } catch {
+        return { status: "unverified", code: "CHECK_ORIGINAL_DEPLOYMENT" };
+      }
+      return { status: "awaiting_deployment", replay: false };
+    });
+  }
+  async function handoff(excelSelection, session) {
+    return guarded(async () => {
+      requireMatch(
+        excelSelection === undefined ||
+          (typeof excelSelection === "string" && /^xsel_[a-f0-9]{48}$/.test(excelSelection)),
+        "INVALID_SELECTION",
+      );
+      const { app, dir } = await current(!!session);
+      requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
+      const record = document(join(dir, "prepared.json"));
+      requireMatch(
+        record.target === app.target && validHash(record.digest),
+        "INSTALLATION_MISMATCH",
+      );
+      requireMatch(
+        sameIntent(record, session) &&
+          (!session || (session.dir === dir && excelSelection === record.intent.selection)),
+        "INSTALLATION_MISMATCH",
+      );
+      const submitted = document(join(dir, "submitted.json"));
+      requireMatch(
+        submitted.target === app.target &&
+          submitted.digest === record.digest &&
+          (session
+            ? submitted.prepared === hash(JSON.stringify(record))
+            : submitted.prepared === undefined),
+        "INSTALLATION_MISMATCH",
+      );
+      const deployed = await host.verifiedDeployment();
+      const phase = installationState(deployed);
+      requireMatch(
+        deployed &&
+          deployed.appId === app.app_id &&
+          deployed.origin === app.origin &&
+          deployed.reused === true &&
+          deployed.digest === record.digest &&
+          (phase === "installed" || (session && phase === "pending")) &&
+          deployed.accountScope === app.accountScope,
+        "DEPLOYMENT_NOT_VERIFIED",
+      );
+      if (phase === "pending") return { status: "awaiting_deployment" };
+      const refreshed = await current(!!session);
+      requireMatch(
+        refreshed.app.target === record.target &&
+          refreshed.dir === dir &&
+          tree(app.local_dir) === record.digest,
+        "INSTALLATION_MISMATCH",
+      );
+      const opening = preparedConfig(app.local_dir, app, record.storeName);
+      if (session && excelSelection) {
+        const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
+        const local = openingDesktop(session.desktop);
+        const batch = await local.originalSelection(excelSelection, opening);
+        if (batch.status === "blocked") return batch;
+        if (session.storeOnly) {
+          // Never implicitly drop a selected workbook or claim that a
+          // dispatched request has been cancelled. Preserve its receipt.
+          if (batch.status === "pending")
+            return { status: "blocked", code: "FIRST_WORKBOOK_PENDING" };
+          if (batch.status === "dispatched")
+            return { status: "blocked", code: "ALREADY_DISPATCHED" };
+          requireMatch(batch.status === "inactive", "CHECK_ORIGINAL_SELECTION");
+          excelSelection = undefined;
+        } else if (batch.status === "inactive") {
+          return {
+            status: "blocked",
+            code: "SELECTION_NOT_ACTIVE",
+            next_action: "resume_store_only",
+          };
+        } else
+          requireMatch(
+            batch.status === "pending" || batch.status === "dispatched",
+            "CHECK_ORIGINAL_SELECTION",
+          );
+      }
+      const share = deployed.shareLink;
+      let shareCode;
+      if (share !== undefined) {
+        requireMatch(typeof share === "string" && share.length <= 12000, "INVALID_ACCESS");
+        const url = new URL(share);
+        const codes = url.searchParams.getAll("sharecode");
+        requireMatch(
+          url.origin === app.origin &&
+            !url.username &&
+            !url.password &&
+            !url.hash &&
+            codes.length === 1 &&
+            /^[!-~]{1,4096}$/.test(codes[0]),
+          "INVALID_ACCESS",
+        );
+        shareCode = codes[0];
+      }
+      if (session) {
+        const check = await openingReadiness(app.origin, shareCode, host.fetchImpl);
+        if (check === "starting")
+          return { status: "awaiting_deployment", code: "RUNTIME_STARTING" };
+        if (check === "unsupported") return { status: "blocked", code: "UNSUPPORTED_RUNTIME" };
+        if (check === "unhealthy") return { status: "blocked", code: "RUNTIME_NOT_READY" };
+        requireMatch(check === "ready" || check === "empty", "RUNTIME_NOT_VERIFIED");
+        // Nothing in the readiness body is an ownership or deployment proof.
+        const latest = await current(true);
+        requireMatch(
+          latest.app.target === app.target &&
+            latest.dir === dir &&
+            tree(app.local_dir) === record.digest,
+          "INSTALLATION_MISMATCH",
+        );
+        preparedConfig(app.local_dir, app, record.storeName);
+        requireMatch(
+          hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
+            hash(read(join(dir, "submitted.json"))) === hash(JSON.stringify(submitted)) &&
+            session.desktop === desktopLocation(app, dir),
+          "INSTALLATION_MISMATCH",
+        );
+      }
+      const privateOwner = session?.intent.privateOwner === true;
+      if (privateOwner)
+        requireMatch(
+          typeof host.presentOwnerAuthorization === "function",
+          "PRIVATE_OWNER_REQUIRED",
+        );
+      const child = session
+        ? host.startAdapter(
+            Object.freeze({
+              desktopDir: session.desktop,
+              ...(privateOwner ? { privateOwner: true } : {}),
+            }),
+          )
+        : host.startAdapter();
+      if (session) session.hold(child);
+      const pipe = child?.stdio?.[3];
+      requireMatch(pipe instanceof Socket && pipe.writable, "PRIVATE_CHANNEL_REQUIRED");
+      if (privateOwner && !child.connected) {
+        pipe.destroy();
+        throw new Hold("PRIVATE_OWNER_REQUIRED");
+      }
+      let final;
+      if (session?.receipt) {
+        try {
+          final = readAdapterReceipt(child);
+        } catch {
+          pipe.destroy();
+          if (child.connected) child.send({ kind: "kiwi.abort" }, () => {});
+          throw new Hold("PRIVATE_RECEIPT_REQUIRED");
+        }
+      }
+      const ownerReady = privateOwner ? waitForOwner(child) : undefined;
+      const packet = Buffer.from(
+        JSON.stringify({
+          opening,
+          ...(privateOwner ? { private_owner: true, owner_checks: "v1" } : {}),
+          ...(share ? { share_link: share } : {}),
+          ...(excelSelection ? { excel_selection: excelSelection } : {}),
+        }),
+      );
+      try {
+        await new Promise((ok, fail) => {
+          pipe.once("error", fail);
+          pipe.end(packet, ok);
+        });
+      } finally {
+        packet.fill(0);
+      }
+      if (ownerReady) {
+        let ownerChecked = false;
+        const verifyCurrent = async (stage) => {
+          const evidence = await host.verifiedDeployment();
+          const latest = await current(true);
+          requireMatch(
+            latest.app.target === app.target &&
+              latest.dir === dir &&
+              evidence?.appId === app.app_id &&
+              evidence.origin === app.origin &&
+              evidence.accountScope === app.accountScope &&
+              evidence.digest === record.digest &&
+              evidence.reused === true &&
+              installationState(evidence) === "installed" &&
+              desktopLocation(latest.app, dir) === session.desktop &&
+              tree(latest.app.local_dir) === record.digest &&
+              hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
+              hash(read(join(dir, "submitted.json"))) === hash(JSON.stringify(submitted)),
+          );
+          preparedConfig(latest.app.local_dir, latest.app, record.storeName);
+          if (stage === "bind" || stage === "resume") ownerChecked = true;
+        };
+        const ready = await ownerReady({
+          target: ownerTarget(app, opening, record.digest),
+          firstBatch: !!excelSelection,
+          verifyCurrent,
+          present: (request) => host.presentOwnerAuthorization(request),
+        });
+        requireMatch(ready, "PRIVATE_OWNER_REQUIRED");
+        if (final) {
+          const line = await final;
+          try {
+            await verifyCurrent();
+            if (line.status === "blocked" || line.status === "unknown") return line;
+            if (!ownerChecked) return { status: "unverified", code: "OWNER_CONTEXT_UNVERIFIED" };
+            const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
+            const observed = await openingDesktop(session.desktop).result(
+              opening,
+              excelSelection,
+              line,
+            );
+            // Do not disclose even aggregate counts to a replacement account.
+            await verifyCurrent();
+            return observed;
+          } catch {
+            return { status: "unverified", code: "CHECK_ORIGINAL_OPENING" };
+          }
+        }
+      }
+      return { status: "handed_off" };
+    });
+  }
+  function sameIntent(record, session) {
+    if (!session) return !Object.hasOwn(record, "intent");
+    return (
+      session.target === record.target &&
+      record.storeName === session.storeName &&
+      JSON.stringify(record.intent) === JSON.stringify(session.intent)
+    );
+  }
+  function desktopLocation(app, dir) {
+    requireMatch(
+      typeof host.desktopDir === "string" && isAbsolute(host.desktopDir),
+      "PRIVATE_DIRECTORY_REQUIRED",
+    );
+    const desktop = realpathSync(host.desktopDir);
+    const stat = lstatSync(host.desktopDir);
+    requireMatch(
+      stat.isDirectory() &&
+        !(stat.mode & 0o077) &&
+        (process.getuid?.() === undefined || stat.uid === process.getuid()) &&
+        [app.workspace, dir].every(
+          (root) =>
+            desktop !== root && !desktop.startsWith(root + sep) && !root.startsWith(desktop + sep),
+        ),
+      "PRIVATE_DIRECTORY_REQUIRED",
+    );
+    return desktop;
+  }
+  // An unsubmitted opening can be changed only while holding the same
+  // cross-process lease as drive(). Submitted records are always immutable.
+  async function acquireLease(dir) {
+    const file = join(dir, "..", "opening-session.sqlite");
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    requireMatch(!stat || (stat.isFile() && stat.nlink === 1), "PRIVATE_DIRECTORY_REQUIRED");
+    const { DatabaseSync } = await import("node:sqlite");
+    const lease = new DatabaseSync(file);
+    try {
+      lease.exec("BEGIN EXCLUSIVE");
+      return lease;
+    } catch (error) {
+      lease.close();
+      if (error.errcode !== 5) throw error;
+    }
+  }
+  function verifyUnsubmitted(app, dir, desktop, record) {
+    requireMatch(
+      record.target === app.target &&
+        record.intent?.desktop === hash(desktop) &&
+        record.intent.privateOwner === true &&
+        validHash(record.digest) &&
+        !lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false }) &&
+        hash(read(join(dir, "prepared.json"))) === hash(JSON.stringify(record)) &&
+        tree(join(dir, "deployment")) === record.digest &&
+        tree(app.local_dir) === record.placeholder,
+      "INSTALLATION_MISMATCH",
+    );
+    return preparedConfig(join(dir, "deployment"), app, record.storeName);
+  }
+  function replaceIntent(app, dir, desktop, record, intent) {
+    verifyUnsubmitted(app, dir, desktop, record);
+    const tmp = join(dir, ".prepared-" + randomUUID());
+    writeFileSync(tmp, JSON.stringify({ ...record, intent }), {
+      mode: 0o600,
+      flag: "wx",
+      flush: true,
+    });
+    renameSync(tmp, join(dir, "prepared.json"));
+  }
+  async function withdrawPrepared(app, dir, desktop) {
+    const lease = await acquireLease(dir);
+    if (!lease) return { status: "opening_in_progress" };
+    try {
+      const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
+      const record = document(join(dir, "prepared.json"));
+      const verified = await current();
+      requireMatch(
+        verified.app.target === app.target &&
+          verified.dir === dir &&
+          desktopLocation(verified.app, dir) === desktop,
+        "INSTALLATION_MISMATCH",
+      );
+      const opening = verifyUnsubmitted(verified.app, dir, desktop, record);
+      requireMatch(
+        validHash(record.intent.source) && /^xsel_[a-f0-9]{48}$/.test(record.intent.selection),
+        "NO_FIRST_WORKBOOK",
+      );
+      const local = openingDesktop(desktop);
+      const result = await local.originalSelection(record.intent.selection, opening, true, true);
+      if (result.status === "dispatched") return { status: "blocked", code: "ALREADY_DISPATCHED" };
+      if (!["cancelled", "inactive"].includes(result.status)) return result;
+      // If interrupted after the desktop deletion, another explicit withdrawal
+      // may finish clearing the intent. Never claim a missing file was withdrawn.
+      const cleared = await local.check();
+      requireMatch(cleared.status === "verified", cleared.code);
+      const latest = await current();
+      requireMatch(
+        latest.app.target === app.target &&
+          latest.dir === dir &&
+          desktopLocation(latest.app, dir) === desktop,
+        "INSTALLATION_MISMATCH",
+      );
+      replaceIntent(latest.app, dir, desktop, record, {
+        desktop: record.intent.desktop,
+        privateOwner: true,
+        source: null,
+        withdrawn: true,
+      });
+      return { ...result, deployment_submitted: false };
+    } finally {
+      lease.close();
+    }
+  }
+  // Withdrawal is local: do not require a live cloud deployment or wait for
+  // the pending browser handoff. Synchronize with the desktop dispatch claim.
+  async function cancelFirstWorkbook() {
+    return guarded(async () => {
+      const { app, dir } = await current(true);
+      const desktop = desktopLocation(app, dir);
+      const stat = lstatSync(dir, { throwIfNoEntry: false });
+      requireMatch(stat?.isDirectory() && !(stat.mode & 0o077), "NO_SUBMITTED_OPENING");
+      const submitted = lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
+      if (!submitted) return withdrawPrepared(app, dir, desktop);
+      requireMatch(submitted.isFile(), "INSTALLATION_MISMATCH");
+      const record = document(join(dir, "prepared.json"));
+      const claim = document(join(dir, "submitted.json"));
+      const target = join(dir, "deployment");
+      requireMatch(
+        record.target === app.target &&
+          record.intent?.desktop === hash(desktop) &&
+          claim.target === app.target &&
+          validHash(record.digest) &&
+          claim.digest === record.digest &&
+          claim.prepared === hash(JSON.stringify(record)) &&
+          tree(target) === record.digest,
+        "INSTALLATION_MISMATCH",
+      );
+      requireMatch(
+        validHash(record.intent.source) && /^xsel_[a-f0-9]{48}$/.test(record.intent.selection),
+        "NO_FIRST_WORKBOOK",
+      );
+      const opening = preparedConfig(target, app, record.storeName);
+      const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
+      const latest = await current(true);
+      requireMatch(
+        latest.app.target === record.target &&
+          latest.dir === dir &&
+          desktopLocation(latest.app, dir) === desktop &&
+          hash(read(join(dir, "prepared.json"))) === claim.prepared &&
+          hash(read(join(dir, "submitted.json"))) === hash(JSON.stringify(claim)),
+        "INSTALLATION_MISMATCH",
+      );
+      const result = await openingDesktop(desktop).originalSelection(
+        record.intent.selection,
+        opening,
+        true,
+      );
+      if (result.status === "dispatched") return { status: "blocked", code: "ALREADY_DISPATCHED" };
+      if (result.status === "inactive") return { status: "blocked", code: "SELECTION_NOT_ACTIVE" };
+      return result;
+    });
+  }
+  // A process lease only for this host launch, separate from the adapter's
+  // short-lived write lock. OS close releases it after a host crash.
+  async function drive(input, storeOnly = false) {
+    return guarded(async () => {
+      const resume = input === undefined;
+      if (!resume) {
+        requireMatch(
+          input &&
+            Object.getPrototypeOf(input) === Object.prototype &&
+            Object.keys(input).every(
+              (k) => k === "storeName" || k === "workbook" || k === "worksheet",
+            ) &&
+            typeof input.storeName === "string" &&
+            input.storeName === input.storeName.trim() &&
+            input.storeName.length > 0 &&
+            input.storeName.length <= 80 &&
+            !/[\p{Cc}]/u.test(input.storeName) &&
+            (!Object.hasOwn(input, "worksheet") ||
+              (Object.hasOwn(input, "workbook") &&
+                typeof input.worksheet === "string" &&
+                input.worksheet.trim() &&
+                input.worksheet.length <= 128 &&
+                !/[\p{Cc}]/u.test(input.worksheet))) &&
+            (!Object.hasOwn(input, "workbook") ||
+              (typeof input.workbook === "string" && isAbsolute(input.workbook))),
+          "INVALID_OPENING_REQUEST",
+        );
+        input = Object.freeze({ ...input });
+      }
+      const { app, dir } = await current(true);
+      const desktop = desktopLocation(app, dir);
+      const lease = await acquireLease(dir);
+      if (!lease) return { status: "opening_in_progress" };
+      let exited = false,
+        held = false,
+        finished = false;
+      try {
+        const prior = lstatSync(dir, { throwIfNoEntry: false });
+        if (prior) requireMatch(prior.isDirectory() && !(prior.mode & 0o077));
+        const saved = prior ? document(join(dir, "prepared.json")) : null;
+        const submitted = !!lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
+        if (resume && !submitted) return { status: "blocked", code: "NO_SUBMITTED_OPENING" };
+        const source = !input?.workbook
+          ? null
+          : input.worksheet === undefined
+            ? hash(input.workbook)
+            : hash(JSON.stringify(["worksheet-v1", input.workbook, input.worksheet]));
+        const reselect = !submitted && saved?.intent?.withdrawn === true;
+        if (prior) {
+          requireMatch(
+            saved?.target === app.target &&
+              saved.intent?.desktop === hash(desktop) &&
+              (resume ||
+                (saved.storeName === input.storeName &&
+                  (reselect || saved.intent.source === source))) &&
+              (saved.intent.source === null
+                ? saved.intent.selection === undefined
+                : validHash(saved.intent.source) &&
+                  /^xsel_[a-f0-9]{48}$/.test(saved.intent.selection)),
+            "INSTALLATION_MISMATCH",
+          );
+        }
+        const privateOwner = typeof host.presentOwnerAuthorization === "function";
+        const receipt = host.waitForReceipt === true;
+        if (receipt)
+          requireMatch(
+            privateOwner && (!saved || saved.intent?.privateOwner === true),
+            "PRIVATE_OWNER_REQUIRED",
+          );
+        if (storeOnly)
+          requireMatch(
+            saved?.intent?.privateOwner === true && privateOwner,
+            "PRIVATE_OWNER_REQUIRED",
+          );
+        if (saved?.intent?.privateOwner) requireMatch(privateOwner, "PRIVATE_OWNER_REQUIRED");
+        const session = {
+          target: app.target,
+          dir,
+          desktop,
+          storeName: saved?.storeName ?? input.storeName,
+          storeOnly,
+          receipt,
+          intent: (!reselect ? saved?.intent : undefined) ?? {
+            desktop: hash(desktop),
+            source,
+            ...(privateOwner ? { privateOwner: true } : {}),
+          },
+          hold(child) {
+            requireMatch(
+              child?.stdio?.[3] instanceof Socket && child.exitCode === null,
+              "PRIVATE_CHANNEL_REQUIRED",
+            );
+            // The OS process may have exited even if an IPC close event is
+            // delayed. Either terminal signal releases exactly this launch.
+            const release = () => {
+              child.off("exit", release);
+              child.off("close", release);
+              exited = true;
+              if (finished) lease.close();
+            };
+            child.once("exit", release);
+            child.once("close", release);
+            held = true;
+          },
+        };
+        if (!submitted) {
+          // Only a fresh, explicitly requested opening can reach a deployment.
+          const fresh = await current();
+          requireMatch(
+            fresh.app.target === app.target && fresh.dir === dir,
+            "INSTALLATION_MISMATCH",
+          );
+          const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
+          const local = openingDesktop(desktop);
+          if (reselect) {
+            requireMatch(
+              saved.intent.source === null && saved.intent.selection === undefined,
+              "INSTALLATION_MISMATCH",
+            );
+            verifyUnsubmitted(fresh.app, dir, desktop, saved);
+          }
+          if (input.workbook && (!saved || reselect)) {
+            const selected = await local.prepare(input.workbook, input.worksheet);
+            if (selected.status !== "awaiting_opening") return selected;
+            requireMatch(/^xsel_[a-f0-9]{48}$/.test(selected.selection), "INVALID_SELECTION");
+            session.intent.selection = selected.selection;
+          }
+          session.check = async () => {
+            if (session.intent.privateOwner)
+              requireMatch(
+                typeof host.presentOwnerAuthorization === "function",
+                "PRIVATE_OWNER_REQUIRED",
+              );
+            requireMatch(desktopLocation(app, dir) === desktop, "INSTALLATION_MISMATCH");
+            const result = await local.check(session.intent.selection);
+            requireMatch(result.status === "verified", result.code);
+          };
+          await session.check();
+          if (reselect) {
+            const latest = await current();
+            requireMatch(
+              latest.app.target === app.target &&
+                latest.dir === dir &&
+                desktopLocation(latest.app, dir) === desktop,
+              "INSTALLATION_MISMATCH",
+            );
+            replaceIntent(latest.app, dir, desktop, saved, session.intent);
+          }
+          const prepared = await prepare(session.storeName, session);
+          if (prepared.status !== "prepared") return prepared;
+          const submittedOnce = await submitOnce(session);
+          if (
+            submittedOnce.status !== "awaiting_deployment" &&
+            submittedOnce.code !== "CHECK_ORIGINAL_DEPLOYMENT"
+          )
+            return submittedOnce;
+        }
+        // No retries of publication, credential creation or identity allocation.
+        // Poll only a receipt explicitly reporting the same deployment in progress.
+        const deadline = Date.now() + 30000;
+        for (let n = 0; ; n++) {
+          const result = await handoff(session.intent.selection, session);
+          if (result.code === "OPENING_EXPIRED")
+            return { ...result, next_action: "check_original_store" };
+          const delay = Math.min(500 * 2 ** n, 4000);
+          if (result.status !== "awaiting_deployment" || Date.now() + delay >= deadline || n >= 10)
+            return result;
+          await wait(delay);
+        }
+      } finally {
+        finished = true;
+        if (!held || exited) lease.close();
+      }
+    });
+  }
+  return {
+    openStore: (input) =>
+      input === undefined
+        ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })
+        : drive(input),
+    cancelFirstWorkbook: (...args) =>
+      args.length
+        ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })
+        : cancelFirstWorkbook(),
+    resumeStoreOnly: (...args) =>
+      args.length
+        ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })
+        : drive(undefined, true),
+    resumeStore: (...args) =>
+      args.length
+        ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })
+        : drive(),
+    prepare: (name) => prepare(name),
+    submitOnce: () => submitOnce(),
+    handoff: (id) => handoff(id),
+  };
+}

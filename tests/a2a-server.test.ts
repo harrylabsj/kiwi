@@ -45,6 +45,7 @@ import { NEGOTIATION_ID, validEnvelopeFields } from "./negotiation-helpers.js";
 // ---------------------------------------------------------------------------
 
 interface StartOptions {
+  serviceAvailability?:import("../src/a2a/server/types.js").ServiceAvailability;
   handler?: NegotiationHandler;
   authVerifier?: AuthVerifier;
   maxPayloadBytes?: number;
@@ -89,6 +90,7 @@ async function startServer(options: StartOptions = {}, sharedDir?: string): Prom
     }),
     ledger,
     idempotency,
+    ...(options.serviceAvailability ? {serviceAvailability:options.serviceAvailability}:{}),
     ...(options.handler !== undefined ? { handler: options.handler } : {}),
     ...(options.authVerifier !== undefined ? { authVerifier: options.authVerifier } : {}),
     ...(options.maxPayloadBytes !== undefined ? { maxPayloadBytes: options.maxPayloadBytes } : {}),
@@ -237,6 +239,29 @@ describe("A2A Server: Agent Card（well-known）", () => {
 // ---------------------------------------------------------------------------
 
 describe("A2A Server: message/send 正例", () => {
+  it("暂停后只续办有同一买家、磋商与会话证据的还价，重启不丢证据",async()=>{
+    let paused=false;
+    let identity="buyer:one";
+    const options:StartOptions={
+      serviceAvailability:{check:()=>paused?{accepting:false,state:"PAUSED",reason:"private"}:{accepting:true}},
+      authVerifier:{name:"fixture",verify:()=>({authenticated:true,identity,identityVerified:true})},
+    };
+    const first=await startServer(options);
+    const send=async(url:string,id:string,contextId="original",negotiation_id=NEGOTIATION_ID)=>{
+      const envelope=finalizeEnvelope({...validEnvelopeFields(),message_id:id,negotiation_id});
+      return (await rpc(url,"message/send",{message:knpMessage(envelope),contextId})).body;
+    };
+    expect(await send(first.a2aUrl,"msg_first")).toHaveProperty("result");
+    paused=true;
+    identity="buyer:other";
+    expect(rpcError(await send(first.a2aUrl,"msg_other")).message).toContain("PAUSED");
+    identity="buyer:one";
+    expect(rpcError(await send(first.a2aUrl,"msg_wrong","changed")).message).toContain("PAUSED");
+    expect(rpcError(await send(first.a2aUrl,"msg_new","original","neg_new")).message).toContain("PAUSED");
+    expect(await send(first.a2aUrl,"msg_continue")).toHaveProperty("result");
+    const next=await startServer(options,first.dir);
+    expect(await send(next.a2aUrl,"msg_recover")).toHaveProperty("result");
+  });
   it("可选分段模式将入站 envelope 外置到 payload segment", async () => {
     const { url, ledger } = await startServer({ segmentPayloads: true });
     const client = new A2AClient({ url: `${url}/`, version: "0.3" });

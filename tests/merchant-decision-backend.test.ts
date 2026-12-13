@@ -377,6 +377,20 @@ describe("createMerchantHandler 确定性定价（无 LLM）+ 可配置促销", 
     }
   });
 
+  it.each([[9,83300],[10,76500],[11,76500]])("批量还价按本次数量 %i 区分普通和满量上限",async(qty,expected)=>{
+    const {handler,stop}=await setupHandler({merchantPolicy:{max_auto_discount_percent:2,
+      promos:{"SKU-001":{bulk_threshold:10,bulk_discount_percent:10}}}});
+    try{
+      await run(handler,rfqFor(qty));
+      const result=await run(handler,counterFor(1,qty));
+      expect(conditionalBaseMinor(result)).toBe(expected);
+      if(qty<10){
+        expect(offerPriceMinor(result)).toBe(76500);
+        expect(JSON.stringify(result)).toContain('"op":"gte","value":10');
+      }
+    }finally{stop();}
+  });
+
   it("促销：数量达标 → then_terms = 批量价（list × 批量折扣）", async () => {
     const { handler, stop } = await setupHandler({
       merchantPolicy: { promos: { "SKU-001": { bulk_threshold: 10, bulk_discount_percent: 3 } } },

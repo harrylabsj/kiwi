@@ -202,6 +202,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
     },
     kiwi_catalog_get_service_status: async () => {
       const status = await deps.client.fetchServiceStatus(credential());
+      if(status.account.merchant_id!==merchantId)return fail("账号与店铺不一致。请重新核对当前连接。");
       const awaitingConfirmation = status.onboarding.status === "awaiting_merchant_confirmation" &&
         status.onboarding.authorization_url !== "" && Date.parse(status.onboarding.expires_at) > Date.now();
       return ok(
@@ -216,8 +217,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
           ...(status.first_product ? { first_product: status.first_product } : {}),
           note:
             "分别报告名片激活、心跳、指定 SKU 发布回执和买家实测。名片已发布不等于能询价。" +
-            (awaitingConfirmation ? "请由店主本人核对并确认发布商家名片。" : "没有可用确认链接时，请回到原实例工作台查看或发起名片发布。") +
-            "授权中的配对码、设备码和 grant 不会由此工具返回。",
+            "已有店铺用 kiwi-store 的 recover-store 恢复原店授权。新店由可信开店流程自动接入，未核实前不要重复开店。",
         },
         maxChars,
       );
@@ -290,7 +290,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
           publication_id: result.publication.publication_id,
           status: result.publication.status,
           version: result.publication.version,
-          note: "草稿已保存，尚未发布，也未发起名片授权。商品发布请到原实例工作台另行预览并由本人确认。",
+          note: "草稿已保存，尚未发布，也未发起名片授权。在已授权的原店使用会话技能发布指定 Excel。",
         },
         maxChars,
       );
@@ -360,7 +360,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
         "读取当前商家的开通进度、名片发布、心跳新鲜度和商品名额（只读）。" +
         "分别报告 card.published 与 presence.state；" +
         "不要据此宣称买家可搜索到商家或能发起询价。" +
-        "有有效待确认会话才返回名片授权页 URL 与过期时间；无链接请回原实例工作台。不返回配对码、device_code、grant 或 owner token。",
+        "通过原店授权核对当前连接。单一已验证店铺可返回公开标识供恢复使用，未核实时禁止重建。",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
@@ -388,7 +388,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
     {
       name: "kiwi_catalog_request_publish",
       description:
-        "兼容旧调用的私有草稿保存工具；不返回发布入口、不发起名片授权、不发布商品。商品发布由店主到原实例工作台操作。",
+        "兼容旧调用的私有草稿保存工具；不返回发布入口、不发起名片授权、不发布商品。商品发布使用原店已授权的会话技能。",
       inputSchema: PUBLICATION_INPUT_SCHEMA,
     },
     {

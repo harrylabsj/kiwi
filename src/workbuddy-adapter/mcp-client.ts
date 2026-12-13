@@ -67,6 +67,9 @@ async function readLimited(response: Response): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** Only a read-only activation probe may treat these failures as transient. */
+export class InstanceUnavailableError extends Error {}
+
 export class FixedInstanceMcpClient {
   private readonly binding: FixedInstanceBinding;
   private readonly token: string;
@@ -168,7 +171,7 @@ export class FixedInstanceMcpClient {
           }),
         });
       } catch {
-        throw new Error("MCP 实例不可达或超时");
+        throw new InstanceUnavailableError("MCP 实例不可达或超时");
       }
       if (response.status >= 300 && response.status < 400) {
         throw new Error("MCP 拒绝重定向");
@@ -177,6 +180,7 @@ export class FixedInstanceMcpClient {
       if (response.status === 401 || response.status === 403) {
         throw new InstanceAuthorizationError("MCP 认证失败或授权已撤销");
       }
+      if ([502,503,504].includes(response.status))throw new InstanceUnavailableError(`MCP HTTP ${response.status}`);
       if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
       const payload = parseMcpPayload(
         String(response.headers.get("content-type") ?? ""),

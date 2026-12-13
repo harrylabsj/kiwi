@@ -5,8 +5,9 @@ import { isDeepStrictEqual } from "node:util";
 import { productTopics } from "../../a2a/server/buyer-product-qa.js";
 import {
   applyDiscountPercentMinor, deliveryCommitmentNote, merchantCounterDecision, merchantFactsUnusable,
-  merchantFloorMinor, publicDiscountBoundMinor, resolveDeliveryBefore,
+  merchantFloorMinor, resolveDeliveryBefore,
 } from "../../a2a/server/merchant-handler.js";
+import { publicDiscountBoundMinor } from "../../merchant-core/public-discount.js";
 import { checkedProductStock } from "../../a2a/server/merchant-product-facts.js";
 import { safeAdvisorMessage } from "../../a2a/server/negotiation-advisor.js";
 import type { CloudProductSourceHandle } from "../../cloud/product-source.js";
@@ -115,7 +116,7 @@ export function runStaffCheck(input: {
     const buyerCounterMinor = escalation ? 1 : applyDiscountPercentMinor(priceMinor, 5);
     if (buyerCounterMinor >= priceMinor) return unknown("商品单价过小，无法模拟九五折还价。");
     const decision = merchantCounterDecision({
-      priceMinor, publicBoundMinor: publicDiscountBoundMinor(policy, priceMinor, sku), buyerCounterMinor,
+      priceMinor, publicBoundMinor: publicDiscountBoundMinor(priceMinor, sku, policy, quantity), buyerCounterMinor,
       floorMinor: batch.floorMinor, promotionMinor: batch.promotion ? batch.minor : undefined,
       skuDiscountConfigured: policy?.sku_max_discount_percent?.[sku] !== undefined,
     });

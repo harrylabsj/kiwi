@@ -924,10 +924,10 @@ async function checkBuyer(send, index, detail) {
 `;
 
 /** Mounted only for the direct owner of a configured managed instance. */
-const managedUpgradePanel = '<section class="card" id="runtime-upgrade"><h2>运行时升级</h2>' +
+export const managedUpgradePanel = '<section class="card" id="runtime-upgrade"><h2>运行时升级</h2>' +
   '<p id="runtime-upgrade-status" role="status">正在读取升级状态…</p><div id="runtime-upgrade-actions" class="row"></div></section>';
 
-const managedUpgradeClientScript = String.raw`
+export const managedUpgradeClientScript = (conversation = false) => String.raw`
 function mountRuntimeUpgrade(sequence) {
   var panel = $("runtime-upgrade");
   if (!panel) return;
@@ -978,7 +978,7 @@ function mountRuntimeUpgrade(sequence) {
   function errorText(error) {
     var messages = {
       workbuddy_verification_required: "请重新验证绑定的 WorkBuddy 账号。",
-      bootstrap_required: "首次绑定码无效，请向部署者核对。",
+      bootstrap_required: "首次授权码无效，请向部署者核对。",
       account_mismatch: "当前 WorkBuddy 账号与本店绑定的账号不符。",
       binding_mismatch: "当前商家身份与已登记的升级授权不符。",
       UPGRADE_BUSY: "本店已有升级在进行，请查询原操作。",
@@ -992,9 +992,22 @@ function mountRuntimeUpgrade(sequence) {
       var s = await call("GET", base + "/status" + (operationId ? "?operation_id=" + encodeURIComponent(operationId) : ""));
       if (!attached()) return;
       var op = s.operation, pending = op && (op.state === "preparing" || op.state === "applying");
+      var tracked = !!operationId;
+      if ((operationId && (!op || op.id !== operationId)) ||
+          (op && (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(op.id) ||
+            !Object.prototype.hasOwnProperty.call(labels,op.state) ||
+            (op.state === "succeeded" && (!op.toVersion || op.toVersion !== s.runtimeVersion)) ||
+            (op.state === "rolled_back" && op.fromVersion !== s.runtimeVersion) ||
+            (op.state === "prepared" && (!op.toVersion || op.fromVersion !== s.runtimeVersion))))) {
+        report.textContent = "升级记录与运行版本不一致，请核对原操作。";
+        actions.replaceChildren();button("刷新升级状态",load,false);return;
+      }
       if (op && (pending || op.state === "prepared")) track(op.id);
       else track("");
       var message = op ? (labels[op.state] || "升级状态待核对") : "当前运行版本 " + s.runtimeVersion;
+      ${conversation ? `if (op && !tracked && !pending && op.state !== "prepared")
+        message = "当前运行版本 " + s.runtimeVersion + "。上次记录 · " +
+          (op.state === "already_current" ? "当时未发现更新" : labels[op.state]);` : ""}
       if (op) {
         message += "（" + op.fromVersion + (op.toVersion ? " → " + op.toVersion : "") + "）";
         if (op.state === "failed" || op.state === "rolled_back") message += op.code ? " · " + op.code : "";
@@ -1003,16 +1016,23 @@ function mountRuntimeUpgrade(sequence) {
       actions.replaceChildren();
       if (pending) { reconnectUntil = Date.now() + 90000; later(2500); return; }
       reconnectUntil = 0;
+      ${conversation ? `if (tracked && op && op.state !== "prepared") {
+        var hint = $("upgrade-hint");
+        if (hint) hint.textContent = "当前运行版本 " + s.runtimeVersion + "。";
+        if (op.state === "succeeded" || op.state === "already_current") return;
+        button("重新核对版本",load,false);
+        return;
+      }` : ""}
       if (!s.verified) {
         var pin;
         if (s.needs_bootstrap) {
           var label = document.createElement("label");
-          label.textContent = "首次绑定码 ";
+          label.textContent = "${conversation ? "首次升级授权码（仅在本页输入）" : "首次绑定码 "}";
           pin = document.createElement("input");
           pin.type = "password"; pin.autocomplete = "off"; pin.maxLength = 43;
           label.appendChild(pin); actions.appendChild(label);
         }
-        button(s.needs_bootstrap ? "绑定 WorkBuddy 账号" : "验证 WorkBuddy 账号", async function () {
+        button(s.needs_bootstrap ? "${conversation ? "授权本店升级" : "绑定 WorkBuddy 账号"}" : "验证 WorkBuddy 账号", async function () {
           var data = pin ? {bootstrapToken:pin.value} : {};
           if (pin) pin.value = "";
           const result = await postUpgrade("/workbuddy/authorize", data);
@@ -1045,7 +1065,7 @@ function mountRuntimeUpgrade(sequence) {
         button("查看最近的升级", function () { track(""); return load(); }, false);
         return;
       }
-      report.textContent = "正在等待原工作台响应。";
+      report.textContent = "${conversation ? "正在等待原店恢复连接，请勿重复提交。" : "正在等待原工作台响应。"}";
       actions.replaceChildren();
       button("刷新升级状态", load, false);
       if (Date.now() < reconnectUntil && error.status !== 401) later(2500);
@@ -1114,6 +1134,7 @@ export function renderMerchantManagementPage(options: {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${options.weixinOnly ? "连接店主微信" : "商家工作台"} — Kiwi</title>
 <style>
+  #weixin-qr{max-width:100%;height:auto}#weixin-preview-text{white-space:pre-wrap}
   :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #23342d; background: #f5f7f4; font-size: 14px; line-height: 1.6; --kiwi: #205c43; --border: #dce4de; --muted: #5e7066; }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 216px minmax(0, 1fr); grid-template-rows: 76px 1fr; }
@@ -1476,7 +1497,7 @@ function send(method, path, body, apiBase, again) {
     return res.json();
   });
 }
-${managedUpgradeClientScript}
+${managedUpgradeClientScript()}
 ${shopDeskScript}
 ${firstProductScript}
 function showLogin() {
@@ -2330,157 +2351,7 @@ function addProduct() {
   $('try-input').focus();
 }
 
-var ALIPAY_COLLECTION = "/collection/alipay";
-var ALIPAY_QR_LIMITS = ${alipayQrLimits};
-function renderAlipayCollection(config) {
-  var qrLimitLabel = ALIPAY_QR_LIMITS
-    ? "，最多 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB，宽高各不超过 " + ALIPAY_QR_LIMITS.maxSide + " 像素" : "";
-  return '<section class="card"><h2>支付宝收款</h2>' +
-    '<p>状态：<strong>' + (config.enabled ? "已启用" : "已关闭") + '</strong> · 收款主体：' + esc(config.recipient_masked || "未设置") +
-    ' · 账号：' + esc(config.account_masked || "未设置") + ' · 收款码：' + (config.has_qr ? "已设置" : "未设置") + '</p>' +
-    '<p class="muted">启用收款码后，已达成协议的买家索取时会优先收到收款码查看链接。买家在支付宝自行付款，你在支付宝核对到账。</p>' +
-    (config.enabled ? '<p><button type="button" class="act" id="alipay-disable">停用收款方式</button></p>' : '') +
-    '<form class="collection-form" id="alipay-form" autocomplete="off" data-version="' + esc(config.version || "") + '">' +
-    '<label>收款主体名称<input id="alipay-recipient" type="text" required maxlength="80" autocomplete="off"></label>' +
-    '<label>支付宝账号（手机号或邮箱）<input id="alipay-account" type="text" maxlength="128" autocomplete="off"></label>' +
-    '<label>支付宝官方静态收款码（PNG' + qrLimitLabel + '）<input id="alipay-qr" type="file" accept="image/png,.png"></label>' +
-    '<p class="muted">账号和收款码至少填一项。保存会替换现有收款资料，未填写的项目不会保留。Kiwi 不验证账号归属或二维码内容，请自行核对。</p>' +
-    '<label><input id="alipay-enabled" type="checkbox"' + (config.enabled ? " checked" : "") + '> 启用收款方式</label>' +
-    '<div><button type="submit" class="act" id="alipay-preview">预览收款设置</button></div>' +
-    '<div id="alipay-review" class="card" hidden><h3>确认收款设置</h3><p id="alipay-review-text"></p>' +
-    '<img id="alipay-review-qr" alt="待保存的支付宝收款码" hidden>' +
-    '<p><label><input id="alipay-rights" type="checkbox"> 我已核对预览，并确认有权使用该收款主体、账号或收款码。</label></p>' +
-    '<button type="button" class="act primary" id="alipay-save" disabled>确认保存</button></div></form></section>';
-}
-function readAlipayPng(file) {
-  if (!file) return Promise.resolve(undefined);
-  if (file.type !== "image/png") return Promise.reject(new Error("请选择静态 PNG 文件"));
-  if (ALIPAY_QR_LIMITS && file.size > ALIPAY_QR_LIMITS.maxBytes) {
-    return Promise.reject(new Error("收款码文件不能超过 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB"));
-  }
-  return new Promise(function (resolve, reject) {
-    var reader = new FileReader();
-    reader.onerror = function () { reject(new Error("PNG 文件无法读取")); };
-    reader.onload = function () { resolve(String(reader.result).split(",", 2)[1]); };
-    reader.readAsDataURL(file);
-  });
-}
-function bindAlipayCollection() {
-  var form = $("alipay-form");
-  if (!form) return;
-  var version = form.getAttribute("data-version") || null;
-  var review = $("alipay-review"), text = $("alipay-review-text"), qr = $("alipay-review-qr");
-  var rights = $("alipay-rights"), save = $("alipay-save"), preview = $("alipay-preview"), disable = $("alipay-disable");
-  var pending = null, imageReady = false, busy = false, edits = 0;
-  function syncButtons() {
-    save.disabled = busy || !pending || !imageReady || !rights.checked;
-    preview.disabled = busy;
-    if (disable) disable.disabled = busy;
-  }
-  function clearPreview() {
-    pending = null;
-    imageReady = false;
-    qr.onload = qr.onerror = null;
-    qr.removeAttribute("src");
-    qr.hidden = review.hidden = true;
-    text.textContent = "";
-    rights.checked = false;
-    syncButtons();
-  }
-  form.oninput = function (event) { if (event.target !== rights) { edits += 1; clearPreview(); } };
-  rights.onchange = syncButtons;
-  form.onsubmit = async function (event) {
-    event.preventDefault();
-    if (busy) return;
-    var edit = edits;
-    var draft = { expected_version: version, enabled: $("alipay-enabled").checked, recipient: $("alipay-recipient").value.trim() };
-    var account = $("alipay-account").value.trim(), file = $("alipay-qr").files[0];
-    if (account) draft.account = account;
-    busy = true;
-    clearPreview();
-    try {
-      var png = await readAlipayPng(file);
-      if (!form.isConnected || edits !== edit) return;
-      if (png) draft.qr_png_base64 = png;
-      var result = await call("POST", ALIPAY_COLLECTION + "/preview", draft);
-      if (!form.isConnected || edits !== edit) return;
-      pending = { draft: draft, confirmation: result.confirmation_ref };
-      text.textContent = (draft.enabled ? "启用 · " : "保存但保持关闭 · ") + draft.recipient + (account ? " · " + account : "");
-      review.hidden = false;
-      imageReady = !png;
-      if (png) {
-        qr.onload = function () { imageReady = true; syncButtons(); };
-        qr.onerror = function () { clearPreview(); bar("收款码无法显示，请更换有效的 PNG 文件。", true); };
-        qr.hidden = false;
-        qr.src = "data:image/png;base64," + png;
-      }
-    } catch (error) {
-      if (form.isConnected) bar(error.message, true);
-    } finally { busy = false; syncButtons(); }
-  };
-  async function apply(path, body, message) {
-    busy = true;
-    syncButtons();
-    try {
-      await call("POST", path, body);
-      if (form.isConnected) { form.reset(); clearPreview(); bar(message); refresh(); }
-    } catch (error) {
-      if (form.isConnected) { clearPreview(); bar(error.message, true); }
-    } finally { busy = false; syncButtons(); }
-  }
-  save.onclick = function () {
-    if (busy || !pending || !imageReady || !rights.checked) return;
-    apply(ALIPAY_COLLECTION, Object.assign({}, pending.draft, { confirmation_ref: pending.confirmation, confirm_owner_rights: true }), "收款设置已保存");
-  };
-  if (disable) disable.onclick = function () {
-    if (busy || !window.confirm("停用后，旧的 Kiwi 收款入口将无法打开；买家已保存的账号或静态码无法撤回。确认停用？")) return;
-    apply(ALIPAY_COLLECTION + "/disable", { expected_version: version, confirm_disable: true }, "支付宝收款方式已停用");
-  };
-}
-
-function renderAlipayApprovals(items, version) {
-  var rows = items.map(function (item) {
-    var heading = item.sku + " · " + item.quantity + (item.unit ? " " + item.unit : "");
-    return '<form class="collection-form card" data-alipay-approval="' + esc(item.approval_id) + '" data-version="' + esc(version) + '" data-buyer-offer="' + esc(item.buyer_offer_minor) + '">' +
-      '<h3>' + esc(heading) + '</h3><p>磋商：' + esc(item.negotiation_id) + ' · 买家还价单价：' + esc(item.buyer_offer_minor) + ' 分</p>' +
-      (item.expires_at ? '<p>待批截止：' + esc(item.expires_at) + '</p>' : '') +
-      '<label>批准单价（人民币分）<input name="approved_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
-      '<label>最终应付总额（人民币分，包括适用的运费、税费及其他费用）<input name="alipay_total_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
-      '<label><input name="confirm_final_total" type="checkbox" required> 我已核对该商品、数量及费用，并确认这是买家应付的完整人民币总额。</label>' +
-      '<div><button type="submit" class="act primary">批准该报价金额</button></div></form>';
-  }).join("");
-  return '<section class="card"><h2>待确认支付宝报价</h2>' +
-    '<p class="muted">仅列出等待人工审批的人民币报价。批准后，符合条件的报价可在买家确认交接时提供支付宝收款指引；这里不会执行支付。</p>' +
-    (rows || '<p class="muted">暂无待确认的人民币报价。</p>') + '</section>';
-}
-function bindAlipayApprovals() {
-  Array.prototype.forEach.call($("view").querySelectorAll("[data-alipay-approval]"), function (form) {
-    var button = form.querySelector("button");
-    form.onsubmit = async function (event) {
-      event.preventDefault();
-      if (button.disabled || !form.elements.confirm_final_total.checked) return;
-      var single = form.elements.approved_minor.valueAsNumber, total = form.elements.alipay_total_minor.valueAsNumber;
-      if (!Number.isSafeInteger(single) || !Number.isSafeInteger(total) || single < 1 || total < 1) {
-        bar("单价和最终应付总额都必须是正整数分。", true);
-        return;
-      }
-      var aboveBuyerOffer = single > Number(form.getAttribute("data-buyer-offer"));
-      var warning = aboveBuyerOffer ? "注意：批准单价高于买家原还价，这是给买家的新报价，并不代表买家已同意。 " : "";
-      if (!window.confirm(warning + "确认 " + form.querySelector("h3").textContent + "：单价 " + single + " 分，最终应付总额 " + total + " 分？")) return;
-      button.disabled = true;
-      try {
-        await call("POST", ALIPAY_COLLECTION + "/approvals", {
-          approval_id: form.getAttribute("data-alipay-approval"), expected_version: form.getAttribute("data-version"),
-          approved_minor: single, alipay_total_minor: total, confirm_final_total: true,
-        });
-        if (form.isConnected) { bar("报价金额已批准"); refresh(); }
-      } catch (error) {
-        if (form.isConnected) { form.elements.confirm_final_total.checked = false; bar(error.message, true); }
-      } finally { button.disabled = false; }
-    };
-  });
-}
-
+${collectionControls(alipayQrLimits)}
 function mountSupport(sequence) {
   var root = $("support-content");
   var idPattern = /^CS-[0-9a-f-]{36}$/;
@@ -2563,7 +2434,7 @@ function mountBuyerFollowups(sequence) {
     cases.forEach(function (item) {
       var section = document.createElement("section"); section.className = "card";
       var title = document.createElement("p");
-      var topics = { customization: "定制", capacity: "容量", features: "特点", overview: "简介", material: "材质", dimensions: "尺寸", weight: "重量", color: "颜色", delivery: "交期", stock: "备货", title: "名称" };
+      var topics = { quote_request: "人工报价", customization: "定制", capacity: "容量", features: "特点", overview: "简介", material: "材质", dimensions: "尺寸", weight: "重量", color: "颜色", delivery: "交期", stock: "备货", title: "名称" };
       var states = { pending: "待认领", in_progress: "处理中", answered: "已确认", closed_without_answer: "已关闭" };
       title.textContent = item.sku + " · " + (topics[item.topic] || item.topic) + " · " + (states[item.status] || item.status) + (item.quantity == null ? "" : " · 数量 " + item.quantity);
       section.appendChild(title);
@@ -2583,7 +2454,7 @@ function mountBuyerFollowups(sequence) {
         section.appendChild(button);
       }
       if (item.status === "pending") act("claim", "认领");
-      if (item.status === "in_progress") {
+      if (item.status === "in_progress" && item.topic !== "quote_request") {
         draft = document.createElement("textarea"); draft.maxLength = 600;
         draft.setAttribute("aria-label", "对买家的事实答复"); draft.placeholder = "仅填写本问题的事实答复，不要填写报价、隐私或内部条款。";
         section.appendChild(draft); act("answer", "确认供原买家查阅");
@@ -2632,30 +2503,8 @@ var views = {
     return Promise.resolve('<section class="card"><h2>人工售后</h2><p>仅本地预览：不验证订单，不代表外部平台处理。</p>' +
       '<button class="act" type="button" id="support-refresh">刷新待办</button><div id="support-content"></div><div id="support-detail"></div></section>');
   },
-  weixin: function () {
-    return Promise.resolve('<div class="card"><h2>个人微信连接</h2>' +
-      '<p class="muted">扫码确认后，只有配对的店主可以与 Kiwi 对话。微信不发送买家消息，也不批准正式操作。</p>' +
-      (WEIXIN_ONLY ? '' : '<p><a href="/merchant/weixin">打开手机配对与授权页</a></p>') +
-      '<div id="weixin-panel"><p role="status">正在读取连接状态…</p></div></div>' +
-      (WEIXIN_ONLY ? '' : '<section class="card" id="weixin-model-settings"><h2>店主微信对话模型</h2>' +
-        '<div id="weixin-model-form-area"><p role="status">正在读取模型配置…</p></div></section>') +
-      (WEIXIN_ONLY ? '<section class="card" id="weixin-mobile-drafts" hidden><h2>草稿</h2>' +
-        '<p>只有登录后的店主能在本页查看草稿。保存或放弃都不会向买家发送消息。</p>' +
-        '<button type="button" class="act" id="weixin-draft-refresh">刷新草稿</button>' +
-        '<div id="weixin-draft-list"></div><div id="weixin-draft-editor"></div></section>' : ''));
-  },
-  collection: async function () {
-    var config = await call("GET", ALIPAY_COLLECTION);
-    var html = renderAlipayCollection(config);
-    if (!config.enabled) return html;
-    try {
-      var approvals = await call("GET", ALIPAY_COLLECTION + "/approvals");
-      return html + renderAlipayApprovals(approvals.items, config.version);
-    } catch (error) {
-      if (error.message === "需要登录") throw error;
-      return html + '<section class="card"><h2>待确认支付宝报价</h2><p>暂时无法读取待审批列表。</p></section>';
-    }
-  },
+${weixinView()}
+${collectionView}
   status: function () {
     var seq = viewSequence;
     return call("GET", "/runtime/status").then(function (s) {
@@ -2687,7 +2536,7 @@ var views = {
           ? '<span class="pill ok">就绪</span>'
           : '<span class="pill bad">未就绪</span> ' + esc(failed.join("、"))) + "</td></tr>" +
         "<tr><th>能力</th><td>管理页 " + (s.capabilities.management_page ? "✓" : "✗") +
-        "；对话工具 " + (s.capabilities.dialog_tools ? "✓" : "未启用") + "</td></tr>" +
+        "；对话工具 " + (s.capabilities.dialog_tools ? "实例已提供，授权请在会话核实" : "未启用") + "</td></tr>" +
         '</table><p class="muted">更新于 ' + esc(s.observed_at) + "</p></details>";
       if (s.merchant_name_needs_update) {
         html += '<p class="muted">发布名片前，请先设置用于公开资料的商家显示名。</p>';
@@ -2874,7 +2723,7 @@ var views = {
             '<tr><th>自动应价</th><td><select id="pf-auto">' +
             '<option value="on"' + (autoOn ? " selected" : "") + ">开启</option>" +
             '<option value="off"' + (autoOn ? "" : " selected") + ">关闭</option></select>" +
-            '<span class="muted">默认开启；关闭后新询价转人工处理</span></td></tr>' +
+            '<span class="muted">关闭后需人工确认价格。是否已登记跟进请查看待办</span></td></tr>' +
             '<tr><th>全局最低单价（元）</th><td><input type="text" id="pf-floor" placeholder="留空不修改"></td></tr>' +
             '<tr><th>最大自动折扣（%）</th><td><input type="text" id="pf-discount" placeholder="0–100，留空不修改"></td></tr>' +
             '<tr><th>交期承诺（天）</th><td><input type="text" id="pf-lead" placeholder="正数，留空不修改"></td></tr>' +
@@ -3625,7 +3474,317 @@ function commitPolicy(draftId, digest) {
     refresh();
   }).catch(function (e) { bar("提交失败：" + e.message, true); });
 }
-function mountWeixin(sequence) {
+${weixinControls}
+var current = WEIXIN_ONLY ? "weixin" : "status";
+var VIEW_COPY = {
+  status: ["服务状态", "掌握接待状态，管理店铺与名片发布。"],
+  products: ["我的商品", "管理店内报价、目录展示与买家体验。"],
+  approvals: ["待审批", "核对每一项变更，重要决定由你确认。"],
+  buyerFollowups: ["买家待确认", "处理商品问题，买家凭原身份查询答复。"],
+  negotiations: ["会话旁观", "查看询价与磋商进展，掌握需要关注的会话。"],
+  reports: ["运营报告", "了解买家触达与接待表现。"],
+  policy: ["报价规则", "管理自动报价边界，规则确认后生效。"],
+  collection: ["收款方式", "管理只向符合条件的买家提供的收款指引。"],
+  operating: ["商品经营", "选择商品、设定条件与授权，控制生效区间。"],
+  sales: ["销售工作台", "处理待办、下一动作与持久跟进。"],
+  outcomes: ["经营结果", "分开查看订单证据、归因与贡献。"],
+  weixin: ["微信通道", "连接店主的个人微信，查看连接状态。"],
+  support: ["售后工单", "领取本地售后工单并保存人工回访。"]
+};
+function decorateView() {
+  var view = $("view");
+  Array.prototype.forEach.call(view.querySelectorAll("table"), function (table) {
+    if (table.parentElement.classList.contains("table-scroll")) return;
+    if (table.rows.length && table.rows[0].cells.length <= 2) table.classList.add("detail-table");
+    var wrap = document.createElement("div");
+    wrap.className = "table-scroll";
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "region");
+    var card = table.closest(".card");
+    var heading = card && card.querySelector("h2");
+    wrap.setAttribute("aria-label", (heading ? heading.textContent : "工作台") + "表格，可横向滚动");
+    table.parentNode.insertBefore(wrap, table);
+    wrap.appendChild(table);
+  });
+  Array.prototype.forEach.call(view.querySelectorAll("input[type=text], select"), function (control) {
+    if (control.getAttribute("aria-label")) return;
+    var row = control.closest("tr");
+    var heading = row && row.querySelector("th");
+    if (heading) control.setAttribute("aria-label", heading.textContent);
+  });
+  Array.prototype.forEach.call(view.querySelectorAll(".card > p.muted"), function (p) {
+    if (/^(暂无|当前过滤条件下没有)/.test(p.textContent)) p.classList.add("empty-state");
+  });
+}
+// 导入预览与可信确认内容动态插入后同样获得局部表格滚动。
+if (typeof MutationObserver !== "undefined") {
+  new MutationObserver(decorateView).observe($("view"), { childList: true, subtree: true });
+}
+var previousView = "";
+function refresh(task) {
+  if (cancelWatch) { cancelWatch(); cancelWatch = null; }
+  if (cancelHandoff) { cancelHandoff(); cancelHandoff = null; }
+  if (previousView && previousView !== current) dismissBar();
+  var sequence = ++viewSequence;
+  var copy = VIEW_COPY[current];
+  var view = $("view");
+  if (previousView === "collection" || current === "collection" || previousView === "weixin" || current === "weixin" ||
+      previousView === "support" || current === "support") {
+    view.innerHTML = '<div class="card">加载中…</div>';
+  }
+  previousView = current;
+  $("page-title").textContent = copy[0];
+  $("page-description").textContent = copy[1];
+  view.setAttribute("data-view", current);
+  views[current](current === "products" ? task : undefined).then(function (html) {
+    if (sequence !== viewSequence) return;
+    view.innerHTML = html; decorateView();
+    if (current === "products" && showProductCandidate(sequence)) return;
+    if (current === "products" && ownerDesk() && task && !resumeDraft && !publicationDraft && !publicationBusy) {
+      if (task === "preview" && productPublication.pendingPreview) return viewRecentPublication(true);
+      if (task === "manual") { addProduct(); manualTrial(); return; }
+      if (task === "add") { addProduct(); return; }
+      if (typeof task.text === "string" && task.owner === guideOwner) {
+        addProduct(); $("try-input").value = task.text; return trialImport();
+      }
+      if (task !== "resume") return;
+    }
+    if (current === "products" && (publicationBusy || publicationDraft !== null)) lockPublicationSelection(true);
+    if (current === "products" && resumeDraft) restorePublication(sequence);
+    if (current === "products" && !resumeDraft && nextProduct && !publicationDraft && !publicationBusy && !publicationResult &&
+        productPublication.canPublish && productPublication.known && !productPublication.pendingPreview) {
+      var chosen = productRows.findIndex(function(p) { return p.sku === nextProduct && p.category && !p.test && !productPublication.published[p.sku]; });
+      if (chosen >= 0) publishOne(chosen);
+    }
+    if (current === "weixin") mountWeixin(sequence);
+    if (current === "collection") { bindAlipayCollection(); bindAlipayApprovals(); }
+    if (current === "support") mountSupport(sequence);
+    if (current === "buyerFollowups") mountBuyerFollowups(sequence);
+    if (current === "status") {
+      bindMerchantDisplayName(sequence);
+      if (ownerDesk()) mountManager(sequence,managerRuntime);
+      if (html.indexOf('id="runtime-upgrade"') >= 0) mountRuntimeUpgrade(sequence);
+    }
+    if (current === "status" && CATALOG_CONNECT && ROLE === "owner") {
+      if (catalogConnectionState && waitingForCatalogConfirmation(catalogConnectionState)) showCatalogPairing(sequence);
+      watchStore(sequence, catalogConnectionState);
+      if (catalogConnectionState && catalogConnectionState.bindingId) {
+        call("GET", "/catalog/bound-account").then(function (result) {
+          var target = $("bound-account"); if (sequence === viewSequence && target) target.textContent = result.email || "请到 Kiwi 商家门户核对";
+        }).catch(function () { var target = $("bound-account"); if (sequence === viewSequence && target) target.textContent = "暂时无法读取，请稍后刷新"; });
+        if (catalogConnectionState.published) refreshPublicInquiry(sequence);
+      }
+    }
+  })
+  .catch(function (e) { if (e.message !== "需要登录") bar(e.message, true); }); }
+Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (btn) {
+  btn.addEventListener("click", function () {
+    Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.className = ""; b.removeAttribute("aria-current"); });
+    btn.className = "on";
+    btn.setAttribute("aria-current", "page");
+    current = btn.getAttribute("data-v");
+    refresh();
+  });
+});
+fetch("/merchant/api/session", { credentials: "same-origin" }).then(function (res) {
+  if (res.status === 401) { showLogin(); return null; }
+  if (!res.ok) throw new Error("暂时无法读取登录状态，请刷新页面重试。");
+  return res.json();
+}).then(function (session) {
+  if (!session) return;
+  CSRF = session.csrf_token || "";
+  ROLE = session.role || "";
+  loadSteps(session);
+  receiveTrial();
+  $("who").textContent = "商家 " + session.merchant_id + " · " + (ROLE === "owner" ? "店主" : ROLE);
+  if (ownerDesk()) {
+    var homeTab = document.querySelectorAll('#tabs [data-v="status"]')[0];
+    if (homeTab) homeTab.textContent = '经营首页';
+    VIEW_COPY.status = ['AI 店长经营首页','查看经营待办、开店进度和店员体检。'];
+  }
+  if (WEIXIN_ONLY) {
+    if (ROLE !== "owner") {
+      $("view").innerHTML = '<div class="card" role="status">只有本实例的店主才能管理微信连接。请使用店主账号登录。</div>';
+      return;
+    }
+    refresh();
+    return;
+  }
+  $("collection-tab").hidden = session.can_manage_alipay_collection !== true;
+  if (MANUAL_SUPPORT && ROLE === "owner") $("support-tab").hidden = false;
+  if ($("buyer-followups-tab")) $("buyer-followups-tab").hidden = ROLE !== "owner";
+  if (WEIXIN_CHANNEL && ROLE === "owner") {
+    $("weixin-tab").hidden = false;
+    if (new URLSearchParams(window.location.search).has("weixin_draft")) {
+      $("weixin-tab").click();
+      return;
+    }
+  }
+  refresh();
+}).catch(function () {
+  $("view").innerHTML = '<div class="card" role="status">暂时无法读取登录状态，请刷新页面重试。</div>';
+});
+</script>
+</body>
+</html>`;
+}
+
+/** Shared, first-party browser controls. Only the requested panel is served on trusted pages. */
+export function collectionControls(alipayQrLimits: string) {
+  return `var ALIPAY_COLLECTION = "/collection/alipay";
+var ALIPAY_QR_LIMITS = ${alipayQrLimits};
+function renderAlipayCollection(config) {
+  var qrLimitLabel = ALIPAY_QR_LIMITS
+    ? "，最多 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB，宽高各不超过 " + ALIPAY_QR_LIMITS.maxSide + " 像素" : "";
+  return '<section class="card"><h2>支付宝收款</h2>' +
+    '<p>状态：<strong>' + (config.enabled ? "已启用" : "已关闭") + '</strong> · 收款主体：' + esc(config.recipient_masked || "未设置") +
+    ' · 账号：' + esc(config.account_masked || "未设置") + ' · 收款码：' + (config.has_qr ? "已设置" : "未设置") + '</p>' +
+    '<p class="muted">启用收款码后，已达成协议的买家索取时会优先收到收款码查看链接。买家在支付宝自行付款，你在支付宝核对到账。</p>' +
+    (config.enabled ? '<p><button type="button" class="act" id="alipay-disable">停用收款方式</button></p>' : '') +
+    '<form class="collection-form" id="alipay-form" autocomplete="off" data-version="' + esc(config.version || "") + '">' +
+    '<label>收款主体名称<input id="alipay-recipient" type="text" required maxlength="80" autocomplete="off"></label>' +
+    '<label>支付宝账号（手机号或邮箱）<input id="alipay-account" type="text" maxlength="128" autocomplete="off"></label>' +
+    '<label>支付宝官方静态收款码（PNG' + qrLimitLabel + '）<input id="alipay-qr" type="file" accept="image/png,.png"></label>' +
+    '<p class="muted">账号和收款码至少填一项。保存会替换现有收款资料，未填写的项目不会保留。Kiwi 不验证账号归属或二维码内容，请自行核对。</p>' +
+    '<label><input id="alipay-enabled" type="checkbox"' + (config.enabled ? " checked" : "") + '> 启用收款方式</label>' +
+    '<div><button type="submit" class="act" id="alipay-preview">预览收款设置</button></div>' +
+    '<div id="alipay-review" class="card" hidden><h3>确认收款设置</h3><p id="alipay-review-text"></p>' +
+    '<img id="alipay-review-qr" alt="待保存的支付宝收款码" hidden>' +
+    '<p><label><input id="alipay-rights" type="checkbox"> 我已核对预览，并确认有权使用该收款主体、账号或收款码。</label></p>' +
+    '<button type="button" class="act primary" id="alipay-save" disabled>确认保存</button></div></form></section>';
+}
+function readAlipayPng(file) {
+  if (!file) return Promise.resolve(undefined);
+  if (file.type !== "image/png") return Promise.reject(new Error("请选择静态 PNG 文件"));
+  if (ALIPAY_QR_LIMITS && file.size > ALIPAY_QR_LIMITS.maxBytes) {
+    return Promise.reject(new Error("收款码文件不能超过 " + (ALIPAY_QR_LIMITS.maxBytes / 1024) + " KiB"));
+  }
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onerror = function () { reject(new Error("PNG 文件无法读取")); };
+    reader.onload = function () { resolve(String(reader.result).split(",", 2)[1]); };
+    reader.readAsDataURL(file);
+  });
+}
+function bindAlipayCollection() {
+  var form = $("alipay-form");
+  if (!form) return;
+  var version = form.getAttribute("data-version") || null;
+  var review = $("alipay-review"), text = $("alipay-review-text"), qr = $("alipay-review-qr");
+  var rights = $("alipay-rights"), save = $("alipay-save"), preview = $("alipay-preview"), disable = $("alipay-disable");
+  var pending = null, imageReady = false, busy = false, edits = 0;
+  function syncButtons() {
+    save.disabled = busy || !pending || !imageReady || !rights.checked;
+    preview.disabled = busy;
+    if (disable) disable.disabled = busy;
+  }
+  function clearPreview() {
+    pending = null;
+    imageReady = false;
+    qr.onload = qr.onerror = null;
+    qr.removeAttribute("src");
+    qr.hidden = review.hidden = true;
+    text.textContent = "";
+    rights.checked = false;
+    syncButtons();
+  }
+  form.oninput = function (event) { if (event.target !== rights) { edits += 1; clearPreview(); } };
+  rights.onchange = syncButtons;
+  form.onsubmit = async function (event) {
+    event.preventDefault();
+    if (busy) return;
+    var edit = edits;
+    var draft = { expected_version: version, enabled: $("alipay-enabled").checked, recipient: $("alipay-recipient").value.trim() };
+    var account = $("alipay-account").value.trim(), file = $("alipay-qr").files[0];
+    if (account) draft.account = account;
+    busy = true;
+    clearPreview();
+    try {
+      var png = await readAlipayPng(file);
+      if (!form.isConnected || edits !== edit) return;
+      if (png) draft.qr_png_base64 = png;
+      var result = await call("POST", ALIPAY_COLLECTION + "/preview", draft);
+      if (!form.isConnected || edits !== edit) return;
+      pending = { draft: draft, confirmation: result.confirmation_ref };
+      text.textContent = (draft.enabled ? "启用 · " : "保存但保持关闭 · ") + draft.recipient + (account ? " · " + account : "");
+      review.hidden = false;
+      imageReady = !png;
+      if (png) {
+        qr.onload = function () { imageReady = true; syncButtons(); };
+        qr.onerror = function () { clearPreview(); bar("收款码无法显示，请更换有效的 PNG 文件。", true); };
+        qr.hidden = false;
+        qr.src = "data:image/png;base64," + png;
+      }
+    } catch (error) {
+      if (form.isConnected) bar(error.message, true);
+    } finally { busy = false; syncButtons(); }
+  };
+  async function apply(path, body, message) {
+    busy = true;
+    syncButtons();
+    try {
+      await call("POST", path, body);
+      if (form.isConnected) { form.reset(); clearPreview(); bar(message); refresh(); }
+    } catch (error) {
+      if (form.isConnected) { clearPreview(); bar(error.message, true); }
+    } finally { busy = false; syncButtons(); }
+  }
+  save.onclick = function () {
+    if (busy || !pending || !imageReady || !rights.checked) return;
+    apply(ALIPAY_COLLECTION, Object.assign({}, pending.draft, { confirmation_ref: pending.confirmation, confirm_owner_rights: true }), "收款设置已保存");
+  };
+  if (disable) disable.onclick = function () {
+    if (busy || !window.confirm("停用后，旧的 Kiwi 收款入口将无法打开；买家已保存的账号或静态码无法撤回。确认停用？")) return;
+    apply(ALIPAY_COLLECTION + "/disable", { expected_version: version, confirm_disable: true }, "支付宝收款方式已停用");
+  };
+}
+
+function renderAlipayApprovals(items, version) {
+  var rows = items.map(function (item) {
+    var heading = item.sku + " · " + item.quantity + (item.unit ? " " + item.unit : "");
+    return '<form class="collection-form card" data-alipay-approval="' + esc(item.approval_id) + '" data-version="' + esc(version) + '" data-buyer-offer="' + esc(item.buyer_offer_minor) + '">' +
+      '<h3>' + esc(heading) + '</h3><p>磋商：' + esc(item.negotiation_id) + ' · 买家还价单价：' + esc(item.buyer_offer_minor) + ' 分</p>' +
+      (item.expires_at ? '<p>待批截止：' + esc(item.expires_at) + '</p>' : '') +
+      '<label>批准单价（人民币分）<input name="approved_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
+      '<label>最终应付总额（人民币分，包括适用的运费、税费及其他费用）<input name="alipay_total_minor" type="number" inputmode="numeric" required min="1" step="1"></label>' +
+      '<label><input name="confirm_final_total" type="checkbox" required> 我已核对该商品、数量及费用，并确认这是买家应付的完整人民币总额。</label>' +
+      '<div><button type="submit" class="act primary">批准该报价金额</button></div></form>';
+  }).join("");
+  return '<section class="card"><h2>待确认支付宝报价</h2>' +
+    '<p class="muted">仅列出等待人工审批的人民币报价。批准后，符合条件的报价可在买家确认交接时提供支付宝收款指引；这里不会执行支付。</p>' +
+    (rows || '<p class="muted">暂无待确认的人民币报价。</p>') + '</section>';
+}
+function bindAlipayApprovals() {
+  Array.prototype.forEach.call($("view").querySelectorAll("[data-alipay-approval]"), function (form) {
+    var button = form.querySelector("button");
+    form.onsubmit = async function (event) {
+      event.preventDefault();
+      if (button.disabled || !form.elements.confirm_final_total.checked) return;
+      var single = form.elements.approved_minor.valueAsNumber, total = form.elements.alipay_total_minor.valueAsNumber;
+      if (!Number.isSafeInteger(single) || !Number.isSafeInteger(total) || single < 1 || total < 1) {
+        bar("单价和最终应付总额都必须是正整数分。", true);
+        return;
+      }
+      var aboveBuyerOffer = single > Number(form.getAttribute("data-buyer-offer"));
+      var warning = aboveBuyerOffer ? "注意：批准单价高于买家原还价，这是给买家的新报价，并不代表买家已同意。 " : "";
+      if (!window.confirm(warning + "确认 " + form.querySelector("h3").textContent + "：单价 " + single + " 分，最终应付总额 " + total + " 分？")) return;
+      button.disabled = true;
+      try {
+        await call("POST", ALIPAY_COLLECTION + "/approvals", {
+          approval_id: form.getAttribute("data-alipay-approval"), expected_version: form.getAttribute("data-version"),
+          approved_minor: single, alipay_total_minor: total, confirm_final_total: true,
+        });
+        if (form.isConnected) { bar("报价金额已批准"); refresh(); }
+      } catch (error) {
+        if (form.isConnected) { form.elements.confirm_final_total.checked = false; bar(error.message, true); }
+      } finally { button.disabled = false; }
+    };
+  });
+}
+
+`;
+}
+export const weixinControls = `function mountWeixin(sequence) {
   var panel = $("weixin-panel");
   var endpoint = "/channels/weixin";
   var pairingNotice = '<p class="muted">在手机微信确认绑定，即授权 Kiwi 仅回复这个店主账号的私聊。不会调用模型或向买家发送消息。</p>';
@@ -3792,7 +3951,7 @@ function mountWeixin(sequence) {
     var modelAuthorized = modelReady && conversation.model_authorized === true;
     var modelService = modelReady ? agent.provider + " / " + agent.model + "（" + agent.endpoint + "）" : "";
     var title = $("weixin-conversation-title");
-    if (title) title.textContent = modelAuthorized ? "店主微信对话 · Kiwi 智能体" : direct ? "店主微信对话" : "店主对话 · 工作台预览";
+    if (title) title.textContent = modelAuthorized ? "店主微信对话 · Kiwi 智能体" : direct ? "店主微信对话" : "店主对话 · 本页预览";
     var preview = $("weixin-preview-text");
     if (preview) preview.textContent = conversation.unavailable ? "店主对话暂不可用。" :
       modelAuthorized ? "打开微信与 Kiwi 自然对话。模型服务：" + modelService +
@@ -3802,10 +3961,10 @@ function mountWeixin(sequence) {
           (conversation.unknown_count > 0 ? " 有回信结果无法确认，系统不会自动重发。" : "")
         : (configured ? "当前绑定未启用微信回信，可在这里重新开启。" : "请扫码绑定店主微信。") + (modelUnavailable ? " 对话模型配置不可用。" : "")) :
       conversation.preview || (conversation.authorized
-        ? "可发送：今天哪三笔询价最该跟？或查库存 SKU-001。结果仅在本工作台显示。"
+        ? "可发送：今天哪三笔询价最该跟？或查库存 SKU-001。结果仅在本页显示。"
         : "当前绑定未授权业务预览。");
     if (WEIXIN_ONLY && preview && !direct && !conversation.unavailable) {
-      preview.textContent = "当前实例仅支持工作台预览，未启用微信回信。";
+      preview.textContent = "当前实例仅支持本页预览，未启用微信回信。";
     }
     var controls = $("weixin-conversation-controls");
     if (controls) {
@@ -3849,13 +4008,13 @@ function mountWeixin(sequence) {
         var stamp = proposal.prepare.trigger_spec;
         var detail = document.createElement("p");
         detail.textContent = "待回复询价日报 · 周一至周五 " + stamp.local_time + "（" + stamp.timezone +
-          "） · 经营投影 · 仅工作台 · 起草时预计下次 " + proposal.next_due_at;
+          "） · 经营投影 · 仅在本页展示 · 起草时预计下次 " + proposal.next_due_at;
         target.appendChild(detail);
         if (available) {
           var button = document.createElement("button");
           button.type = "button"; button.className = "act"; button.textContent = "确认启用日报";
           button.onclick = function () {
-            if (!window.confirm("启用这个规则？日报只出现在工作台。")) return;
+            if (!window.confirm("启用这个规则？日报只在本页展示。")) return;
             button.disabled = true;
             call("POST", "/automation/rules/prepare", proposal.prepare).then(function (candidate) {
               return call("POST", "/automation/rules/activate", { candidate_ref: candidate.candidate_ref });
@@ -4025,7 +4184,7 @@ function mountWeixin(sequence) {
             : '<button type="button" class="act primary" id="weixin-begin">生成微信二维码</button>') +
           (connection.conversation && connection.conversation.enabled
             ? '<section id="weixin-owner-preview"><h3 id="weixin-conversation-title">店主对话</h3>' +
-              '<pre id="weixin-preview-text" style="white-space:pre-wrap"></pre><div id="weixin-conversation-controls"></div>' +
+              '<pre id="weixin-preview-text"></pre><div id="weixin-conversation-controls"></div>' +
               (WEIXIN_ONLY ? '' : '<h3>普通跟进草稿</h3><div id="weixin-draft-list"></div><div id="weixin-draft-editor"></div>' +
                 '<div id="weixin-followup-preference"></div>' +
                 '<div id="weixin-digest-proposal"></div><div id="weixin-digest-rules"></div><div id="weixin-digest-results"></div>') + '</section>'
@@ -4083,7 +4242,7 @@ function mountWeixin(sequence) {
       qr = attempt.attempt_id;
       panel.innerHTML = '<p id="weixin-scan-state" role="status"></p>' +
         (replyOnPairing ? pairingNotice : '') +
-        '<canvas id="weixin-qr" role="img" aria-label="微信绑定二维码" style="max-width:100%;height:auto"></canvas>' +
+        '<canvas id="weixin-qr" role="img" aria-label="微信绑定二维码"></canvas>' +
         '<form id="weixin-verify" hidden><label>手机微信配对码 <input id="weixin-code" type="text" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" autocomplete="off" required></label> ' +
         '<button class="act" id="weixin-submit-code">提交配对码</button></form>' +
         '<p><button type="button" class="act" id="weixin-cancel">取消扫码</button></p>';
@@ -4152,162 +4311,45 @@ function mountWeixin(sequence) {
     });
   }
   if (!WEIXIN_ONLY) {
-    call("GET", endpoint + "/model").then(renderModelSettings).catch(function (error) {
-      if (active()) $("weixin-model-form-area").textContent = error.message;
-    });
+    var settingsPanel = $("weixin-model-settings");
+    function loadModelSettings() {
+      if (!active()) return;
+      call("GET", endpoint + "/model").then(renderModelSettings).catch(function (error) {
+        if (active()) $("weixin-model-form-area").textContent = error.message;
+      });
+    }
+    if (settingsPanel && settingsPanel.tagName === "DETAILS") {
+      settingsPanel.addEventListener("toggle", loadModelSettings, { once: true });
+    } else loadModelSettings();
   }
   updateStatus();
 }
-var current = WEIXIN_ONLY ? "weixin" : "status";
-var VIEW_COPY = {
-  status: ["服务状态", "掌握接待状态，管理店铺与名片发布。"],
-  products: ["我的商品", "管理店内报价、目录展示与买家体验。"],
-  approvals: ["待审批", "核对每一项变更，重要决定由你确认。"],
-  buyerFollowups: ["买家待确认", "处理商品问题，买家凭原身份查询答复。"],
-  negotiations: ["会话旁观", "查看询价与磋商进展，掌握需要关注的会话。"],
-  reports: ["运营报告", "了解买家触达与接待表现。"],
-  policy: ["报价规则", "管理自动报价边界，规则确认后生效。"],
-  collection: ["收款方式", "管理只向符合条件的买家提供的收款指引。"],
-  operating: ["商品经营", "选择商品、设定条件与授权，控制生效区间。"],
-  sales: ["销售工作台", "处理待办、下一动作与持久跟进。"],
-  outcomes: ["经营结果", "分开查看订单证据、归因与贡献。"],
-  weixin: ["微信通道", "连接店主的个人微信，查看连接状态。"],
-  support: ["售后工单", "领取本地售后工单并保存人工回访。"]
-};
-function decorateView() {
-  var view = $("view");
-  Array.prototype.forEach.call(view.querySelectorAll("table"), function (table) {
-    if (table.parentElement.classList.contains("table-scroll")) return;
-    if (table.rows.length && table.rows[0].cells.length <= 2) table.classList.add("detail-table");
-    var wrap = document.createElement("div");
-    wrap.className = "table-scroll";
-    wrap.tabIndex = 0;
-    wrap.setAttribute("role", "region");
-    var card = table.closest(".card");
-    var heading = card && card.querySelector("h2");
-    wrap.setAttribute("aria-label", (heading ? heading.textContent : "工作台") + "表格，可横向滚动");
-    table.parentNode.insertBefore(wrap, table);
-    wrap.appendChild(table);
-  });
-  Array.prototype.forEach.call(view.querySelectorAll("input[type=text], select"), function (control) {
-    if (control.getAttribute("aria-label")) return;
-    var row = control.closest("tr");
-    var heading = row && row.querySelector("th");
-    if (heading) control.setAttribute("aria-label", heading.textContent);
-  });
-  Array.prototype.forEach.call(view.querySelectorAll(".card > p.muted"), function (p) {
-    if (/^(暂无|当前过滤条件下没有)/.test(p.textContent)) p.classList.add("empty-state");
-  });
-}
-// 导入预览与可信确认内容动态插入后同样获得局部表格滚动。
-if (typeof MutationObserver !== "undefined") {
-  new MutationObserver(decorateView).observe($("view"), { childList: true, subtree: true });
-}
-var previousView = "";
-function refresh(task) {
-  if (cancelWatch) { cancelWatch(); cancelWatch = null; }
-  if (cancelHandoff) { cancelHandoff(); cancelHandoff = null; }
-  if (previousView && previousView !== current) dismissBar();
-  var sequence = ++viewSequence;
-  var copy = VIEW_COPY[current];
-  var view = $("view");
-  if (previousView === "collection" || current === "collection" || previousView === "weixin" || current === "weixin" ||
-      previousView === "support" || current === "support") {
-    view.innerHTML = '<div class="card">加载中…</div>';
-  }
-  previousView = current;
-  $("page-title").textContent = copy[0];
-  $("page-description").textContent = copy[1];
-  view.setAttribute("data-view", current);
-  views[current](current === "products" ? task : undefined).then(function (html) {
-    if (sequence !== viewSequence) return;
-    view.innerHTML = html; decorateView();
-    if (current === "products" && showProductCandidate(sequence)) return;
-    if (current === "products" && ownerDesk() && task && !resumeDraft && !publicationDraft && !publicationBusy) {
-      if (task === "preview" && productPublication.pendingPreview) return viewRecentPublication(true);
-      if (task === "manual") { addProduct(); manualTrial(); return; }
-      if (task === "add") { addProduct(); return; }
-      if (typeof task.text === "string" && task.owner === guideOwner) {
-        addProduct(); $("try-input").value = task.text; return trialImport();
-      }
-      if (task !== "resume") return;
+`;
+export const collectionView = `  collection: async function () {
+    var config = await call("GET", ALIPAY_COLLECTION);
+    var html = renderAlipayCollection(config);
+    if (!config.enabled) return html;
+    try {
+      var approvals = await call("GET", ALIPAY_COLLECTION + "/approvals");
+      return html + renderAlipayApprovals(approvals.items, config.version);
+    } catch (error) {
+      if (error.message === "需要登录") throw error;
+      return html + '<section class="card"><h2>待确认支付宝报价</h2><p>暂时无法读取待审批列表。</p></section>';
     }
-    if (current === "products" && (publicationBusy || publicationDraft !== null)) lockPublicationSelection(true);
-    if (current === "products" && resumeDraft) restorePublication(sequence);
-    if (current === "products" && !resumeDraft && nextProduct && !publicationDraft && !publicationBusy && !publicationResult &&
-        productPublication.canPublish && productPublication.known && !productPublication.pendingPreview) {
-      var chosen = productRows.findIndex(function(p) { return p.sku === nextProduct && p.category && !p.test && !productPublication.published[p.sku]; });
-      if (chosen >= 0) publishOne(chosen);
-    }
-    if (current === "weixin") mountWeixin(sequence);
-    if (current === "collection") { bindAlipayCollection(); bindAlipayApprovals(); }
-    if (current === "support") mountSupport(sequence);
-    if (current === "buyerFollowups") mountBuyerFollowups(sequence);
-    if (current === "status") {
-      bindMerchantDisplayName(sequence);
-      if (ownerDesk()) mountManager(sequence,managerRuntime);
-      if (html.indexOf('id="runtime-upgrade"') >= 0) mountRuntimeUpgrade(sequence);
-    }
-    if (current === "status" && CATALOG_CONNECT && ROLE === "owner") {
-      if (catalogConnectionState && waitingForCatalogConfirmation(catalogConnectionState)) showCatalogPairing(sequence);
-      watchStore(sequence, catalogConnectionState);
-      if (catalogConnectionState && catalogConnectionState.bindingId) {
-        call("GET", "/catalog/bound-account").then(function (result) {
-          var target = $("bound-account"); if (sequence === viewSequence && target) target.textContent = result.email || "请到 Kiwi 商家门户核对";
-        }).catch(function () { var target = $("bound-account"); if (sequence === viewSequence && target) target.textContent = "暂时无法读取，请稍后刷新"; });
-        if (catalogConnectionState.published) refreshPublicInquiry(sequence);
-      }
-    }
-  })
-  .catch(function (e) { if (e.message !== "需要登录") bar(e.message, true); }); }
-Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (btn) {
-  btn.addEventListener("click", function () {
-    Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.className = ""; b.removeAttribute("aria-current"); });
-    btn.className = "on";
-    btn.setAttribute("aria-current", "page");
-    current = btn.getAttribute("data-v");
-    refresh();
-  });
-});
-fetch("/merchant/api/session", { credentials: "same-origin" }).then(function (res) {
-  if (res.status === 401) { showLogin(); return null; }
-  if (!res.ok) throw new Error("暂时无法读取登录状态，请刷新页面重试。");
-  return res.json();
-}).then(function (session) {
-  if (!session) return;
-  CSRF = session.csrf_token || "";
-  ROLE = session.role || "";
-  loadSteps(session);
-  receiveTrial();
-  $("who").textContent = "商家 " + session.merchant_id + " · " + (ROLE === "owner" ? "店主" : ROLE);
-  if (ownerDesk()) {
-    var homeTab = document.querySelectorAll('#tabs [data-v="status"]')[0];
-    if (homeTab) homeTab.textContent = '经营首页';
-    VIEW_COPY.status = ['AI 店长经营首页','查看经营待办、开店进度和店员体检。'];
-  }
-  if (WEIXIN_ONLY) {
-    if (ROLE !== "owner") {
-      $("view").innerHTML = '<div class="card" role="status">只有本实例的店主才能管理微信连接。请使用店主账号登录。</div>';
-      return;
-    }
-    refresh();
-    return;
-  }
-  $("collection-tab").hidden = session.can_manage_alipay_collection !== true;
-  if (MANUAL_SUPPORT && ROLE === "owner") $("support-tab").hidden = false;
-  if ($("buyer-followups-tab")) $("buyer-followups-tab").hidden = ROLE !== "owner";
-  if (WEIXIN_CHANNEL && ROLE === "owner") {
-    $("weixin-tab").hidden = false;
-    if (new URLSearchParams(window.location.search).has("weixin_draft")) {
-      $("weixin-tab").click();
-      return;
-    }
-  }
-  refresh();
-}).catch(function () {
-  $("view").innerHTML = '<div class="card" role="status">暂时无法读取登录状态，请刷新页面重试。</div>';
-});
-</script>
-</body>
-</html>`;
-}
+  },
+`;
+export const weixinView = (trusted = false) => `  weixin: function () {
+    return Promise.resolve('<div class="card"><h2>个人微信连接</h2>' +
+      '<p class="muted">仅用于店主与 Kiwi 私聊。不会给买家发消息，也不能在微信里批准交易。</p>' +
+      ${trusted ? "" : `(WEIXIN_ONLY ? '' : '<p><a href="/merchant/weixin">打开手机配对与授权页</a></p>') +`}
+      '<div id="weixin-panel"><p role="status">正在读取连接状态…</p></div></div>' +
+      (WEIXIN_ONLY ? '' : '${trusted
+        ? '<details class="card" id="weixin-model-settings"><summary>对话模型设置（可选）</summary>'
+        : '<section class="card" id="weixin-model-settings"><h2>店主微信对话模型</h2>'}' +
+        '<div id="weixin-model-form-area"><p role="status">正在读取模型配置…</p></div></${trusted ? "details" : "section"}>') +
+      (WEIXIN_ONLY ? '<section class="card" id="weixin-mobile-drafts" hidden><h2>草稿</h2>' +
+        '<p>只有登录后的店主能在本页查看草稿。保存或放弃都不会向买家发送消息。</p>' +
+        '<button type="button" class="act" id="weixin-draft-refresh">刷新草稿</button>' +
+        '<div id="weixin-draft-list"></div><div id="weixin-draft-editor"></div></section>' : ''));
+  },
+`;

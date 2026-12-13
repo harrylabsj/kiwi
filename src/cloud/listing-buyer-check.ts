@@ -135,6 +135,40 @@ function trialOutcome(task: A2ATask, context: string, requestId: string): Pick<B
   return { receipt, inquiry: "received", reply_text: chars.length <= 600 ? text : chars.slice(0, 599).join("") + "…" };
 }
 
+export type StoreVisibility = BuyerCheck["search"] | "changed";
+
+// One bounded public scan for the whole workbook. Do not send the file,
+// titles, private SKU list, owner credentials, or a test inquiry to search.
+export async function searchStoreAsBuyer(
+  target: Pick<Target, "binding" | "catalogUrl" | "fetchImpl">,
+  expected: ReadonlyArray<{ sku: string; id: string; digest: string; title: string }>,
+): Promise<Map<string, StoreVisibility>> {
+  const {binding}=target;
+  const result = new Map<string, StoreVisibility>();
+  if (!expected.length) return result;
+  const source=new KiwiCatalogSource({
+    baseUrl:target.catalogUrl, timeoutMs:6000,fetchImpl:target.fetchImpl??createPinnedFetch(),
+  });
+  const matches=await source.searchListings({
+    merchant_id:binding.merchant_id, owner_agent_id:binding.agent_id, listing_type:"product",
+  },{completeStore:true,signal:AbortSignal.timeout(6000)});
+  const bySku=new Map<string,typeof matches[number]["listing"]>();
+  for(const {listing,merchant,agent} of matches){
+    if(listing.merchant_id!==binding.merchant_id || merchant.merchant_id!==binding.merchant_id ||
+       listing.owner_agent_id!==binding.agent_id || agent.catalog_agent_id!==binding.agent_id ||
+       listing.listing_type!=="product" || listing.publication_state!=="ACTIVE" ||
+       agent.administrative_state!=="active" || !listing.source_product_ref ||
+       bySku.has(listing.source_product_ref)) throw Error("Unverified store search");
+    bySku.set(listing.source_product_ref,listing);
+  }
+  for(const item of expected){
+    const hit=bySku.get(item.sku);
+    result.set(item.sku,!hit?"not_found":
+      hit.listing_id===item.id && hit.listing_digest===item.digest && hit.title===item.title?"found":"changed");
+  }
+  return result;
+}
+
 // This probe is strictly opt-in. The caller verifies binding, receipt, local
 // readiness and ownership. The public endpoint additionally enforces consent.
 export async function sendTrial(

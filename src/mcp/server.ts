@@ -46,6 +46,7 @@ import type { KiwiToolDefinition } from "./types.js";
 export interface McpServerOptions {
   tools: KiwiToolDefinition[];
   serverInfo: { name: string; version: string };
+  cancellableForms?: boolean;
 }
 
 export class McpServer {
@@ -55,21 +56,42 @@ export class McpServer {
   private initRequested = false;
   private canElicit = false;
   private serving = false;
-  private readonly confirmations = new Map<string, (accepted: boolean) => void>();
+  private readonly cancellableForms: boolean;
+  private currentCall?: AbortSignal;
+  get requestSignal():AbortSignal|undefined { return this.currentCall; }
+  get supportsForm(): boolean { return this.canElicit && this.initialized; }
+  private readonly confirmations = new Map<string, (content?: Record<string, unknown>) => void>();
 
-  confirm(message: string): Promise<boolean> {
-    if (!this.serving || !this.initialized || !this.canElicit || this.confirmations.size >= 8) return Promise.resolve(false);
+  async requestText(message: string, title: string, maxLength: number): Promise<string | null | undefined> {
+    if (!this.canElicit || !this.serving || !this.initialized) return undefined;
+    const reply = await this.form(message, "value", {type:"string",title,minLength:1,maxLength});
+    return reply && Object.keys(reply).length === 1 && typeof reply.value === "string" &&
+      reply.value.length > 0 && reply.value.length <= maxLength ? reply.value : null;
+  }
+
+  async confirm(message: string): Promise<boolean> {
+    const reply=await this.form(message, "authorize",{type:"boolean",title:"Authorize this action / 授权本次操作"});
+    return reply?.authorize===true;
+  }
+
+  private form(message:string,key:string,field:Record<string,unknown>):Promise<Record<string,unknown>|undefined> {
+    if (!this.serving || !this.initialized || !this.canElicit || this.confirmations.size >= 8) return Promise.resolve(undefined);
+    const signal=this.currentCall;
+    if(signal?.aborted)return Promise.resolve(undefined);
     const id = `kiwi-confirm-${randomUUID()}`;
     return new Promise(resolve => {
-      const finish = (accepted: boolean) => {
+      const finish = (accepted?:Record<string,unknown>) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort",cancel);
         this.confirmations.delete(id);
         resolve(accepted);
       };
-      const timer = setTimeout(() => finish(false), 24000);
+      const cancel=()=>finish();
+      signal?.addEventListener("abort",cancel,{once:true});
+      const timer = setTimeout(() => finish(), key==="value"?90000:24000);
       this.confirmations.set(id, finish);
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, method: "elicitation/create", params: {
-        message, requestedSchema: { type: "object", properties: { authorize: { type: "boolean", title: "Authorize this action / 授权本次操作" } }, required: ["authorize"] },
+        message, requestedSchema: { type: "object", properties: { [key]: field }, required: [key] },
       } }) + "\n");
     });
   }
@@ -77,6 +99,7 @@ export class McpServer {
   constructor(options: McpServerOptions) {
     this.tools = new Map(options.tools.map((t) => [t.name, t]));
     this.serverInfo = options.serverInfo;
+    this.cancellableForms=options.cancellableForms===true;
   }
 
   /** 处理单个 JSON-RPC 消息，返回响应（notification 返回 undefined）。 */
@@ -91,8 +114,9 @@ export class McpServer {
       const pending = this.confirmations.get(request.id);
       if (pending) {
         const { result, error } = request as unknown as JsonRpcResponse;
-        const reply = result as { action?: string; content?: { authorize?: unknown } } | undefined;
-        pending(error === undefined && reply?.action === "accept" && reply.content?.authorize === true);
+        const reply = result as { action?: string; content?: Record<string,unknown> } | undefined;
+        pending(error === undefined && reply?.action === "accept" && reply.content &&
+          typeof reply.content==="object" && !Array.isArray(reply.content)?reply.content:undefined);
         return undefined;
       }
     }
@@ -152,8 +176,8 @@ export class McpServer {
     const params = (request.params ?? {}) as { protocolVersion?: string; capabilities?: { elicitation?: unknown } };
     const requested = params.protocolVersion;
     const capability = params.capabilities?.elicitation;
-    this.canElicit = capability !== null && typeof capability === "object" &&
-      (Object.hasOwn(capability, "form") || Object.keys(capability).length === 0);
+    if(this.cancellableForms && this.initRequested)
+      return this.error(request.id, MCP_ERROR.INVALID_REQUEST, "session already initialized");
     if (
       typeof requested !== "string" ||
       !(MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
@@ -167,6 +191,9 @@ export class McpServer {
     }
     // 规范：initialize 只协商版本；随后客户端发 notifications/initialized 后才允许
     // tools/*。因此这里只标记 initRequested，不放行工具调用。
+    const form=(capability as {form?:unknown}|undefined)?.form;
+    this.canElicit = capability !== null && typeof capability === "object" && !Array.isArray(capability) &&
+      (Object.keys(capability).length === 0 || (form !== null && typeof form==="object" && !Array.isArray(form)));
     this.initRequested = true;
     const result: McpInitializeResult = {
       protocolVersion: requested,
@@ -222,26 +249,52 @@ export class McpServer {
     const rl = createInterface({ input: process.stdin });
     this.serving = true;
     let queue = Promise.resolve();
+    const calls=new Map<string|number,AbortController>();
     for await (const line of rl) {
       if (!line.trim()) continue;
       // Keep normal requests ordered. An elicitation answer must reach the
       // pending call while the request queue is waiting for it.
       let responseId: string | undefined;
+      let call:{id:string|number;controller:AbortController}|undefined;
       try {
         const message = JSON.parse(line);
+        if(this.cancellableForms&&message?.jsonrpc==="2.0"){
+          if(message.method==="notifications/cancelled"&&!Object.hasOwn(message,"id")){
+            calls.get(message.params?.requestId)?.abort();
+            continue;
+          }
+          if(message.method==="tools/call"){
+            const id=message.id;
+            // Notifications cannot initiate a file form. Reusing a live request
+            // ID would make a later cancellation ambiguous.
+            if(typeof id!=="string"&&!Number.isSafeInteger(id))continue;
+            if(calls.has(id)){calls.get(id)?.abort();continue;}
+            call={id,controller:new AbortController()};
+            calls.set(id,call.controller);
+          }
+        }
         if (message?.jsonrpc === "2.0" && typeof message.id === "string" && !Object.hasOwn(message, "method")) responseId = message.id;
       } catch { /* The queued request emits the parse error. */ }
+      if (responseId?.startsWith("kiwi-confirm-") && !this.confirmations.has(responseId))continue;
       if (responseId && this.confirmations.has(responseId)) {
         await this.handleMessage(line);
         continue;
       }
       queue = queue.then(async () => {
-        const response = await this.handleMessage(line);
-        if (response !== undefined) process.stdout.write(`${JSON.stringify(response)}\n`);
+        this.currentCall=call?.controller.signal;
+        try{
+          if(this.currentCall?.aborted)return;
+          const response = await this.handleMessage(line);
+          if (response !== undefined && !this.currentCall?.aborted) process.stdout.write(`${JSON.stringify(response)}\n`);
+        }finally{
+          if(call)calls.delete(call.id);
+          this.currentCall=undefined;
+        }
       });
     }
     this.serving = false;
-    for (const pending of this.confirmations.values()) pending(false);
+    for(const controller of calls.values())controller.abort();
+    for (const pending of this.confirmations.values()) pending();
     await queue;
   }
 }

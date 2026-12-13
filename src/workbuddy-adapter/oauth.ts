@@ -9,12 +9,15 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import { EXISTING_EXCEL_STATE_PREFIX, FIRST_EXCEL_STATE_PREFIX, PRICING_SCOPES, BULK_SCOPES } from "../auth/merchant-scopes.js";
 
 import { type FixedInstanceBinding, bindingFingerprint } from "./binding.js";
 import { isLoopbackHost } from "../a2a/client/url-policy.js";
+import { verifySavedEndpoint } from "./recovery-proof.js";
 import type { StoredAdapterToken } from "./token-store.js";
 import type { AdapterTokenStore } from "./token-store.js";
 
+export const RECOVERY_GATEWAY="https://merchant.kiwi.harrylabsj.com";
 const TIMEOUT_MS = 12_000;
 const MAX_BYTES = 512 * 1024;
 const PATHS = {
@@ -32,6 +35,8 @@ export interface AdapterOAuthMetadata {
   revocation_endpoint?: string;
   /** 实例实际声明的 scope（setup 只允许在声明支持时提供 merchant:owner）。 */
   scopes_supported: string[];
+  kiwi_first_excel_consent?: true;
+  kiwi_existing_excel_consent?: true;
 }
 
 const REMOTE_PATHS = new Set([
@@ -124,7 +129,7 @@ function endpoint(
   try {
     const url = new URL(value);
     if (url.origin !== binding.issuer || url.pathname !== path) return undefined;
-    if (url.search !== "" || url.hash !== "") return undefined;
+    if (url.username || url.password || url.search !== "" || url.hash !== "") return undefined;
     return url.toString();
   } catch {
     return undefined;
@@ -147,7 +152,7 @@ export async function discoverOAuth(
     throw new Error("OAuth metadata 非法");
   }
   const record = metadata as Record<string, unknown>;
-  if (typeof record.issuer !== "string" || new URL(record.issuer).origin !== binding.issuer) {
+  if (typeof record.issuer !== "string" || new URL(record.issuer).href !== binding.issuer + "/") {
     throw new Error("OAuth issuer 与固定实例不同源");
   }
   const authorizationEndpoint = endpoint(record.authorization_endpoint, binding, PATHS.authorize);
@@ -173,6 +178,8 @@ export async function discoverOAuth(
     registration_endpoint: registrationEndpoint,
     ...(revocationEndpoint !== undefined ? { revocation_endpoint: revocationEndpoint } : {}),
     scopes_supported: [...record.scopes_supported],
+    ...(record.kiwi_first_excel_consent===true?{kiwi_first_excel_consent:true as const}:{}),
+    ...(record.kiwi_existing_excel_consent===true?{kiwi_existing_excel_consent:true as const}:{}),
   });
 }
 
@@ -187,9 +194,10 @@ export async function registerAdapterClient(
   if (
     redirect.protocol !== "http:" ||
     !isLoopbackHost(redirect.hostname) ||
-    redirect.pathname !== "/callback"
+    redirect.pathname !== "/oauth/callback" || !redirect.port ||
+    redirect.username || redirect.password || redirect.search || redirect.hash
   ) {
-    throw new Error("回调必须是本机 http loopback /callback");
+    throw new Error("回调必须是本机 http loopback /oauth/callback");
   }
   const body = await remoteJson(
     metadata.registration_endpoint,
@@ -237,21 +245,81 @@ export function createAuthorizationRequest(input: {
   shareCode: string;
   /** 显式授权 scope；缺省仅 merchant:read。owner 必须由调用方明确选择。 */
   scopes?: readonly string[];
+  firstExcel?:boolean;
+  existingExcel?:"add"|"update";
 }): AdapterAuthorizationRequest {
   const scopes = [...(input.scopes ?? ["merchant:read"])];
+  if(scopes.filter(s=>BULK_SCOPES.includes(s)).length>1)throw new Error("请选择一个批量优惠上限");
+  if(scopes.filter(s=>PRICING_SCOPES.includes(s)).length>1)throw new Error("请选择一个折扣上限");
+  const catalogOnly=input.binding.issuer===RECOVERY_GATEWAY&&input.shareCode===""&&
+    scopes.length===1&&scopes[0]==="catalog:read"&&input.metadata.scopes_supported.includes("catalog:read");
   for (const scope of scopes) {
-    if (scope !== "merchant:read" && scope !== "merchant:owner") {
+    if(catalogOnly)continue;
+    if ((PRICING_SCOPES.includes(scope)||BULK_SCOPES.includes(scope)) && input.metadata.scopes_supported.includes(scope))continue;
+    if (scope !== "merchant:read" && scope !== "merchant:owner" && scope !== "merchant:excel-publish" && scope !== "merchant:activity-read" && scope !== "merchant:activity-record" && scope !== "merchant:activity-manage" && scope !== "merchant:product-renewal" && scope !== "merchant:product-edit" && scope !== "merchant:listing-manage" && scope !== "merchant:legacy-counter-review" && scope !== "merchant:counter-review" && scope !== "merchant:channels-read" && scope !== "merchant:public-inquiry-control" && scope !== "merchant:reception-control" && scope !== "merchant:auto-quote-control" && scope !== "merchant:quote-terms" && scope !== "merchant:questions-read" && scope !== "merchant:questions-manage") {
       throw new Error(`不允许申请 scope：${scope}`);
     }
   }
-  if (!scopes.includes("merchant:read")) {
+  if (!catalogOnly&&!scopes.includes("merchant:read")) {
     throw new Error("授权必须包含 merchant:read");
+  }
+  if((scopes.includes("merchant:questions-read")&&!input.metadata.scopes_supported.includes("merchant:questions-read"))||
+    (scopes.includes("merchant:questions-manage")&&(!scopes.includes("merchant:questions-read")||!input.metadata.scopes_supported.includes("merchant:questions-manage")))){
+    throw Error("实例未启用买家问题查询或处理权限");
+  }
+  if(scopes.includes("merchant:auto-quote-control")&&!input.metadata.scopes_supported.includes("merchant:auto-quote-control"))
+    throw Error("实例未启用自动报价管理");
+  if(scopes.includes("merchant:quote-terms")&&!input.metadata.scopes_supported.includes("merchant:quote-terms")){
+    throw new Error("实例未声明交期和报价有效期管理");
+  }
+  if(scopes.includes("merchant:channels-read")&&!input.metadata.scopes_supported.includes("merchant:channels-read")){
+    throw new Error("实例未声明收款和微信状态查询");
+  }
+  if(scopes.includes("merchant:public-inquiry-control")&&!input.metadata.scopes_supported.includes("merchant:public-inquiry-control")){
+    throw new Error("实例未声明开放询价控制权限");
+  }
+  if(scopes.includes("merchant:reception-control")&&!input.metadata.scopes_supported.includes("merchant:reception-control")){
+    throw new Error("实例未声明接待控制权限");
+  }
+  if(scopes.includes("merchant:legacy-counter-review")&&!input.metadata.scopes_supported.includes("merchant:legacy-counter-review")){
+    throw new Error("实例未声明旧版还价核对权限");
+  }
+  if(scopes.includes("merchant:counter-review")&&!input.metadata.scopes_supported.includes("merchant:counter-review")){
+    throw new Error("实例未声明单笔报价审批");
+  }
+  if (scopes.includes("merchant:listing-manage") && !input.metadata.scopes_supported.includes("merchant:listing-manage")) {
+    throw new Error("实例未启用上下架");
+  }
+  if(scopes.includes("merchant:product-renewal")&&!input.metadata.scopes_supported.includes("merchant:product-renewal"))
+    throw Error("实例未启用商品资料续期");
+  if (scopes.includes("merchant:product-edit") && !input.metadata.scopes_supported.includes("merchant:product-edit")) {
+    throw new Error("实例未启用商品编辑");
+  }
+  if(scopes.includes("merchant:activity-manage")&&(!scopes.includes("merchant:activity-read")||!input.metadata.scopes_supported.includes("merchant:activity-manage"))){
+    throw Error("实例未启用计划和待办管理或缺少经营查询授权");
+  }
+  if (scopes.includes("merchant:activity-record") && !input.metadata.scopes_supported.includes("merchant:activity-record")) {
+    throw new Error("实例未启用经营登记能力");
+  }
+  if (scopes.includes("merchant:activity-read") && !input.metadata.scopes_supported.includes("merchant:activity-read")) {
+    throw new Error("实例未声明经营记录查询能力");
+  }
+  if (scopes.includes("merchant:excel-publish") && !input.metadata.scopes_supported.includes("merchant:excel-publish")) {
+    throw new Error("实例未启用 Excel 发布");
   }
   if (scopes.includes("merchant:owner") && !input.metadata.scopes_supported.includes("merchant:owner")) {
     throw new Error("实例未声明 merchant:owner，拒绝申请");
   }
   const verifier = randomBytes(32).toString("base64url");
-  const state = randomBytes(32).toString("base64url");
+  if(input.firstExcel&&(!input.metadata.kiwi_first_excel_consent||scopes.length!==2||
+    !scopes.includes("merchant:excel-publish")||!scopes.includes("merchant:read")))
+    throw Error("实例未支持开店并上架的授权提示");
+  if(input.existingExcel!==undefined && (input.firstExcel || !input.metadata.kiwi_existing_excel_consent ||
+     !Object.hasOwn(EXISTING_EXCEL_STATE_PREFIX,input.existingExcel)|| !scopes.includes("merchant:excel-publish")))
+    throw Error("实例不支持原店授权并上架");
+  const prefix=input.existingExcel ? EXISTING_EXCEL_STATE_PREFIX[input.existingExcel] :
+    input.firstExcel ? FIRST_EXCEL_STATE_PREFIX : "";
+  const state = prefix+randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const url = new URL(input.metadata.authorization_endpoint);
   if (url.origin !== input.binding.issuer || url.pathname !== PATHS.authorize) {
@@ -290,8 +358,9 @@ export function validateAdapterToken(
   if (String(record.token_type ?? "").toLowerCase() !== "bearer") {
     throw new Error("token_type 必须是 Bearer");
   }
-  if (typeof record.scope !== "string" || !record.scope.split(/\s+/).includes("merchant:read")) {
-    throw new Error("token 未授予 merchant:read");
+  const required=allowedScopes?.length===1&&allowedScopes[0]==="catalog:read"?"catalog:read":"merchant:read";
+  if (typeof record.scope !== "string" || !record.scope.split(/\s+/).includes(required)) {
+    throw new Error("token 未授予 "+required);
   }
   const scopes = record.scope.split(/\s+/).filter(Boolean);
   if (allowedScopes !== undefined && scopes.some((scope) => !allowedScopes.includes(scope))) {
@@ -333,6 +402,7 @@ async function tokenRequest(
     },
     fetchImpl,
   );
+  if(allowedScopes?.includes("catalog:read")&&binding.issuer!==RECOVERY_GATEWAY)throw Error("Unexpected gateway");
   return validateAdapterToken(body, Date.now(), allowedScopes);
 }
 
@@ -436,6 +506,8 @@ export async function ensureAdapterToken(input: {
 }): Promise<StoredAdapterToken> {
   const current = input.store.load();
   if (current === undefined) throw new Error("尚未授权：token store 为空");
+  if (current.endpoint) await verifySavedEndpoint(current.endpoint,current.endpoint.installation,
+    input.binding.instanceOrigin,input.fetchImpl);
   if (!input.store.isExpired(current)) return current;
   if (current.refresh_token === undefined) {
     throw new Error("access token 已过期且无 refresh token，需要重新授权");
@@ -451,6 +523,7 @@ export async function ensureAdapterToken(input: {
   });
   const preserved: StoredAdapterToken = {
     ...refreshed,
+    ...(current.endpoint ? {endpoint:current.endpoint} : {}),
     ...(current.share_code !== undefined ? { share_code: current.share_code } : {}),
   };
   input.store.save(preserved);

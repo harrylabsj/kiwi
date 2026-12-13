@@ -1,13 +1,14 @@
-/** Top-level, no-third-party-script pages for WebAuthn registration and action confirmation. */
+/** Top-level, first-party owner actions, including WebAuthn and managed upgrades. */
 
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MERCHANT_THEME_CSS } from "../../merchant-ui/theme.js";
 
-export function createTrustedWorkbenchPageHandler(): (
-  req: IncomingMessage,
-  res: ServerResponse,
-) => void {
+import { channelPage, type ChannelPages } from "./channel-page.js";
+
+export function createTrustedWorkbenchPageHandler(
+  channels: ChannelPages = {},
+): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://trusted-page.internal");
     const nonce = randomBytes(18).toString("base64url");
@@ -16,8 +17,23 @@ export function createTrustedWorkbenchPageHandler(): (
       res.end();
       return;
     }
+    for (const page of ["collection", "weixin", "upgrade"] as const) {
+      if (!url.search && url.pathname === "/merchant/trusted/" + page && channels[page]) {
+        writePage(res, nonce, channelPage(nonce, page, channels), page === "collection");
+        return;
+      }
+    }
     if (url.pathname === "/merchant/trusted/register") {
       writePage(res, nonce, renderRegistrationPage(nonce));
+      return;
+    }
+    if (
+      url.pathname === "/merchant/trusted/review" &&
+      /^\?reject=act_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&revision=[0-9a-f]{64}$/.test(
+        url.search,
+      )
+    ) {
+      writePage(res, nonce, renderProductRejectionPage(nonce));
       return;
     }
     if (url.pathname === "/merchant/trusted/confirm") {
@@ -26,19 +42,24 @@ export function createTrustedWorkbenchPageHandler(): (
       writePage(res, nonce, renderConfirmationPage(nonce));
       return;
     }
-    res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+    res.writeHead(404, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    });
     res.end("not found");
   };
 }
 
-function writePage(res: ServerResponse, nonce: string, html: string): void {
+function writePage(res: ServerResponse, nonce: string, html: string, pngPreview = false): void {
   res.writeHead(200, {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
     pragma: "no-cache",
     "content-security-policy":
       `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
-      "connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; " +
+      "connect-src 'self'; img-src " +
+      (pngPreview ? "data:" : "'none'") +
+      "; object-src 'none'; base-uri 'none'; " +
       "form-action 'self'; frame-ancestors 'none'",
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
@@ -61,12 +82,21 @@ function shell(nonce: string, title: string, body: string, script: string): stri
   .trusted-shell .warn { background: #fcf2de; color: #795309; border: 1px solid #e8d6ac; border-radius: 8px; padding: 10px 14px; }
   .trusted-shell label { display: block; margin: 12px 0; color: #53665b; }
 </style></head>
-<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">商家工作台</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
+<body><main class="trusted-shell"><div class="brand" style="margin-bottom:16px"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">Kiwi 商家 · 设备确认</span></div>${body}<pre id="status">等待操作</pre></main><script nonce="${nonce}">'use strict';
 if(window.top!==window.self){document.body.textContent='必须在顶层页面打开';throw new Error('embedded');}
 const status=document.getElementById('status');const show=(v)=>status.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const b64=(s)=>{const p=s.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(p+'='.repeat((4-p.length%4)%4));return Uint8Array.from(raw,c=>c.charCodeAt(0));};
 const enc=(v)=>{const a=new Uint8Array(v);let s='';for(const b of a)s+=String.fromCharCode(b);return btoa(s).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');};
-const session=async()=>{const r=await fetch('/merchant/api/session',{credentials:'same-origin'});if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
+const session=async()=>{const r=await fetch('/merchant/api/session',{credentials:'same-origin'});
+if(r.status===401&&!document.getElementById('sign-in')){
+ const ref=new URLSearchParams(location.search).get('ref')||'';
+ const next=location.pathname==='/merchant/trusted/register'?'/merchant/trusted/register':
+    location.pathname==='/merchant/trusted/review'?location.pathname+location.search:
+    /^wcr_[A-Za-z0-9_-]{43}$/.test(ref)?'/merchant/trusted/confirm?ref='+ref:null;
+ if(next){const a=document.createElement('a');a.id='sign-in';a.href='/admin/login?next='+encodeURIComponent(next);
+ a.textContent='登录原店，继续设备确认';document.querySelector('main').appendChild(a);}
+}
+if(!r.ok)throw new Error('请先在此设备重新登录');return r.json();};
 const post=async(path,value,csrf,extra={})=>{const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-csrf-token':csrf,...extra},body:JSON.stringify(value)});const j=await r.json();if(!r.ok)throw new Error(j.detail||j.message||'请求失败');return j;};
 ${script}</script></body></html>`;
 }
@@ -76,13 +106,37 @@ function renderRegistrationPage(nonce: string): string {
     nonce,
     "绑定可信确认设备",
     `<h1>绑定可信确认设备</h1><p class="warn">只应在商家确认的独立设备/浏览器 profile 打开。管理登录本身不足以授权新增认证器。</p>
-<label>一次性登记码<br><input id="code" autocomplete="one-time-code"></label><br><button id="go">绑定本设备</button>`,
-    `document.getElementById('go').onclick=async()=>{try{const s=await session();const code=document.getElementById('code').value;
+<label>一次性登记码<br><input id="code" type="password" autocomplete="one-time-code"></label><p>仅在本页输入独立渠道取得的登记码，不要发送到聊天。登记设备不会批准报价或更改商品。</p><button id="go">绑定本设备</button>`,
+    `document.getElementById('go').onclick=async()=>{try{const s=await session();const field=document.getElementById('code');const code=field.value;field.value='';if(!code)throw new Error('请填写一次性登记码');document.getElementById('go').disabled=true;
 const begun=await post('/merchant/api/v1/webauthn/registrations/options',{},s.csrf_token,{'x-registration-authorization':code});
 const o=begun.options;o.challenge=b64(o.challenge);o.user.id=b64(o.user.id);o.excludeCredentials=(o.excludeCredentials||[]).map(c=>({...c,id:b64(c.id)}));
 const c=await navigator.credentials.create({publicKey:o});if(!c)throw new Error('认证器未返回结果');
 const r={id:c.id,rawId:enc(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment||undefined,clientExtensionResults:c.getClientExtensionResults(),response:{clientDataJSON:enc(c.response.clientDataJSON),attestationObject:enc(c.response.attestationObject),transports:c.response.getTransports?c.response.getTransports():[]}};
-show(await post('/merchant/api/v1/webauthn/registrations/'+encodeURIComponent(begun.registration_id)+'/verify',r,s.csrf_token,{'x-registration-authorization':code}));}catch(e){show(String(e.message||e));}};`,
+await post('/merchant/api/v1/webauthn/registrations/'+encodeURIComponent(begun.registration_id)+'/verify',r,s.csrf_token,{'x-registration-authorization':code});show('设备已登记。请返回 WorkBuddy 核对状态，审批仍需逐笔确认。');}catch{document.getElementById('go').disabled=false;show('未能确认登记。请返回原会话核对设备状态和登记码有效期。');}};`,
+  );
+}
+
+// Visiting the link only checks the login. The owner must choose to open
+// the immutable server snapshot, then sign that precise rejection.
+function renderProductRejectionPage(nonce: string): string {
+  return shell(
+    nonce,
+    "核对商品变更",
+    `<h1>核对一笔商品变更</h1><p class="warn">本次只准备拒绝这笔旧申请。不会修改现有商品。请在下一步核对商品和变更内容，使用本人设备签名后才会提交。</p>
+   <p id="target"></p><button id="go" disabled>查看待拒绝的变更</button>`,
+    `const args=new URLSearchParams(location.search);
+const id=args.get('reject'),revision=args.get('revision'),go=document.getElementById('go');
+document.getElementById('target').textContent='申请编号 '+id;
+session().then(()=>{go.disabled=false;show('尚未提交决定');}).catch(()=>show('请登录原店后继续'));
+go.onclick=async()=>{
+ go.disabled=true;
+ try{
+ const s=await session();
+ const item=await post('/merchant/api/v1/confirmations',{candidate_id:id,decision:'reject',rejection_review:revision},s.csrf_token);
+ if(typeof item.request_ref!=='string'||!/^wcr_[A-Za-z0-9_-]{43}$/.test(item.request_ref))throw Error();
+ location.replace('/merchant/trusted/confirm?ref='+item.request_ref);
+ }catch{show('请回 WorkBuddy 重新核对原店、申请状态和可信设备。没有提交拒绝决定。');}
+};`,
   );
 }
 
@@ -92,9 +146,63 @@ function renderConfirmationPage(nonce: string): string {
     "可信动作确认",
     `<h1>可信动作确认</h1><p class="warn">请核对服务器冻结的商家、对象、数量、金额、影响范围和决定。request_ref 不是批准能力。</p>
 <pre id="snapshot">正在读取服务器快照…</pre><button id="go" disabled>使用本设备确认</button>`,
-    `const ref=new URLSearchParams(location.search).get('ref')||'';let projection;const load=async()=>{const s=await session();const r=await fetch('/merchant/api/v1/confirmations/by-ref/'+encodeURIComponent(ref),{credentials:'same-origin'});if(!r.ok)throw new Error('确认请求不存在、已消费或不属于当前主体');projection=await r.json();document.getElementById('snapshot').textContent=JSON.stringify(projection.snapshot,null,2);document.getElementById('go').disabled=false;return s;};
+    `const ref=new URLSearchParams(location.search).get('ref')||'';let projection;const load=async()=>{const s=await session();const r=await fetch('/merchant/api/v1/confirmations/by-ref/'+encodeURIComponent(ref),{credentials:'same-origin'});if(!r.ok)throw new Error('确认请求不存在、已消费或不属于当前主体');projection=await r.json();
+const snapshot=projection.snapshot;
+if(snapshot.tool==='kiwi_owner_counter_decision'&&projection.decision==='approve'){
+ const a=snapshot.arguments, approve=a.action==='approve_counter';
+ const legacy=a.action==='reject_legacy'&&a.unverified_buyer===true;
+ if(!approve&&!legacy&&a.action!=='reject_counter')throw new Error('不支持的操作');
+ const yuan=n=>{if(!Number.isSafeInteger(n)||n<0)throw new Error('金额无效');return (BigInt(n)/100n).toString()+'.'+String(n%100).padStart(2,'0')+' 元';};
+ const title=legacy?'拒绝旧版还价':approve?'批准本次报价':'拒绝本次还价';
+ document.querySelector('h1').textContent=title;
+ document.getElementById('go').textContent='确认并'+title;
+ document.querySelector('.warn').textContent=legacy?'旧版记录缺少买家签名。仅拒绝这一笔还价，不会批准价格、发送消息或变更商品。':approve?'仅适用于下列磋商，买家需要再次提交相同还价。此操作不会收款、创建订单或锁定库存。':'确认后将拒绝下列还价，不会给买家发送消息。';
+ const lines=['店铺 '+snapshot.merchant_id,'磋商 '+a.negotiation_id,'审批编号 '+a.approval_id,
+   '商品 '+a.sku,'数量 '+a.quantity+' '+(a.unit||'单位待核对'),'买家还价 '+yuan(a.buyer_offer_minor)];
+ if(approve)lines.push('批准单价 '+yuan(a.approved_minor),'商品小计 '+yuan(a.subtotal_minor)+'（不含额外费用）');
+ lines.push(legacy&&a.expires_at===null?'旧记录未注明到期时间':'还价到期 '+new Date(a.expires_at).toLocaleString('zh-CN'),'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
+ document.getElementById('snapshot').textContent=lines.join('\\n');
+}else if(snapshot.tool==='kiwi_workbench_service_resume'){
+ if(!['approve','reject'].includes(projection.decision)||snapshot.candidate_id!==projection.candidate_id||
+    snapshot.decision!==projection.decision||snapshot.preconditions.state!=='PAUSED'||snapshot.arguments.expected_revision<1||
+    !Number.isSafeInteger(snapshot.arguments.expected_revision)||snapshot.arguments.expected_revision!==snapshot.preconditions.revision)
+    throw Error('无法核对原恢复申请，请回到 WorkBuddy。');
+ if(projection.decision==='reject'){
+ document.querySelector('h1').textContent='拒绝恢复接待申请';
+ document.querySelector('.warn').textContent='只拒绝这笔恢复申请，当前接待状态保持不变。不会发送消息或修改商品。';
+ document.getElementById('go').textContent='签名并拒绝恢复申请';
+ document.getElementById('snapshot').textContent=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,
+   '申请时接待版本 '+snapshot.arguments.expected_revision,'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN')].join('\\n');
+ }else{
+ document.querySelector('h1').textContent='恢复接待新询价';
+ document.querySelector('.warn').textContent='执行时会再次核对身份、存储、规则和商品。恢复后买家可发起新询价，不会重新发布名片或修改商品。';
+ document.getElementById('go').textContent='确认恢复接待';
+ document.getElementById('snapshot').textContent=['店铺 '+snapshot.merchant_id,'申请编号 '+projection.candidate_id,'申请时状态 '+snapshot.preconditions.state,'接待版本 '+snapshot.arguments.expected_revision,'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN')].join('\\n');
+ }
+}else if(projection.decision==='reject'&&['draft_product_change','kiwi_merchant_prepare_inventory_update','kiwi_merchant_prepare_listing_change','kiwi_workbench_product_money_update_exact','kiwi_workbench_product_create_exact'].includes(snapshot.tool)){
+ const label={draft_product_change:'商品资料变更',kiwi_merchant_prepare_inventory_update:'库存调整',kiwi_merchant_prepare_listing_change:'上下架变更',kiwi_workbench_product_money_update_exact:'价格调整',kiwi_workbench_product_create_exact:'商品创建'}[snapshot.tool];
+ document.querySelector('h1').textContent='拒绝'+label;
+ document.querySelector('.warn').textContent='仅拒绝这笔待审批申请，不会改变商品或库存。请核对下方服务器记录。';
+ document.getElementById('go').textContent='签名并拒绝这笔申请';
+ const a=snapshot.arguments,change=snapshot.tool==='draft_product_change'?a.changes:a;
+ if(!change||typeof a.sku!=='string'||!a.sku.trim()||snapshot.candidate_id!==projection.candidate_id||snapshot.decision!=='reject')throw Error('原商品申请信息不完整，请返回会话核对。');
+ const lines=['店铺 '+snapshot.merchant_id,'商品编号 '+a.sku,'原申请内容'];
+ const fields={title:'商品名',stock:'库存',category:'分类',description:'说明',tags:'标签',delivery_attributes:'交付条件',handoff_destination:'交接地址',price:'商品价格',currency:'币种',unit:'单位'};
+ for(const [key,value] of Object.entries(change)){
+   if(key==='sku'||key==='authorization'||key==='expected_authority_version'||key==='reason')continue;
+   if(key==='paused'&&typeof value==='boolean')lines.push(value?'下架商品':'恢复上架');
+   else if(key==='money'&&value?.currency==='CNY'&&typeof value.amount_minor==='string'&&/^[0-9]{1,16}$/.test(value.amount_minor)){
+     const amount=BigInt(value.amount_minor);
+     lines.push('价格 '+(amount/100n).toString()+'.'+String(amount%100n).padStart(2,'0')+' 元');
+   }else lines.push((Object.hasOwn(fields,key)?fields[key]:key)+' '+JSON.stringify(value));
+ }
+ if(a.reason)lines.push('申请说明 '+JSON.stringify(a.reason));
+ lines.push('申请编号 '+projection.candidate_id,'确认截止 '+new Date(projection.expires_at).toLocaleString('zh-CN'));
+ document.getElementById('snapshot').textContent=lines.join('\\n');
+}else document.getElementById('snapshot').textContent=JSON.stringify(projection.snapshot,null,2);
+document.getElementById('go').disabled=false;return s;};
 let sessionData;load().then(s=>sessionData=s).catch(e=>show(String(e.message||e)));
-document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};show(await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token));document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
+document.getElementById('go').onclick=async()=>{try{const o=await post('/merchant/api/v1/confirmations/'+encodeURIComponent(projection.confirmation_id)+'/assertion-options',{},sessionData.csrf_token);const p={challenge:b64(o.challenge),rpId:o.rp_id,userVerification:'required',allowCredentials:o.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}))};const c=await navigator.credentials.get({publicKey:p});if(!c)throw new Error('认证器未返回结果');const a={credential_id:c.id,client_data_json:enc(c.response.clientDataJSON),authenticator_data:enc(c.response.authenticatorData),signature:enc(c.response.signature)};const receipt=await post('/merchant/api/v1/approvals/'+encodeURIComponent(projection.candidate_id)+'/decisions',{confirmation_id:projection.confirmation_id,decision:projection.decision,expected_version:projection.expected_version,assertion:a},sessionData.csrf_token);show(projection.decision==='reject'||['kiwi_owner_counter_decision','kiwi_workbench_service_resume'].includes(projection.snapshot.tool)?'签名已提交。请回到原会话核对该笔执行结果。':receipt);document.getElementById('go').disabled=true;}catch(e){show(String(e.message||e));}};`,
   );
 }
 

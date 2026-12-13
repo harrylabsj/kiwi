@@ -132,6 +132,9 @@ export function transitionFollowUp(
         ? result("READY", ["record_resolution_evidence", "allow_new_lease"])
         : result("CANCELLED", ["record_resolution_evidence", "authorization_revoked"]);
 
+    case "OWNER_COMPLETED_TODO":
+      if (from !== "PENDING" && from !== "READY") return invalid(from, event.type);
+      return result("SUCCEEDED", ["record_owner_completion"]);
     case "STOP":
       // 结果不明时不能取消：停止只记 stop_requested，仍要继续只读核实到
       // 真实结果，避免把“可能已发生”伪装成“已撤回”。

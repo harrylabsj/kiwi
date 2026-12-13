@@ -74,3 +74,15 @@ export function assertFixedBindingUrl(binding: FixedInstanceBinding, value: stri
     throw new Error("目标 URL 不属于固定实例绑定");
   }
 }
+
+/** A response supplies a locator, never an arbitrary link for the owner to visit. */
+export function deviceConfirmation(binding:FixedInstanceBinding,body:Record<string, unknown>){
+  if(body.status !== "awaiting_device" ||
+     typeof body.request_ref!=="string" || !/^wcr_[A-Za-z0-9_-]{43}$/.test(body.request_ref) ||
+     typeof body.expires_at!=="string" || !(Date.parse(body.expires_at)>Date.now()) ||
+     typeof body.operation_id!=="string" || !/^wop_[a-f0-9]{32}$/.test(body.operation_id))
+    throw Error("Invalid device request");
+  const url=new URL("/merchant/trusted/confirm",binding.instanceOrigin);
+  url.searchParams.set("ref",body.request_ref);
+  return {status:"awaiting_device",operation_id:body.operation_id,expires_at:body.expires_at,confirmation_url:url.href};
+}

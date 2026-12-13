@@ -1,0 +1,50 @@
+## 查询经营记录
+
+有本店经营只读授权时，用 `kiwi_merchant_store_activity` 的 section 参数选择下列项目。如果未挂载该工具，使用本技能目录的 `node scripts/merchant.mjs activity <项目>`，下一页在项目后附加本次回执给出的数字游标。只传下列固定项目名。无需上传工作簿。
+
+- approvals 显示待审批操作、风险及截止时间，不会批准或拒绝。
+- plans 显示商品经营计划和有效期。
+- opportunities 和 followups 分别显示销售机会和跟进任务，按到期时间整理。没有截止时间时不推测。不触发对外消息。
+- orders 显示订单来源、付款记录和履约状态。手工申报、CSV 导入和外部核验分别说明。不能将申报当作到账证明。
+
+依据 observed_at 说明查询时间。只在 next_cursor 为空时说明列完所有记录。缺授权或查询失败时不要回答“没有待办”。经营查询不授予 Excel 发布权限，查询不会改变商品或审批。
+
+## 用原单号查询订单
+
+商家问“这张订单登记上了吗”“现在发货了吗”或“上次登记没有回音”时，用 `node scripts/merchant.mjs order`。只需经营只读权限。通过标准输入传一个 JSON 对象，优先沿用本次对话中的原始订单号 order_no，按字符串保留大小写及前导零。已拿到原记录编号时也可只传 record_id。不要让商家手抄内部编号。
+
+- found 表示在本店找到唯一记录。报告记录来源、观察时间及商家问到的状态。payment_status、fulfillment_status、refund_status 和 cancellation_status 各自独立。null、unknown 或 unrecognized 均不能推断为未付、已付或已发货。查询的是店内记录，不是实时交易平台查询。
+- manual_report 只代表人工申报，csv_import 只代表表格导入。即使写着 paid 也不能当成实际到账。external_verified 只按返回的核实时间和可核实的记录说明。submission_verified 只说明本店原会话申报与登记回执及明细是否一致，不证明款项或实际履约。
+- ambiguous 表示不同来源或账户中有同号记录。仅在商家明确来源时按原单号增加 evidence_source，可选 manual_report、csv_import 或 external_verified。仍不唯一时不要猜测。not_found 仅表示在本店所查范围未找到，unknown 表示结果待核实。查询失败不得通过再登记来试错。
+- 已有经营查询及登记两项权限时，手工登记后自动回查。readback 为 verified 时可报告登记成功。遇到 ORDER_RECEIPT_MISMATCH、CHECK_ORIGINAL_RECORD 或回执内容冲突时停止并核对原记录。查单不会改订单、收款、退款或发货。
+
+## 查一笔审批，拒绝旧商品变更
+
+先用 activity approvals 区分经营变更与买家还价。根据商家所指事项和上下文定位唯一的原申请。多笔同类事项时按时间及类型澄清，不猜测目标，不要求商家手抄内部编号。列表只含仍在等待的事项，从列表消失不能证明执行成功。买家还价另按接待与审批说明处理。
+
+在本技能目录运行 `node scripts/merchant.mjs approval`。只通过标准输入传一个 JSON 对象，含本店原 candidate_id 和以下 action，需已授权的经营只读权限。
+
+- status 只读原申请。candidate_status 为 pending_approval 表示候选仍待处理。已经有 operation_status 时优先说明执行进度。accepted 或 running 只说明签名决定已受理或在执行。只有 succeeded 且决定 reject 对应 rejected、approve 对应 executed 时才说明后台已完成。failed、unknown、过期或无匹配回执时不推定已执行，不重复提交。
+- review_rejection 只用于店主明确要求拒绝单笔旧商品资料、新建、库存、价格或上下架申请。收到 awaiting_owner 时只向本人提供原店 owner_url，核对商品和变更，使用已登记设备签名。会话不得代为登录、点击或签名。签名后按同一编号用 status 复查。不开启批量拒绝，不能为了切换入口清空申请。
+- 旧申请可能针对不同的商品数据源，不能在会话里批准并覆盖现有商品。希望保留时不操作。若商家要修改现有商品，单独核对本店当前商品和版本，按新的明确意图办理。
+
+## 商品经营计划和内部待办
+
+使用 `node scripts/merchant.mjs manage`，只从标准输入传一个 JSON 对象。需要经营管理及经营只读权限。先用 activity 查询计划或待办，只在商家明确要求操作且目标唯一时继续。时间用带时区的 RFC 3339，截止时间不包含端点。时间不明时只补问影响执行的内容。禁止传商家身份、客户消息、授权范围、底价、促销或支付参数。
+
+- 新建计划用 action 为 plan_create，先用 product 取得原店 sku 和 revision，原样传入 sku、product_revision。另传 effective_from（明确要求立即生效可传 "now"）。截止时间明确时传 effective_to，长期计划才省略。指定计划最小数量时传正整数 quantity_min。该计划只登记经营区间和适用条件，不自动改价、发布报价、开关接待或上下架。
+- 变更时只处理 local_plan 为 true 的记录。暂停或恢复分别传 action 为 plan_pause 或 plan_resume，带 plan_id、sku 和原 revision 对应的 expected_revision。暂停不释放时间段。已过期、未到开始时间或授权撤销时不恢复。
+- 调整计划传 plan_change、plan_id、sku、expected_revision、当前商品的 product_revision，以及要变更的 effective_to 或 quantity_min。尚未生效的计划可直接改。已生效时必须指定将来的 switch_at，届时启用新版本，不能回写历史。ACTIVE 要结合时间判断是否已生效。
+- 待办只处理 followups 中返回 version 的店主内部任务。明确已处理才传 followup_complete，明确取消才传 followup_cancel，改期传 followup_reschedule。传 task_id 和原 version 对应的 expected_version。改期另传未来的 due_at。原任务取消，新任务编号记录在 record_id。没有向客户发消息。
+- 仅 status 为 applied 时按回执报告，写后重新查询核对。replay 表示原操作回执，changed_since 为 true 时必须重新读当前状态。blocked 或 unknown 不能宣称变更成功，不要换请求反复提交。
+
+## 登记线下订单与内部跟进
+
+只有店主明确要求登记或创建时才执行。仅询问、建议、草稿、转发内容或订单截图本身不触发写入。缺少信息时一次问清，不能猜测时间、订单编号、商品编号、数量或金额。绑定不唯一时停止。店主须独立授予经营登记权限。
+
+用本技能的 `node scripts/merchant.mjs record`，将单个 JSON 对象经标准输入送入进程。不能把内容拼入命令行或转存到公共目录。只允许以下两种请求。
+
+- 线下申报用 `action=manual_order`，提供原始单号 order_no、币种 currency（当前限 CNY）、实际发生时间 observed_at（带时区和秒的 ISO 时间）、明细数组 lines。每行仅含 sku、正整数 quantity 和人民币行合计 line_total（十进制字符串，如 "39.80"）。行合计不同于单价。单号相同但内容不同须停止核对，不能改号重报。
+- 跟进用 `action=followup`，先查本店 opportunities，确认唯一的未关闭机会，使用其 opportunity_id、当前 revision 作为 expected_revision 和商家指定的未来时间 due_at（带时区和秒）。只创建内部待办。不代发消息，不承诺系统推送或客户已收到。
+
+仅在 status 为 recorded 时返回记录编号。replay 为 true 表示原记录已存在。订单一律标为人工申报，不得声称已付款或已履约。blocked、unknown、invalid 或没有回执均不可报成功。不重发新请求，不追加收款、退款、库存或审批操作。

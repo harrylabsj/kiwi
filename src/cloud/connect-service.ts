@@ -59,6 +59,7 @@ import { withEnrollmentStoreLock, reserveEnrollmentCreation } from "./binding/st
 import { writeFileAtomic } from "../fs/atomic-write.js";
 import { ProductTableError } from "./product-source.js";
 import { LocalShareVault } from "./access/local-share-vault.js";
+import { storeBindingReference } from "./store-binding-reference.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { canonicalize } from "../negotiation/jcs.js";
 import { validateAgentCard } from "../discovery/agent-card/validate.js";
@@ -454,7 +455,7 @@ export interface MerchantConnectionServiceOptions {
 
 export interface MerchantConnectionService {
   /** 唯一允许创建 enrollment 的入口；同 origin/key/catalog/冻结卡幂等复用。 */
-  begin(): Promise<ConnectionSummary>;
+  begin(beforeCreate?: (storeName:string) => boolean, openingAppId?: string): Promise<ConnectionSummary>;
   /** 单趟短执行：至多一次 poll + 已就绪格级联；后台调用绝不创建新会话。 */
   reconcile(): Promise<ConnectionSummary>;
   /** 本地状态摘要（便宜、不触发 Catalog 写）；可用性码来自最近一次 reconcile。 */
@@ -493,9 +494,21 @@ export interface MerchantConnectionService {
   revokeAccess(): Promise<RuntimeAccessSummary>;
   readBoundAccount(): Promise<string | null>;
   readPublicInquiryConsent(): Promise<PublicInquiryConsentSummary>;
+  inspectPublicInquiry(change?: ChatInquiryChange):Promise<ChatInquiryState>;
   setPublicInquiryConsent(granted: boolean): Promise<PublicInquiryConsentSummary>;
 }
 
+export interface ChatInquiryState extends PublicInquiryConsentSummary {
+  bindingRef: string;
+  desired: "grant" | "revoke" | null;
+  confirmed: boolean;
+  lastReview?: string;
+}
+export type ChatInquiryChange = {
+  review: string;
+  action: "pause" | "enable" | "recheck";
+  accept: (before: ChatInquiryState) => boolean;
+};
 export interface PublicInquiryConsentSummary {
   granted: boolean;
   policyActive: boolean;
@@ -1009,7 +1022,7 @@ class ConnectionServiceImpl implements MerchantConnectionService {
 
   // ── 公开接口 ─────────────────────────────────────────────────────────
 
-  async begin(): Promise<ConnectionSummary> {
+  async begin(beforeCreate?: (storeName:string) => boolean, openingAppId?: string): Promise<ConnectionSummary> {
     return await this.withLock(async () => {
       if (readAccessMode(this.dataDir).mode === "share_code" &&
           this.firstBindAccessConfig === undefined) {
@@ -1102,6 +1115,9 @@ class ConnectionServiceImpl implements MerchantConnectionService {
           "Unresolved enrollment effect must be reconciled",
         );
       const expectedCatalogAgentId = priorPublishedCatalogAgentId(store.sessions);
+      // Anonymous card reads can fail during cold start. Only consume the
+      // install's single creation attempt after that read and all local checks.
+      if (beforeCreate && !beforeCreate(card.name)) return this.toSummary(null);
       let creation: ReturnType<typeof reserveEnrollmentCreation>;
       try {
         creation = reserveEnrollmentCreation(
@@ -1131,6 +1147,7 @@ class ConnectionServiceImpl implements MerchantConnectionService {
             serviceEpoch: this.serviceEpoch,
             publicPreview: card as unknown as Record<string, unknown>,
             publicProfileRevision: 1,
+            ...(beforeCreate && openingAppId !== undefined ? { openingAppId } : {}),
           },
           this.identity,
         );
@@ -1728,15 +1745,66 @@ class ConnectionServiceImpl implements MerchantConnectionService {
       keyId: this.identity.keyId, runtimeOrigin: this.origin, serviceEpoch: this.serviceEpoch }, this.identity);
   }
 
+  /** Observation is passive. A recheck of the exact last request can
+   * reconcile a lost receipt, but will never issue another consent PUT. */
+  async inspectPublicInquiry(change?:ChatInquiryChange):Promise<ChatInquiryState>{
+    return this.withLock(async()=>{
+      const binding=await this.getVerifiedBinding();
+      if(!binding?.cardRevision||binding.runtimeOrigin!==this.origin||
+         binding.keyThumbprint!==this.keyThumbprint)throw new MerchantConnectError("STATE_INVALID","请先核实原店名片");
+      const context=this.inquiryContext(binding);
+      const bindingRef=storeBindingReference(binding);
+      let remote=await this.client.readPublicInquiryConsent(context,this.identity);
+      const snapshot=():ChatInquiryState=>{
+        const session=this.selectSession(readEnrollmentStore(this.dataDir));
+        if(session?.status!=="published"||session.binding_id!==binding.bindingId||
+          session.merchant_id!==binding.merchantId||session.catalog_agent_id!==binding.agentId||
+          session.binding_version!==binding.bindingVersion||session.card_revision!==binding.cardRevision||
+          session.key_thumbprint!==binding.keyThumbprint||
+          !(Date.parse(binding.expiresAt)>this.now().getTime()))throw new MerchantConnectError("STATE_INVALID","当前绑定已变化");
+        const local=this.inquiryPolicy.inspect(binding);
+        return {...remote,bindingRef,localEnabled:this.inquiryPolicy.isEnabled(),desired:local?.desired??null,
+          confirmed:local?.confirmed===true,...(local?.review?{lastReview:local.review}:{}),
+          pending:session.public_inquiry_default_pending===true&&local?.desired!=="revoke"&&!local?.confirmed};
+      };
+      const before=snapshot();
+      if(!change)return before;
+      if(!["pause","enable","recheck"].includes(change.action)||!/^inq_[a-f0-9]{48}$/.test(change.review)||!change.accept(before))
+        throw new MerchantConnectError("STATE_CAS_CONFLICT","请重新核对开放询价状态");
+      if(change.action==="recheck"){
+        if(before.lastReview!==change.review||!before.desired||remote.granted!==(before.desired==="grant"))
+          throw new MerchantConnectError("STATE_INVALID","暂未核实原授权");
+      }else{
+        const granted=change.action==="enable";
+        this.inquiryPolicy.set(binding,granted,false,change.review);
+        await this.client.setPublicInquiryConsent(context,this.identity,granted);
+        remote=await this.client.readPublicInquiryConsent(context,this.identity);
+        if(remote.granted!==granted)throw new MerchantConnectError("STATE_INVALID","暂未核实原授权");
+      }
+      const observed=snapshot();
+      if(observed.lastReview!==change.review||observed.desired!==(remote.granted?"grant":"revoke"))
+        throw new MerchantConnectError("STATE_CAS_CONFLICT","授权已经变化");
+      this.inquiryPolicy.set(binding,remote.granted,!remote.granted||remote.policyActive,change.review);
+      return snapshot();
+    });
+  }
+
   async readPublicInquiryConsent(): Promise<PublicInquiryConsentSummary> {
     return await this.withLock(async () => {
       const binding = await this.getVerifiedBinding();
       if (binding === null) throw new MerchantConnectError("STATE_INVALID", "尚未建立有效的 Catalog 绑定");
       const context = this.inquiryContext(binding);
       const remote = await this.client.readPublicInquiryConsent(context, this.identity);
-      const intent = this.inquiryPolicy.intent(binding);
-      if (intent === "grant") this.inquiryPolicy.set(binding, true, remote.granted && remote.policyActive);
-      else if (intent === "revoke" && !remote.granted) this.inquiryPolicy.set(binding, false, true);
+      const policy=this.inquiryPolicy.inspect(binding);
+      const intent=policy?.desired;
+      // A legacy read must not resolve a pending desktop decision or re-enable
+      // a policy belonging to another binding version.
+      if(!policy?.ownerDecision){
+        if (intent === "grant") this.inquiryPolicy.set(binding, true, remote.granted && remote.policyActive);
+        else if (intent === "revoke" && !remote.granted) this.inquiryPolicy.set(binding, false, true);
+      }else if (policy.review && intent==="grant" && policy.confirmed && (!remote.granted||!remote.policyActive)){
+        this.inquiryPolicy.set(binding,true,false,policy.review);
+      }
       const localEnabled = this.inquiryPolicy.isEnabled();
       const pending = this.selectSession(readEnrollmentStore(this.dataDir))?.public_inquiry_default_pending === true;
       return { ...remote, localEnabled, ...(pending && intent !== "revoke" && !localEnabled ? { pending: true } : {}) };
@@ -1766,7 +1834,9 @@ class ConnectionServiceImpl implements MerchantConnectionService {
   private async reconcileDefaultInquiry(session: ConnectionSession, binding: VerifiedBinding): Promise<void> {
     const context = this.inquiryContext(binding);
     let intent = this.inquiryPolicy.intent(binding);
-    if (intent !== "revoke") {
+    // A direct owner choice, including an unconfirmed chat write, supersedes
+    // first-activation defaults. Never repeat an uncertain owner request.
+    if (intent !== "revoke"&&!this.inquiryPolicy.inspect(binding)?.ownerDecision) {
       let remote = await this.client.readPublicInquiryConsent(context, this.identity);
       intent = this.inquiryPolicy.intent(binding);
       if (intent !== "revoke") {

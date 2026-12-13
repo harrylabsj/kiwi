@@ -64,6 +64,18 @@ function seedTwo(store: WriteApprovalCandidateStore, expiresAt: string): string[
 }
 
 describe("清扫事务原子性（P2-1 刀 1 补漏）", () => {
+  it("会话读取只过滤失效项，不写入审批状态", () => {
+    const db = realDb();
+    try {
+      const store = new WriteApprovalCandidateStore({ db, principalId: PRINCIPAL, now: () => NOW });
+      const prior = seedTwo(store, "2026-09-21T00:00:00.000Z");
+      const current = seedTwo(store, "2026-09-23T00:00:00.000Z");
+      db.exec("PRAGMA query_only = ON");
+      expect(store.readPending().map(row=>row.candidate_id).sort()).toEqual(current.sort());
+      for (const id of prior) expect(store.get(id)?.status).toBe("pending_approval");
+    } finally { db.close(); }
+  });
+
   it("expireDue：第二条 UPDATE 失败 → 第一条的效果也不存在", () => {
     const real = realDb();
     const store = new WriteApprovalCandidateStore({

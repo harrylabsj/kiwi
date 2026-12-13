@@ -3,6 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { loadCloudConfig } from "../src/cloud/config.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 const roots: string[] = [];
@@ -222,6 +223,61 @@ afterEach(() => {
 });
 
 describe("merchant cloud package prepare", () => {
+  it("一键开店只写非敏感安装请求，管理员初始化走专用通道，标准输出无凭据",()=>{
+    const {root,out}=fixture();
+    const origin="https://shop-test.app.workbuddy.host";
+    const args=["--origin",origin,"--open-store","app-test-1","--merchant-name","五金测试店","--admin-bootstrap",
+      "--data-dir","/workspace/.kiwi-runtime"];
+    const blocked=run(root,out,...args);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain("受保护");
+    expect(existsSync(out)).toBe(false);
+    const result=spawnSync(process.execPath,[path.join(root,"prepare.mjs"),"--out",out,...args],{
+      encoding:"utf8",stdio:["ignore","pipe","pipe","pipe"],
+      env:{...process.env,KIWI_PRIVATE_BOOTSTRAP_FD:"3"},
+    });
+    expect(result.status,result.stderr).toBe(0);
+    expect(result.output[3]?.length).toBeGreaterThan(35);
+    expect(result.stdout).not.toContain(result.output[3]!);
+    expect(result.stdout).not.toContain("口令");
+    const config=JSON.parse(readFileSync(path.join(out,"cloud.config.json"),"utf8"));
+    expect(config.workbuddy_opening).toMatchObject({app_id:"app-test-1",store_name:"五金测试店",origin});
+    expect(JSON.stringify(config)).not.toContain(result.output[3]!);
+    const loaded=loadCloudConfig({PORT:"8080"},{artifactRoot:out});
+    expect(loaded.workbuddyOpening).toEqual(config.workbuddy_opening);
+    expect(config.workbuddy_entry).toBe("conversation");
+    expect(loaded.conversationEntry).toBe(true);
+    const configFile=path.join(out,"cloud.config.json");
+    writeFileSync(configFile,JSON.stringify({...config,workbuddy_opening:undefined}));
+    expect(()=>loadCloudConfig({PORT:"8080"},{artifactRoot:out})).toThrow(/会话入口/);
+    writeFileSync(configFile,JSON.stringify({...config,workbuddy_entry:"arbitrary"}));
+    expect(()=>loadCloudConfig({PORT:"8080"},{artifactRoot:out})).toThrow(/会话入口/);
+    writeFileSync(configFile,JSON.stringify(config));
+    expect(()=>loadCloudConfig({PORT:"8080",KIWI_CLOUD_PUBLIC_ORIGIN:"https://other.app.workbuddy.host"},
+      {artifactRoot:out})).toThrow(/开店请求/);
+  });
+
+  it("本机为 WorkBuddy 准备新店不会把桌面临时目录上传或覆盖共享包的凭据文件",()=>{
+    const {root,out}=fixture();
+    const prior=path.join(root,"admin-bootstrap.json");
+    writeFileSync(prior,"unrelated-bootstrap",{mode:0o600});
+    const run=(origin:string)=>spawnSync(process.execPath,[path.join(root,"prepare.mjs"),"--out",out,
+      "--origin",origin,"--open-store","wbapp_fixture","--merchant-name","示例商店","--admin-bootstrap"],{
+      stdio:["ignore","pipe","pipe","pipe"],encoding:"utf8",
+      env:{KIWI_PRIVATE_BOOTSTRAP_FD:"3",KIWI_CLOUD_PLATFORM_WORKSPACE:"/nonexistent-test-root"},
+    });
+    for(const invalid of ["https://store.app.workbuddy.host:8443","https://store.inner.app.workbuddy.host","https://-store.app.workbuddy.host"]){
+      expect(run(invalid).status).not.toBe(0);
+      expect(existsSync(out)).toBe(false);
+    }
+    const result=run("https://store.app.workbuddy.host");
+    expect(result.status).toBe(0);
+    const config=JSON.parse(readFileSync(path.join(out,"cloud.config.json"),"utf8"));
+    expect(config.data_dir).toBe("/workspace/.kiwi-runtime");
+    expect(config.products_file).toBe("/workspace/.kiwi-runtime/products.json");
+    expect(readFileSync(prior,"utf8")).toBe("unrelated-bootstrap");
+    expect(readFileSync(path.join(out,"admin-bootstrap.json"),"utf8")).not.toContain(result.output[3]!);
+  });
   it("only provisions managed upgrades when the original package carries the signed capability and resources", () => {
     const legacy = fixture();
     const held = run(legacy.root, legacy.out, "--managed-upgrades");

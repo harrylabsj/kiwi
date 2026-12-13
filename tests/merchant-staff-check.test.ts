@@ -130,6 +130,16 @@ describe("文件商品店员体检", () => {
     expect(readFileSync(file)).toEqual(before);
   });
 
+  it("模拟还价按本次数量核对批量优惠门槛", async () => {
+    policy.sku_max_discount_percent = { [product.sku]: 2 };
+    policy.promos = { [product.sku]: { bulk_threshold: 10, bulk_discount_percent: 10 } };
+    const bargain = async (count: number) =>
+      (await report(count)).checks.find(check => check.id === "bargain")?.status;
+    expect(await bargain(9)).toBe("attention");
+    expect(await bargain(10)).toBe("pass");
+    expect(await bargain(11)).toBe("pass");
+  });
+
   it("只允许本店 owner 的有效会话、来源、CSRF 和文件源", async () => {
     expect((await post(input, {})).status).toBe(401);
     for (const role of ["viewer", "operator"] as const) expect((await post(input, await login(role))).status).toBe(403);

@@ -125,3 +125,11 @@ node scripts/export-workbuddy-config.mjs \
 - `mcp.json`：`tools` 数组是**非标准信息性声明**（官方 schema 无此字段，平台实际以 MCP `tools/list` 为准）；若后台校验拒绝未知字段，先核对运行时 7 个目录工具，再按平台要求调整包。`src/merchant-gateway/catalog-tools.ts` 是工具实现基线，本版没有实例工具。
 - `mcp.json`：URL 必须指向真实多商家网关的 HTTPS `/mcp`；不能指向单个商家实例。
 - Buddy 后台：内置连接器的 OAuth 限制、「跳过首次绑定」的适用性、应用 icon 设计规范（16px、线宽 1.2px、有断口）与连接器 icon 的关系。
+
+## 商家会话版候选
+
+从 Kiwi 仓库根目录运行 `node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/package-chat-experts.mjs <新的输出目录>`。本地构建生成五个单专家包、一个开店团队包及独立的 kiwi-store 技能。专家和团队共同使用 `platform/chat-experts.mjs` 的任务说明，按角色携带脚本。候选只取用原专家的身份、头像和经过核对的辅助技能，不复制旧版部署、手工导入或工作台引导。历史版本与已发布配置不变。
+
+默认输出 `review.json` 供人工核对文案和场景。预览以留存的平台导出验证场景、模板、双语文案和专家关联。它不具备平台技能资产，不能直接导入。只有取得已核实的实际技能资产后才使用 `--platform-base <原应用最新导出的 industry-config.json> --store-id <实际技能资产 ID>`。如关联或模板发生变化，先比对原应用的映射。单独导入首页不会替换平台上的专家指令，需同时核实团队、专家和技能版本。
+
+本地回归运行 `node --test integrations/hosts/workbuddy/test/chat-pilot.test.mjs integrations/hosts/workbuddy/test/chat-experts.test.mjs integrations/hosts/workbuddy/test/quote-check.test.mjs`。另可将环境变量 `KIWI_TEST_ADAPTER_CLI` 指向解压的团队包内 `skills/kiwi-store/scripts/merchant.mjs`，在完成项目构建且相邻 Catalog 测试依赖齐备后运行 `node scripts/verify-enrollment-cross-repo.mjs --store-opening`。所有验证只针对隔离数据，正式部署与开店授权依赖实际宿主接入。

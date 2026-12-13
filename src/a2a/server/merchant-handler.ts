@@ -46,6 +46,10 @@ import { finalizeEnvelope, type NegotiationEnvelope } from "../../negotiation/do
 import { contentDigest } from "../../negotiation/jcs.js";
 import { evaluateConditionalOffer } from "../../negotiation/condition/evaluator.js";
 import { toMinorUnits as losslessToMinorUnits } from "../../protocol/legacy-shopping-negotiation/money.js";
+import {resolveDeliveryBefore,onlineValidityMs,OFFER_VALIDITY_MS} from "../../merchant-core/quote-time.js";
+export {resolveDeliveryBefore,OFFER_VALIDITY_MS};
+import { counterBasis } from "./negotiation-approvals.js";
+import { applyDiscountPercentMinor,publicDiscountBoundMinor,DEFAULT_BULK_THRESHOLD } from "../../merchant-core/public-discount.js";
 import type { MerchantPolicy } from "../../config/profile.js";
 import { WORKBENCH_CURRENCY_TABLE_VERSION } from "../../merchant/application/money.js";
 import type { NegotiationApprovalStore } from "./negotiation-approvals.js";
@@ -61,6 +65,7 @@ import type {
 } from "./inquiry-interpreter.js";
 import type { ReceptionEngine } from "../reception/engine.js";
 import { calculateWorkbenchQuote } from "../../merchant/quote-calculator.js";
+import {isAnonymousIdentity} from "./identity.js";
 import { isOpenInquiryIdentity } from "../open-inquiry-identity.js";
 import { assertSafeTargetUrl } from "../client/url-policy.js";
 import { parseAlipayCollectionLink, parseAlipayCollectionTerms } from "../../handoff/alipay-collection.js";
@@ -136,15 +141,6 @@ function normalizeDirectOfferAsConditional(
     },
     quantity,
   };
-}
-
-export function resolveDeliveryBefore(
-  merchantPolicy: MerchantPolicy | undefined,
-  now: string,
-): string | undefined {
-  const leadDays = merchantPolicy?.delivery_lead_days;
-  if (leadDays === undefined) return undefined;
-  return new Date(Date.parse(now) + leadDays * 86_400_000).toISOString();
 }
 
 const CJK_TEXT_RE = /[一-鿿]/;
@@ -246,7 +242,7 @@ export function inferInquiryTopicsFromText(text: string): InquiryTopic[] {
   return [...topics];
 }
 /** 批量促销默认门槛（merchant_policy.promos[sku].bulk_threshold 缺省值）。 */
-export const DEFAULT_BULK_THRESHOLD = 100;
+export { DEFAULT_BULK_THRESHOLD };
 
 /**
  * 买家原文（untrusted）：只取 text part，限长后交给措辞顾问理解问题。
@@ -265,16 +261,7 @@ export function buyerMessageForAdvisor(
     : text;
 }
 
-/**
- * 整数 minor 折扣价（round-half-up）。审查 K-M14：Math.round 在浮点中间值上
- * 取整可能亚分漂移（1999×0.95=1899.05 在二进制浮点里或为 1899.0499…/
- * 1899.0500…1）——整数分子运算无浮点，金额恒为整数分。取整语义与 Math.round
- * 一致（half-up）；要求整数百分比（dealDiscountPercent 缺省 5）。
- */
-export function applyDiscountPercentMinor(priceMinor: number, discountPercent: number): number {
-  const numerator = 100 - discountPercent;
-  return Math.floor((priceMinor * numerator + 50) / 100);
-}
+export { applyDiscountPercentMinor } from "../../merchant-core/public-discount.js";
 
 /** SKU 覆盖全局；无法精确换算不能放行。 */
 export function merchantFloorMinor(mp: MerchantPolicy | undefined, sku: string): number | null {
@@ -304,31 +291,6 @@ export function merchantFactsUnusable(
 
 const clampToBounds = (minor: number, floor: number, list: number): number =>
   Math.min(list, Math.max(minor, floor));
-
-/**
- * 对买家可见的**自动折扣边界**（公开策略值：max_auto_discount_percent）。
- *
- * 安全要点（T045「不泄露底价」）：商家对买家的任何报价都必须 clamp 到
- * **公开边界**而不是 clamp 到私有底价——把还价 clamp 到底价再回给买家，
- * 等于一次极低还价即可探出私有底价（一次探测即泄露精确值）。
- * 私有底价只用来判断「这个价能不能自动报」，绝不出现在返回的条款里。
- */
-export function publicDiscountBoundMinor(policy: MerchantPolicy | undefined, listMinor: number, sku: string): number {
-  // SKU 级折扣优先于全局兜底（profile.ts: SKU 未列出时才用 max_auto_discount_percent）。
-  const skuRaw = policy?.sku_max_discount_percent?.[sku];
-  const autoRaw = policy?.max_auto_discount_percent;
-  const auto =
-    typeof skuRaw === "number" && Number.isFinite(skuRaw) && skuRaw >= 0
-      ? skuRaw
-      : typeof autoRaw === "number" && Number.isFinite(autoRaw) && autoRaw > 0
-        ? autoRaw
-        : 0;
-  // 促销本身是**公开条款**（promos[sku].bulk_discount_percent），因此公开边界
-  // 取其与自动折扣的较大者；未公布任何折扣时边界 = list（不自动折扣）。
-  const promoPct = policy?.promos?.[sku]?.bulk_discount_percent ?? 0;
-  const pct = Math.max(auto, Number.isFinite(promoPct) && promoPct > 0 ? promoPct : 0);
-  return applyDiscountPercentMinor(listMinor, pct);
-}
 
 /** 仅判断自动响应与人工审核分界，不查询、消费或创建任何授权。 */
 export function merchantCounterDecision(input: {
@@ -405,6 +367,10 @@ export interface MerchantHandlerOptions {
    *  BUG-07：也接受 provider（每次报价时取运行中生效策略）——A2A 与 MCP
    *  是不同进程，策略经覆盖层文件跨进程生效，handler 每请求读取最新值。 */
   merchantPolicy?: MerchantPolicy | (() => MerchantPolicy | undefined);
+  /** Conversation-enabled stores enforce the live TTL within the existing online cap. */
+  usePolicyQuoteTtl?: boolean;
+  /** Conversation-enabled stores honor the live owner decision on new automatic prices. */
+  enforceAutoQuote?: boolean;
   /** 议价审批队列（B2）：低于自动折扣边界的还价转人工，批准后买家重试
    *  命中一次性授权价。缺省时保持原有 approval_required 硬拒行为。 */
   negotiationApprovals?: NegotiationApprovalStore;
@@ -542,7 +508,6 @@ function seedEnvelope(seed: EnvelopeSeed): ReturnType<typeof finalizeEnvelope> {
 /** offer 有效期（审查 P3：此前 valid_until 硬编码 2099——§11 "Offer with
  *  valid_until MUST NOT be accepted after that timestamp" 永不生效，陈旧
  * 报价可被无限期接受）。24h 窗口，accept 时校验（offer_expired 拒绝）。 */
-export const OFFER_VALIDITY_MS = 24 * 60 * 60 * 1000;
 
 function offerTerms(
   opts: {
@@ -554,10 +519,11 @@ function offerTerms(
     handoff_destination?: string;
     deliveryBefore?: string;
     validUntilCap?: string;
+    quoteTtlSeconds?: number;
   },
   now: string,
 ) {
-  const defaultValidUntil = Date.parse(now) + OFFER_VALIDITY_MS;
+  const defaultValidUntil = Date.parse(now) + onlineValidityMs(opts.quoteTtlSeconds);
   const cap = opts.validUntilCap === undefined ? undefined : Date.parse(opts.validUntilCap);
   const validUntil =
     cap !== undefined && Number.isFinite(cap)
@@ -797,6 +763,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
     typeof options.merchantPolicy === "function"
       ? options.merchantPolicy()
       : options.merchantPolicy;
+  const automaticQuotes = () => !options.enforceAutoQuote || policyOf()?.auto_negotiate !== false;
   const quoteSources = new Map<string, { offer_id: string; snapshot: QuoteSourceSnapshot }>();
   const buyerQaSkus = new BoundedMap<string, string>();
   const conditionalByNegotiation = new Map<
@@ -1693,7 +1660,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       if (hasBuyerFollowupQuery(inquirySubject)) {
         const query = buyerFollowupQuery(inquirySubject);
         const missing = () => textReply("无法查询该确认回执。 / Follow-up unavailable.", "completed");
-        if (options.buyerFollowups === undefined || ctx.identityVerified !== true || query === undefined || query.negotiation_id === negotiationId) return missing();
+        if (options.buyerFollowups === undefined || envelope.actor!=="buyer" || ctx.identityVerified !== true || isAnonymousIdentity(ctx.senderIdentity) || query === undefined || query.negotiation_id === negotiationId) return missing();
         try {
           const receipt = options.buyerFollowups.readBuyer(ctx.senderIdentity, query.negotiation_id, query.case_ref);
           if (receipt === undefined) return missing();
@@ -1705,7 +1672,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       const withFollowup = (answer: ProductAnswer, sku: string | undefined, language: "zh" | "en", quantity?: number): ProductAnswer => {
         if (options.buyerFollowups === undefined || answer.status !== "needs_merchant") return answer;
         try {
-          if (ctx.identityVerified === true && envelope.actor === "buyer" && sku !== undefined) {
+          if (ctx.identityVerified === true && !isAnonymousIdentity(ctx.senderIdentity) && envelope.actor === "buyer" && sku !== undefined) {
             const receipt = options.buyerFollowups.create({ buyer: ctx.senderIdentity, negotiation: negotiationId,
               message: inReplyTo, sku, index: answer.index, topic: answer.topic, wireDigest: envelope.digest,
               ...(quantity === undefined ? {} : { quantity }) });
@@ -1776,6 +1743,45 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           "一次协商只支持一个 SKU；请为每个商品分别发起。",
         );
       }
+      // A paused price rule must not advance a buyer offer, consume an
+      // approval or create a new automatic price. Owner follow-up is optional
+      // and only reported when the verified buyer's case was actually saved.
+      const manualPrice = async (sku:unknown,quantity?:unknown) => {
+        let followup:ReturnType<BuyerFollowups["create"]>;
+        if (options.buyerFollowups && options.productSource && envelope.actor==="buyer" &&
+            ctx.identityVerified===true && !isAnonymousIdentity(ctx.senderIdentity) &&
+            typeof sku==="string" && sku.length>0 && sku.length<=120 && sku===sku.trim() &&
+            !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sku)) {
+          try {
+            const exact=await options.productSource.getProduct(sku);
+            if (exact.sku===sku) {
+              const caseRow=options.buyerFollowups.create({
+                buyer:ctx.senderIdentity,negotiation:negotiationId,message:inReplyTo,sku,
+                index:0,topic:"quote_request",wireDigest:envelope.digest,
+                ...(typeof quantity==="number"&&Number.isSafeInteger(quantity)&&quantity>0?{quantity}:{}),
+              });
+              followup=caseRow;
+            }
+          } catch { /* A missing follow-up is never presented as queued. */ }
+        }
+        const notice="本店已关闭自动报价，价格需由商家确认。"+(followup?"已登记待办，回执 "+followup.case_ref+"。":"本次未登记待办。");
+        if (envelope.action!=="inquiry") return declineReply("approval_required", notice);
+        const message=textReply(notice,"completed");
+        if(!followup) return message;
+        return {...message,artifactParts:[{kind:"data",data:{
+          type:"kiwi_buyer_followup",version:1,...followup,sku,topic:"quote_request",as_of:now(),
+        }}]} as NegotiationHandlerResult;
+      };
+      if (["rfq","offer","counter_offer"].includes(envelope.action) && !automaticQuotes()){
+        const data=envelope.payload as {items?:unknown[];terms?:{items?:unknown[]};proposed_terms?:{items?:unknown[]}};
+        const items=envelope.action==="rfq"?data.items:envelope.action==="offer"?data.terms?.items:data.proposed_terms?.items;
+        const item=items?.[0] as {sku?:unknown;quantity?:{value?:unknown;unit?:unknown}}|undefined;
+        if(!item || typeof item.sku!=="string" || !item.sku.trim() ||
+            typeof item.quantity?.unit!=="string" || !item.quantity.unit.trim() ||
+            !Number.isSafeInteger(item.quantity.value) || Number(item.quantity.value)<1)
+          return declineReply("schema_invalid");
+        return manualPrice(item.sku,item.quantity.value);
+      }
       // 审查 BUG-10：每个入站 action 经规范转换表推进相位——非法转换
       // fail-closed（state_conflict）。accept 的推进在 §15 校验通过后
       // （见 accept 分支：被拒的 accept 不得进入 AGREEMENT_REACHED）。
@@ -1808,7 +1814,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
       /** 权威交期（V2 §8.5 P0-1）：配置了 merchant_policy.delivery_lead_days 才
        *  报具体 delivery_before（报价时间+天数，动态计算不过期）；未配置 → undefined，
        *  terms 省略 delivery_before（明确未知）。 */
-      const deliveryBefore = (): string | undefined => resolveDeliveryBefore(policyOf(), now());
+      const deliveryBefore = (at = now()): string | undefined => resolveDeliveryBefore(policyOf(), at);
       /**
        * C：顾问只生成 public_message 措辞；价格、库存可用性、交期事实全部由
        * 确定性引擎/商品源给出。任何异常、超时或越界输出都返回 undefined，
@@ -1879,9 +1885,12 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
         merchantFactsUnusable(facts, quantity, now);
 
       const snapshotFor = (sku: string, quantity: number, product: ResolvedProductFacts, promotion: Record<string, unknown>): QuoteSourceSnapshot => ({ ...product, sku, quantity, policy_digest: policyDigest(), promotion });
-      const quoteValidity = (product: ResolvedProductFacts, promotionEnd?: string): { validUntilCap?: string } => {
+      const quoteValidity = (product: ResolvedProductFacts, promotionEnd?: string) => {
         const ends = [product.valid_until, promotionEnd].filter((v): v is string => v !== undefined);
-        return ends.length === 0 ? {} : { validUntilCap: ends.reduce((a,b) => Date.parse(a) <= Date.parse(b) ? a : b) };
+        return {
+          ...(options.usePolicyQuoteTtl ? {quoteTtlSeconds:policyOf()?.quote_ttl_seconds} : {}),
+          ...(ends.length ? {validUntilCap:ends.reduce((a,b)=>Date.parse(a)<=Date.parse(b)?a:b)} : {}),
+        };
       };
       const quoteMessage = (product: ResolvedProductFacts): { public_message?: string } => product.stock === undefined || product.source_evidence === undefined
         ? { public_message: "needs_confirmation：库存或来源证据待确认；仅非承诺价格提案，须重新报价/确认后接受。" }
@@ -1916,6 +1925,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           if (parseHistoryQueryExtension((ctx.envelope.payload as { subject?: unknown }).subject) !== undefined) {
             return textReply("历史报价不可用，请提供商品规格后继续询价。");
           }
+          if (structuredTopics.has("price") && !automaticQuotes()) return manualPrice(structuredSku);
           if (options.buyerProductQa !== undefined) {
             const text = buyerMessage ?? envelope.public_message ?? "";
             const questions = questionCodes.map((field) => ({ field: field.replace(/^product\./u, ""), reason: "" }));
@@ -1960,7 +1970,9 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                 artifactParts: [{ kind: "data", data }] };
             }
           }
-          if (options.reception !== undefined) {
+          const factsOnly=!automaticQuotes();
+          if (factsOnly && (!structuredSku || !structuredTopics.size)) return manualPrice(structuredSku);
+          if (!factsOnly && options.reception !== undefined) {
             try {
               const received = await options.reception.engine.respond({
                 merchantId: options.reception.merchantId,
@@ -1994,6 +2006,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                 isQuoteHistoryRecall(buyerMessage ?? "")
                 ? quoteHistoryNote(history, { merchantId, actor: ctx.senderIdentity, sku: structuredSku })
                 : "";
+              if (!automaticQuotes()) return manualPrice(structuredSku);
               return textReply(received.text + historyNote);
             } catch (error) {
               if (error instanceof StreamGateError) {
@@ -2004,7 +2017,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           }
           // P2：自由文本只用于理解问题；模型输出只是候选，事实仍由商品源决定。
           let interpreted: InquiryInterpretation | undefined;
-          if (options.inquiryInterpreter !== undefined && buyerMessage !== undefined) {
+          if (!factsOnly && options.inquiryInterpreter !== undefined && buyerMessage !== undefined) {
             try {
               interpreted = await options.inquiryInterpreter.interpret({
                 buyer_message: buyerMessage,
@@ -2103,6 +2116,11 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
               ? "以上为非约束性信息；请发送 RFQ（SKU、数量、单位）获取正式报价。"
               : "This is non-binding; send an RFQ with SKU, quantity and unit for a binding quote.",
           );
+          if (!automaticQuotes()) {
+            if(askAll || topics.has("price"))return manualPrice(sku);
+            lines.pop();
+            lines.push(language==="zh"?"价格需由商家确认。":"Please confirm pricing with the merchant.");
+          }
           return textReply(lines.join(" "));
         }
         case "rfq": {
@@ -2151,7 +2169,8 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           const quoteNote = quoteMessage(product);
           const projection = readProcurementProjection(payload.requested_terms);
           const companyFacts = projection ? options.procurementFacts?.(sku) : undefined;
-          const arrival = deliveryBefore();
+          const quoteTime = now();
+          const arrival = deliveryBefore(quoteTime);
           const companyTerms = merchantProcurementTerms(companyFacts, projection, { price: effectivePriceMinor, currency,
             quantity, unit: requestedUnit, arrival, stock: sourceConfirmed ? product.stock : undefined });
           const procurement = projection ? { projection, facts_digest: contentDigest(companyFacts ?? null), arrival } : undefined;
@@ -2171,7 +2190,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             in_reply_to: inReplyTo,
             actor: "merchant",
             action: "offer",
-            created_at: now(),
+            created_at: quoteTime,
             payload: {
               type: "offer",
               offer_id: newOfferId(),
@@ -2186,7 +2205,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                   deliveryBefore: arrival,
                   ...quoteValidity(product, promotion.kind === "applied" ? promotion.endsAt : undefined),
                 },
-                now(),
+                quoteTime,
               ), ...companyTerms },
             },
             ...(publicMessage !== undefined ? { public_message: publicMessage } : {}),
@@ -2194,6 +2213,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           // 审查 BUG-10：merchant 侧相位由自己的出站动作推进——rfq 的 offer
           // 回复是 OPEN→OFFER_OPEN 的边（入站侧 rfq 是起始动作无事件）。
           // 审查 P2：推进被拒（非法转换）→ 不落账不发出，防链上事实与相位机分裂。
+          if (!automaticQuotes()) return manualPrice(sku,quantity);
           const advanced = await advancePhase(negotiationId, {
             type: "offer",
             offer_id: String((reply.payload as { offer_id?: unknown }).offer_id ?? ""),
@@ -2262,12 +2282,13 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             : undefined;
           const quoteNote = quoteMessage(product);
           const publicMessage = advisedMessage ?? quoteNote.public_message;
+          const quoteTime = now();
           const reply = seedEnvelope({
             negotiation_id: negotiationId,
             in_reply_to: inReplyTo,
             actor: "merchant",
             action: "counter_offer",
-            created_at: now(),
+            created_at: quoteTime,
             payload: {
               type: "counter_offer",
               offer_id: newOfferId(),
@@ -2280,15 +2301,16 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                   quantity,
                   currency,
                   handoff_destination,
-                  deliveryBefore: deliveryBefore(),
+                  deliveryBefore: deliveryBefore(quoteTime),
                   ...quoteValidity(product, promotion.kind === "applied" ? promotion.endsAt : undefined),
                 },
-                now(),
+                quoteTime,
               ),
             },
             ...(publicMessage !== undefined ? { public_message: publicMessage } : {}),
           });
           // 审查 P2：推进被拒 → 不落账不发出（防 OFFER_OPEN 下重复还价分裂）。
+          if (!automaticQuotes()) return manualPrice(sku,quantity);
           const advanced = await advancePhase(negotiationId, {
             type: "counter_offer",
             offer_id: String((reply.payload as { offer_id?: unknown }).offer_id ?? ""),
@@ -2310,10 +2332,11 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
         case "counter_offer": {
           const counter = envelope.payload as {
             proposed_terms?: {
+              currency?: string;
               items?: {
                 sku?: string;
                 quantity?: { value?: number; unit?: string };
-                unit_price?: { amount_minor?: number };
+                unit_price?: { amount_minor?: number; currency?: string };
               }[];
             };
             offer_id?: string;
@@ -2330,13 +2353,26 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
               options.procurementFacts?.(sku)?.native_basis !== companyPriceBasis)) return declineReply("schema_invalid");
           const floorMinor = floorMinorForSku(sku);
           if (floorMinor === null) return declineReply("temporarily_unavailable");
-          const resolved = await resolveProductOrDecline(sku);
+          // A signed retry must not consume an approval against the ten-minute price cache.
+          const signedReview = options.negotiationApprovals !== undefined &&
+            ctx.identityVerified === true && Boolean(alipayBuyerIdentity(ctx.senderIdentity));
+          const resolved = await resolveProductOrDecline(sku, { force: signedReview });
           if ("declined" in resolved) return resolved.declined;
           const product = resolved.product;
           const { priceMinor, currency } = product;
+          if (signedReview) {
+            const terms = counter.proposed_terms;
+            const money = terms?.items?.[0]?.unit_price;
+            if (terms?.items?.length !== 1 || !Number.isSafeInteger(buyerCounterMinor) ||
+                Number(buyerCounterMinor) < 0 || (terms.currency !== undefined && terms.currency !== currency) ||
+                (money?.currency !== undefined && money.currency !== currency)) {
+              return declineReply("schema_invalid");
+            }
+          }
           if (unitMismatch(product.unit, requestedUnit, unitPolicy)) return unitDecline(product.unit);
           const handoff_destination = product.stock === undefined || product.source_evidence === undefined ? undefined : product.handoff_destination;
           if (factsUnusable(product, quantity)) return declineReply("temporarily_unavailable");
+          if (!automaticQuotes()) return manualPrice(sku,quantity);
           const authorityPromotion = resolvePromotionQuote(
             sku,
             quantity,
@@ -2348,11 +2384,12 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             return declineReply("temporarily_unavailable");
           }
           if (authorityPromotion.kind === "invalid") return declineReply("approval_required");
-          const publicBoundMinor = publicDiscountBoundMinor(policyOf(), priceMinor, sku);
+          const counterPolicy = policyOf();
+          const publicBoundMinor = publicDiscountBoundMinor(priceMinor, sku, counterPolicy, quantity);
           const { policyResponsiveMinorFinal, requiresApproval } = merchantCounterDecision({
             priceMinor, publicBoundMinor, buyerCounterMinor, floorMinor,
             promotionMinor: authorityPromotion.kind === "applied" ? authorityPromotion.priceMinor : undefined,
-            skuDiscountConfigured: policyOf()?.sku_max_discount_percent?.[sku] !== undefined,
+            skuDiscountConfigured: counterPolicy?.sku_max_discount_percent?.[sku] !== undefined,
           });
           // B2：只在需要人工审核的区间尝试消费授权。已签名买家重试同一还价时，
           // 在队列锁内处理等待/终态/消费，避免重排队或覆盖刚批准的授权。
@@ -2368,8 +2405,11 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
               buyer_message_id: envelope.message_id,
             };
             const pendingMessage = "offer is below the merchant's automatic discount boundary; a merchant approval request has been recorded — retry after approval";
-            if (approvals !== undefined && ctx.identityVerified === true && alipayBuyerIdentity(ctx.senderIdentity)) {
-              const review = approvals.reviewSignedCounter(input);
+            if (approvals !== undefined && signedReview) {
+              const review = approvals.reviewSignedCounter({...input,signed_counter:{
+                buyer:contentDigest([negotiationId,ctx.senderIdentity]),
+                basis:counterBasis({...product,sku,priceMinor,currency,policy:policyOf()}),
+              }});
               if (review.status !== "approved") {
                 return {
                   kind: "declined", taskState: "completed", reasonCode: "approval_required", approvalStatus: review.status,
@@ -2403,7 +2443,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           // 批量价 = min(还价响应, list×(1-d%/100))，同样 clamp 到公开边界；
           // 若该价低于私有底价则**不挂这条条件**（不广告无法兑现的价）。
           // 人工批准价是最终价，不再叠加促销条件（避免批准价被再降一次）。
-          const promo = authorizedMinor === undefined ? policyOf()?.promos?.[sku] : undefined;
+          const promo = authorizedMinor === undefined ? counterPolicy?.promos?.[sku] : undefined;
           const bulkThreshold = promo?.bulk_threshold ?? DEFAULT_BULK_THRESHOLD;
           const bulkMinor =
             promo !== undefined
@@ -2412,7 +2452,8 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                     responsiveMinor,
                     applyDiscountPercentMinor(priceMinor, promo.bulk_discount_percent ?? 0),
                   ),
-                  publicBoundMinor,
+                  // The conditional tier must not lower the normal price below the threshold.
+                  publicDiscountBoundMinor(priceMinor, sku, counterPolicy, bulkThreshold),
                   priceMinor,
                 )
               : undefined;
@@ -2474,14 +2515,14 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
             .join(" ") || undefined;
           const procurementProjection = quoteSources.get(negotiationId)?.snapshot.procurement?.projection;
           const companyFacts = procurementProjection ? options.procurementFacts?.(sku) : undefined;
-          const arrival = deliveryBefore();
+          const quoteTime = now();
+          const arrival = deliveryBefore(quoteTime);
           const procurement = procurementProjection ? { projection: procurementProjection, facts_digest: contentDigest(companyFacts ?? null), arrival } : undefined;
           const companyTerms = (quotePrice: number) => merchantProcurementTerms(companyFacts, procurementProjection, {
             price: quotePrice, currency, quantity, unit: requestedUnit, arrival,
             stock: product.source_evidence !== undefined ? product.stock : undefined,
           });
           const offerId = newOfferId();
-          const quoteTime = now();
           const baseTerms = { ...offerTerms({
             sku,
             unit: requestedUnit,
@@ -2553,7 +2594,7 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
                             deliveryBefore: arrival,
                             ...quoteValidity(product, authorityPromotion.kind === "applied" ? authorityPromotion.endsAt : undefined),
                           },
-                          now(),
+                          quoteTime,
                         ), ...companyTerms(promotionalMinor) },
                       },
                     ]
@@ -2563,16 +2604,17 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
               ? { public_message: counterPublicMessage }
               : quoteMessage(product)),
           });
-          conditionalByNegotiation.set(negotiationId, {
-            conditional: reply.payload as unknown as Record<string, unknown>,
-            quantity,
-          });
-          // 审查 P2：推进被拒 → 不落账不发出。
+          // Check the switch before making the conditional offer available for acceptance.
+          if (!automaticQuotes()) return manualPrice(sku,quantity);
           const advanced = await advancePhase(negotiationId, {
             type: "conditional_offer",
             offer_id: String((reply.payload as { offer_id?: unknown }).offer_id ?? ""),
           });
           if (!advanced) return declineReply("state_conflict");
+          conditionalByNegotiation.set(negotiationId, {
+            conditional: reply.payload as unknown as Record<string, unknown>,
+            quantity,
+          });
           await appendSent(reply, { ...snapshotFor(sku, quantity, product, authorityPromotion), ...(procurement ? { procurement } : {}) });
           await indexHistoryOffer(ctx, reply, product);
           return envelopeReply(reply, nextStep === undefined ? undefined : { type: "kiwi_negotiation_next_step", version: 1, ...nextStep });
@@ -2590,7 +2632,15 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           // 按问题字段作答（B1）：此前对所有问题回同一句固定文本，等于答非
           // 所问。这里只回答**可公开且确定**的事实；价格边界、库存精确值
           // 不在这里披露（价格仍走 counter_offer 的公开折扣边界）。
-          const promised = deliveryBefore();
+          // Clarify the last recorded offer. A later message cannot silently move its deadline.
+          const priorTerms = options.usePolicyQuoteTtl
+            ? conditionalByNegotiation.get(negotiationId)?.conditional.base_terms as
+              {valid_until?:string;fulfillment_terms?:{delivery_before?:string}}|undefined
+            : undefined;
+          const mustRequote = priorTerms !== undefined &&
+            (quoteSources.get(negotiationId)?.snapshot.policy_digest !== policyDigest() ||
+            !(Date.parse(priorTerms.valid_until ?? "")>Date.parse(now())));
+          const promised = priorTerms ? priorTerms.fulfillment_terms?.delivery_before : deliveryBefore();
           // 语言只看人类可读文本（买家摘要/原文/问题理由），不看协议字段名。
           const questionText = questions
             .map((q) => q.reason ?? "")
@@ -2606,6 +2656,9 @@ export function createMerchantHandler(options: MerchantHandlerOptions): Merchant
           const language = replyLanguageOf(clarificationText);
           const requestedDays = requestedDeliveryDaysOf(clarificationText);
           const deliveryAnswer = (): string => {
+            if (mustRequote) return language==="zh"
+              ?"原报价已过期或规则已变更，请重新询价确认交期"
+              :"The offer expired or its policy changed. Please request a new quote for delivery.";
             if (promised === undefined) {
               return requestedDays !== undefined
                 ? language === "zh"

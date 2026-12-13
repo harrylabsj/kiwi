@@ -9,12 +9,13 @@
  *  - 非中文请求只返回中文范围提示，不用未验收的翻译生成正式需求。
  */
 
+import { resolveDeliveryBefore } from "../../merchant-core/quote-time.js";
 import type { MerchantPolicy } from "../../config/profile.js";
 import { uuidv7 } from "../../negotiation/domain/identifiers.js";
 import { contentDigest } from "../../negotiation/jcs.js";
 import { toMinorUnits as losslessToMinorUnits } from "../../protocol/legacy-shopping-negotiation/money.js";
 import type { InquiryInterpreter, InquiryTopic } from "../server/inquiry-interpreter.js";
-import { applyDiscountPercentMinor } from "../server/merchant-handler.js";
+import { publicDiscountBoundMinor } from "../../merchant-core/public-discount.js";
 import {
   multiplyQuantitySafe,
   resolveUnitConversion,
@@ -195,16 +196,7 @@ function looksNonChinese(text: string): boolean {
   return !/[一-鿿]/.test(text) && /[A-Za-z]/.test(text);
 }
 
-export function resolveDeliveryBefore(
-  policy: MerchantPolicy | undefined,
-  now: string,
-): string | undefined {
-  const days = policy?.delivery_lead_days;
-  if (days === undefined || !Number.isFinite(days) || days <= 0) return undefined;
-  const base = Date.parse(now);
-  if (!Number.isFinite(base)) return undefined;
-  return new Date(base + days * 86_400_000).toISOString();
-}
+export {resolveDeliveryBefore};
 
 function privateFloorMajor(policy: MerchantPolicy | undefined, sku: string): number | undefined {
   const floor = policy?.price_floors?.[sku] ?? policy?.min_unit_price_private;
@@ -407,6 +399,7 @@ export function createMerchantReceptionEngine(
                     product,
                     needSku,
                     policyNow,
+                    needQuantity,
                   );
                   if (boundary !== undefined) {
                     const floorMinor = minorOf(privateFloorMajor(policyNow, needSku));
@@ -779,10 +772,10 @@ export function createMerchantReceptionEngine(
       };
 
       // D15 自动发布边界：买家明确目标价低于公开折扣边界（list×(1-max(自动
-      // 折扣%,促销%))，与确定性报价同口径）→ 登记审批候选并如实告知"需要
+      // 折扣%,满足本次数量的促销%))，与确定性报价同口径）→ 登记审批候选并如实告知"需要
       // 商家确认"；不泄露公开边界数值与私有底价。边界内或无法精确换算时按
       // 普通事实回答（接待本身不发布 Offer，正式报价仍走 KNP fast path）。
-      const boundary = belowPublicBound(interpreted?.target_price, product, sku, policy);
+      const boundary = belowPublicBound(interpreted?.target_price, product, sku, policy, quantity ?? 0);
       if (
         boundary !== undefined &&
         quantity !== undefined &&
@@ -955,26 +948,6 @@ function minorOf(major: number | undefined): number | undefined {
   return converted.lossless ? converted.amount_minor : undefined;
 }
 
-/** 公开折扣边界（与 merchant-handler publicDiscountBoundMinor 同口径）：
- *  公开边界 = list×(1-max(max_auto_discount_percent, promos[sku].bulk_discount_percent))。 */
-function publicBoundMinorOf(
-  listMinor: number,
-  sku: string,
-  policy: MerchantPolicy | undefined,
-): number {
-  const skuRaw = policy?.sku_max_discount_percent?.[sku];
-  const autoRaw = policy?.max_auto_discount_percent;
-  const auto =
-    typeof skuRaw === "number" && Number.isFinite(skuRaw) && skuRaw >= 0
-      ? skuRaw
-      : typeof autoRaw === "number" && Number.isFinite(autoRaw) && autoRaw > 0
-        ? autoRaw
-        : 0;
-  const promoPct = policy?.promos?.[sku]?.bulk_discount_percent ?? 0;
-  const pct = Math.max(auto, Number.isFinite(promoPct) && promoPct > 0 ? promoPct : 0);
-  return applyDiscountPercentMinor(listMinor, pct);
-}
-
 /** 买家目标价是否低于公开折扣边界；无法精确换算（lossy）时按未越界处理。 */
 /**
  * Verify that a pending approval really exists server-side and matches the
@@ -1058,12 +1031,13 @@ function belowPublicBound(
   product: { price: number; currency: string },
   sku: string,
   policy: MerchantPolicy | undefined,
+  quantity: number,
 ): { targetMinor: number; targetMajor: number; publicBoundMinor: number } | undefined {
   if (targetPrice === undefined) return undefined;
   const target = losslessToMinorUnits(targetPrice, 2);
   const list = losslessToMinorUnits(product.price, 2);
   if (!target.lossless || !list.lossless) return undefined;
-  const bound = publicBoundMinorOf(list.amount_minor, sku, policy);
+  const bound = publicDiscountBoundMinor(list.amount_minor, sku, policy, quantity);
   if (target.amount_minor >= bound) return undefined;
   return { targetMinor: target.amount_minor, targetMajor: targetPrice, publicBoundMinor: bound };
 }

@@ -15,6 +15,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { readStoreEndpoint, type StoreEndpoint } from "./recovery-proof.js";
 import { type FixedInstanceBinding, bindingFingerprint } from "./binding.js";
 
 export const ADAPTER_TOKEN_SECRET_ENV = "WORKBUDDY_ADAPTER_TOKEN_SECRET";
@@ -26,6 +27,8 @@ export interface StoredAdapterToken {
   scope: string[];
   /** 门禁分享凭据（只用于 X-Share-Code；不是 OAuth 身份）。加密保存。 */
   share_code?: string;
+  /** Captured only from a verified recovery or the original private installation. */
+  endpoint?: StoreEndpoint;
 }
 
 interface Envelope {
@@ -60,6 +63,7 @@ function validateToken(value: unknown): StoredAdapterToken {
   }
   return {
     access_token: record.access_token,
+    ...(Object.hasOwn(record, "endpoint") ? { endpoint: readStoreEndpoint(record.endpoint) } : {}),
     ...(typeof record.refresh_token === "string" && record.refresh_token !== ""
       ? { refresh_token: record.refresh_token }
       : {}),

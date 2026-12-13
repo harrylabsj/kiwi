@@ -743,3 +743,64 @@ describe("buyer-access sync（非凭据路由状态）", () => {
     ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 });
+
+it("首次开店签名绑定应用、原店和名片版本，普通接入仍使用原版本", async () => {
+  const runtimeOrigin = "https://small-shop.app.workbuddy.host";
+  const id = identity(),
+    mock = mockFetch(() => ({
+      status: 200,
+      json: {
+        enrollment_id: "enr_test",
+        device_code: "x".repeat(43),
+        user_code: "test",
+        verification_uri: "/portal/connect/enr_test",
+        expires_at: new Date(Date.now() + 60000).toISOString(),
+        interval: 5,
+      },
+    }));
+  const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl: mock.fetchImpl });
+  const input = {
+    runtimeOrigin,
+    a2aEndpoint: runtimeOrigin + "/a2a",
+    generation: 1,
+    serviceEpoch: 1,
+    publicPreview: { name: "新店" },
+    publicProfileRevision: 1,
+  };
+  const digest = (value: unknown) =>
+    "sha256:" + createHash("sha256").update(canonicalize(value)).digest("hex");
+  const { keyThumbprint, keyJwk } = runtimePublicKey(id);
+  for (const appId of ["app-original", "app-another", undefined]) {
+    await client.createDeviceEnrollment({ ...input, openingAppId: appId }, id);
+    const call = mock.calls.at(-1)!;
+    const proof = verifyCompactJws(call.headers["x-kiwi-binding-jws"]!, keyJwk);
+    const signed = JSON.parse(proof.payload.toString("utf8"));
+    expect(signed.body_digest).toBe(digest(call.body));
+    expect(call.body).toMatchObject({
+      public_profile_revision: appId
+        ? digest({
+            purpose: "kiwi.workbuddy-opening-profile.v1",
+            app_id: appId,
+            runtime_origin: runtimeOrigin,
+            key_thumbprint: keyThumbprint,
+            generation: 1,
+            service_epoch: 1,
+            card_digest: digest(input.publicPreview),
+          })
+        : 1,
+    });
+    expect(JSON.stringify(call.body)).not.toMatch(/app-original|app-another|openingAppId/);
+  }
+  const before = mock.calls.length;
+  for (const change of [
+    { openingAppId: "app/other" },
+    { openingAppId: "" },
+    { publicProfileRevision: 2 },
+    { runtimeOrigin: ORIGIN, a2aEndpoint: A2A },
+  ]) {
+    await expect(
+      client.createDeviceEnrollment({ ...input, openingAppId: "app", ...change }, id),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  }
+  expect(mock.calls).toHaveLength(before);
+});

@@ -25,15 +25,18 @@ export function createServiceControlExecutors(options: {
         if (expected !== options.state.serviceRevision) {
           throw new Error("service control revision changed");
         }
+        if (decision?.kind !== "committed" || !decision.operationId) throw Error("Committed owner confirmation required");
         const readiness = await options.readiness();
+        // An intervening pause/resume must invalidate a slow check as well.
+        if (expected !== options.state.serviceRevision) throw Error("service control revision changed");
         const failed = Object.entries(readiness.checks)
           .filter(([, value]) => !value.ok)
           .map(([name]) => name);
         // committed decision 的 operationId 与状态迁移同一个 UPDATE 落库（对账反查用）
         return options.state.resume(
-          readiness.ready,
+          readiness.ready && failed.length === 0,
           failed,
-          decision?.kind === "committed" ? decision.operationId : undefined,
+          decision.operationId,
         );
       },
       /**

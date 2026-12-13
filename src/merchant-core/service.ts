@@ -53,6 +53,7 @@ import { BROADCAST_TOOLS } from "../merchant/feed-executors.js";
 import { GRANT_TOOLS } from "../merchant/grant-executors.js";
 import { PROMOTION_TOOLS } from "../merchant/promotion-executors.js";
 import { EXACT_PRODUCT_TOOLS } from "../merchant/exact-product-executors.js";
+import { COUNTER_TOOL } from "../merchant/counter-review.js";
 import { SERVICE_CONTROL_TOOLS } from "../merchant/service-control-executors.js";
 import { parseExactMoney, type ExactMoney } from "../merchant/application/money.js";
 import type { GrantAction, GrantResourceType } from "../merchant/grant-store.js";
@@ -552,6 +553,10 @@ export class MerchantCoreService {
       },
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     });
+  }
+
+  prepareCounterDecision(args:Record<string,unknown>){
+    return this.commands.prepare({tool:COUNTER_TOOL,arguments:args});
   }
 
   prepareServiceResume(input: { expectedRevision: number; reason?: string }) {

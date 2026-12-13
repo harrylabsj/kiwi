@@ -193,6 +193,14 @@ describe("getQrcodeStatus", () => {
 });
 
 describe("getUpdates", () => {
+  it.each([{}, { ret: 0 }, { ret: 0, msgs: [], get_updates_buf: "" },
+    { ret: 0, msgs: [null], get_updates_buf: "cursor" }, { ret: 0, msgs: [], get_updates_buf: 3 }])(
+    "refuses ambiguous migration confirmation %j", async (body) => {
+      const base = await startMock((_req, res) => json(res, 200, body));
+      await expect(new IlinkClient({ baseUrl: base }).getUpdates("b", CREDS, undefined, true))
+        .rejects.toMatchObject({ code: "validation" });
+    });
+
   it("parses messages + next sync buf; sends get_updates_buf + base_info", async () => {
     const base = await startMock((_req, res) =>
       json(res, 200, {

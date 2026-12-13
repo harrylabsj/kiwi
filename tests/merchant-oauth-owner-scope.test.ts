@@ -104,6 +104,98 @@ function exchange(server: MerchantOAuthServer, clientId: string, code: string): 
   return String((result.body as { scope?: string }).scope ?? "");
 }
 
+it("原店授权只在指定组合意图下说明当次上架，保留原权限提示和独立同意",()=>{
+  const scopes=["merchant:read","merchant:activity-read","merchant:excel-publish"];
+  const {server}=setup({scopes});
+  const id=register(server);
+  expect(server.authorizationServerMetadata().body).toMatchObject({kiwi_existing_excel_consent:true});
+  expect(setup({multiMerchant:true,scopes}).server.authorizationServerMetadata().body).not.toHaveProperty("kiwi_existing_excel_consent");
+  for(const mode of ["add","update"]){
+    const req=query(id,scopes.join(" "));
+    req.state="kw_store_"+mode+"_"+"s".repeat(43);
+    const html=server.authorize(req,OWNER).html!;
+    expect(html).toContain("同意授权并上架");
+    expect(html).toContain("merchant:activity-read");
+    expect(html).toContain(mode==="add"?"本次仅新增商品":"按商品编号更新");
+    expect(html).not.toContain("首批商品");
+    const csrf=/name="csrf" value="([^"]+)"/.exec(html)?.[1];
+    if(!csrf)throw Error("Missing consent token");
+    const back=server.authorizeSubmit({csrf,decision:"approve"},OWNER);
+    expect(new URL(back.headers?.location??"").searchParams.get("state")).toBe(req.state);
+    expect(server.authorizeSubmit({csrf,decision:"approve"},OWNER).status).toBe(400);
+  }
+  const read=query(id,"merchant:read");
+  read.state="kw_store_update_"+"x".repeat(43);
+  expect(server.authorize(read,OWNER).html).not.toContain("同意授权并上架");
+  const bad=query(id,scopes.join(" "));
+  bad.state="kw_store_add_"+"x".repeat(42);
+  expect(server.authorize(bad,OWNER).html).not.toContain("同意授权并上架");
+});
+
+it("首批自动上架的提示与授权状态一同往返，普通连接不显示首发按钮",()=>{
+  const scopes=["merchant:read","merchant:excel-publish"];
+  const {server}=setup({scopes});
+  const clientId=register(server);
+  const first=query(clientId,scopes.join(" "));
+  expect(server.authorizationServerMetadata().body).toMatchObject({kiwi_first_excel_consent:true});
+  expect(setup({multiMerchant:true,scopes}).server.authorizationServerMetadata().body).not.toHaveProperty("kiwi_first_excel_consent");
+  expect(server.authorize(first,OWNER).html).not.toContain("同意授权并上架");
+  first.state="kw_first_excel_"+"x".repeat(43);
+  const html=server.authorize(first,OWNER).html!;
+  expect(html).toContain("同意授权并上架");
+  expect(html).toContain("文件变化时停止");
+  expect(html).not.toContain("不会立即上传文件");
+  const csrf=/name="csrf" value="([^"]+)"/.exec(html)?.[1];
+  if(!csrf)throw Error("Missing consent token");
+  const back=server.authorizeSubmit({csrf,decision:"approve"},OWNER);
+  expect(new URL(back.headers?.location??"").searchParams.get("state")).toBe(first.state);
+  expect(server.authorizeSubmit({csrf,decision:"approve"},OWNER).status).toBe(400);
+});
+
+describe.each(["merchant:bulk-limit-10","merchant:excel-publish","merchant:activity-read","merchant:activity-record","merchant:product-edit","merchant:product-renewal","merchant:listing-manage","merchant:discount-limit-8","merchant:legacy-counter-review","merchant:counter-review","merchant:channels-read","merchant:reception-control","merchant:public-inquiry-control","merchant:activity-manage","merchant:quote-terms","merchant:auto-quote-control","merchant:questions-read","merchant:questions-manage"])("%s store-only OAuth scope", (publish) => {
+  const scopes = ["merchant:read", "merchant:write", publish];
+  it("不会默认授予或由目录网关转授", () => {
+    expect(metadataScopes(setup({multiMerchant:true,scopes}).server)).not.toContain(publish);
+    const {server}=setup({scopes});
+    const id=register(server);
+    const defaultRequest=query(id,"");
+    delete defaultRequest.scope;
+    expect(server.authorize(defaultRequest,OWNER).html).not.toContain(publish);
+    for (const session of [VIEWER,OPERATOR]) {
+      expect(server.authorize(query(id,"merchant:read "+publish),session).headers?.location).toContain("invalid_scope");
+    }
+    expect(server.authorize(query(id,publish),OWNER).headers?.location).toContain("invalid_scope");
+  });
+  it("仅显式申请且提交时仍为店主才签发",()=>{
+    const {server}=setup({scopes});
+    const id=register(server);
+    const request=()=>server.authorize(query(id,"merchant:read "+publish),OWNER);
+    const csrf=()=>/name="csrf" value="([^"]+)"/.exec(request().html ?? "")?.[1];
+    if(publish==="merchant:excel-publish")expect(request().html).toContain("在会话中新增单件商品");
+    expect(request().html).toContain(publish==="merchant:bulk-limit-10"?"单品批量还价优惠，最多让利 10%":publish==="merchant:excel-publish"?"无需逐件确认":publish==="merchant:activity-record"?"允许登记线下订单":publish==="merchant:product-edit"?"仅编辑已在架":publish==="merchant:product-renewal"?"延长商品资料有效期":publish==="merchant:listing-manage"?"按店主指令下架":publish==="merchant:discount-limit-8"?"最多让利 8%":publish==="merchant:legacy-counter-review"?"允许查看本店旧版未签名人民币还价":publish==="merchant:counter-review"?"允许查看本店签名还价":publish==="merchant:channels-read"?"只读本店支付宝收款开关":publish==="merchant:public-inquiry-control"?"允许按店主指令暂停或开启本店开放询价":publish==="merchant:reception-control"?"允许按店主指令暂停本店新询价":publish==="merchant:activity-manage"?"允许管理本店商品经营计划":publish==="merchant:quote-terms"?"允许修改全店到货交期":publish==="merchant:auto-quote-control"?"允许按你的指令关闭或开启全店自动报价和还价":publish==="merchant:questions-read"?"允许查看本店买家待确认":publish==="merchant:questions-manage"?"允许认领、关闭":"只读本店待审批");
+    expect(server.authorizeSubmit({csrf:csrf(),decision:"approve"},VIEWER).status).toBe(403);
+    const authorized=server.authorizeSubmit({csrf:csrf(),decision:"approve"},OWNER);
+    expect(exchange(server,id,new URL(authorized.headers!.location!).searchParams.get("code")!)).toContain(publish);
+  });
+});
+
+it("批量优惠与普通让利分别授权，不接受多个批量上限",()=>{
+ const {server}=setup({scopes:["merchant:read","merchant:discount-limit-5","merchant:bulk-limit-0","merchant:bulk-limit-10"]});
+ const id=register(server);
+ const both=server.authorize(query(id,"merchant:read merchant:discount-limit-5 merchant:bulk-limit-10"),OWNER);
+ expect(both.html).toContain("单品批量还价优惠，最多让利 10%");
+ expect(both.html).toContain("普通折扣");
+ for(const scope of ["merchant:bulk-limit-0 merchant:bulk-limit-10","merchant:bulk-limit-101","merchant:bulk-limit-05"]){
+  expect(server.authorize(query(id,"merchant:read "+scope),OWNER).headers?.location).toContain("invalid_scope");
+ }
+});
+it("拒绝多个或未配置的折扣上限",()=>{
+ const {server}=setup({scopes:["merchant:read","merchant:discount-limit-8","merchant:discount-limit-12"]});
+ const id=register(server);
+ for(const scope of ["merchant:discount-limit-8 merchant:discount-limit-12","merchant:discount-limit-101","merchant:discount-limit-08"]){
+   expect(server.authorize(query(id,"merchant:read "+scope),OWNER).headers?.location).toContain("invalid_scope");
+ }
+});
 describe("merchant:owner OAuth scope", () => {
   it("实例显式启用 + 客户端显式申请 + owner 会话：授权页展示，token 含 owner scope", () => {
     const { server } = setup({ scopes: ENABLED });

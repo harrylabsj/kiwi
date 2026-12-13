@@ -255,6 +255,7 @@ export class IlinkClient {
     syncBuf: string,
     credentials: BotCredentials,
     signal?: AbortSignal,
+    requireConfirmation = false,
   ): Promise<GetUpdatesResult> {
     const body = (await this.request("POST", EP_GET_UPDATES, {
       timeoutMs: LONG_POLL_DEFAULT_MS + 20_000, // 长轮询需覆盖服务端 longpoll
@@ -266,6 +267,10 @@ export class IlinkClient {
       ...(signal !== undefined ? { signal } : {}),
     })) as Record<string, unknown>;
     assertOk(body, "getupdates");
+    // A permissive empty response may keep polling but cannot prove a linked store is ready.
+    if (requireConfirmation && (body.ret !== 0 || !Array.isArray(body.msgs) ||
+        !body.msgs.every(isRecord) || typeof body.get_updates_buf !== "string" || !body.get_updates_buf))
+      throw new WeixinError("validation", "微信连接状态待核实。");
     const messages: InboundMessage[] = [];
     for (const raw of Array.isArray(body.msgs) ? body.msgs : []) {
       if (!isRecord(raw)) continue;

@@ -1,0 +1,36 @@
+{
+  "mcpServers": {
+    "kiwi-merchant-excel": {
+      "type": "stdio",
+      "command": "kiwi-workbuddy-adapter",
+      "args": [
+        "serve-excel"
+      ],
+      "timeout": 180000
+    }
+  },
+  "tools": [
+    {
+      "name": "kiwi_merchant_local_excel",
+      "description": "在本机表单指定一份 Excel。check 只检查，publish_new 仅新增，update_existing 按明确要求按 SKU 更新。last_receipt 不读文件，只核对本机上次请求。",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "check",
+              "publish_new",
+              "update_existing",
+              "last_receipt"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
