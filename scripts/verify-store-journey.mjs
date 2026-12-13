@@ -175,6 +175,12 @@ async function account() {
   }
   return {
     lookup,
+    async approveLegacy(id, code) {
+      const response = await bridge("POST", "/v1/accounts/enrollments/" + id + "/authorize",
+        { user_code: code }, { cookie, origin: catalog });
+      assert.equal(response.status, 200);
+      assert.equal(JSON.parse(response.text).status, "authorized");
+    },
     accountId: JSON.parse(created.text).account_id,
     merchantId: JSON.parse(profile.text).merchant_id,
   };
@@ -645,7 +651,7 @@ async function verifySavedStore(workbook, worksheet) {
   return { store_held:true, orders_held:true, stopped_before_upload:true, retained_receipt:true, restored_without_login:true };
 }
 
-async function verifyOriginalEndpoint() {
+async function verifyOriginalEndpoint(expectedListings = 1, capture) {
   const { CloudCardSource } = await import("../dist/discovery/catalog-source/cloud-card.js");
   const { resolveOriginalStore } = await import("../dist/workbuddy-adapter/recovery.js");
   const session = read(join(state, "merchant-enrollments.json")).sessions.find(s => s.status === "published");
@@ -694,12 +700,12 @@ async function verifyOriginalEndpoint() {
     assert.ok(!nonces.has(JSON.parse(init.body).challenge.nonce));
     return Response.json(previous);
   }),{code:"ORIGINAL_ENDPOINT_UNVERIFIED"});
-  const second=await resolveOriginalStore(status,source,Date.now,fetchProof,first.id);
+  const second=await resolveOriginalStore(status,source,Date.now,fetchProof,first.id,capture);
   assert.equal(second.id,first.id);
   assert.equal(nonces.size,2);
-  assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:1});
+  assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:expectedListings});
   return { live_runtime_proofs:nonces.size, replay_rejected:true, credentials_sent:false, original_store_unchanged:true,
-    catalog_account_read:true,initial_no_record:true,matched_binding:true,matched_card_revision:true,
+    catalog_account_read:true,initial_no_record:process.argv.includes("--recovery-proof"),matched_binding:true,matched_card_revision:true,
     stale_binding_and_revision_held:true };
 }
 
@@ -801,6 +807,7 @@ async function verifyBuyer(sku, manual = false, amount = 2990) {
   assertPrivateValuesAbsent(reply);
   assert.equal(requests(), prior + 1);
   console.log("PASS signed buyer inquiry through Catalog to the original Runtime after restart");
+  return result.status.message;
 }
 async function verifyRenewal(table) {
   const file = join(state, "products.json");
@@ -1026,6 +1033,17 @@ async function run() {
   );
   save(configFile, config);
   ownerAccount = await account();
+  if (process.argv.includes("--upgrade-excel")) {
+    assert.equal(process.argv.length, 4, "Use --upgrade-excel <0.12.43 npm archive> alone");
+    assert.equal(process.argv[2], "--upgrade-excel");
+    const { verifyUpgradedWorkbook } = await import("./fixtures/upgraded-workbook.mjs");
+    const evidence = await verifyUpgradedWorkbook({
+      archive: resolve(process.argv[3]), root, state, origin, catalog, port, base, args, env, local,
+      ownerAccount, counts, transport, bridge, verifyOriginalEndpoint, verifyBuyer,
+    });
+    console.log(JSON.stringify({result:"PASS", upgraded_excel:evidence, ...counts()}));
+    return;
+  }
   const host = await hostFixture(root, origin, developmentProgram);
   if (process.argv.includes("--recovery-proof")) {
     const original = host.providers.verifiedApplication;
@@ -2402,7 +2420,7 @@ try {
     error.name,
     error.stack
       .split("\n")
-      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("original-json.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
+      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("upgraded-workbook.mjs:") || l.includes("authorized-workbook.mjs:") || l.includes("original-json.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
       .slice(0, 2),
     {
       ...(installedRuntime
@@ -2419,7 +2437,7 @@ try {
       selfReads,
       events: events
         .slice(-12)
-        .map((e) => [e.method, e.route.replace(/cagt_[^/]+/g, "agent"), e.status]),
+        .map((e) => [e.method, e.route.replace(/cagt_[^/]+/g, "agent").replace(/(?:creq|enr)_[^/]+/g, "request"), e.status]),
       ...counts(),
       sessions: existsSync(store) ? read(store).sessions.map((s) => s.status) : [],
     },
