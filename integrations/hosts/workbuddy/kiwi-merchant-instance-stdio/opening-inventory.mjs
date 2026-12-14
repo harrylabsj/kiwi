@@ -56,7 +56,7 @@ export function managedApplication(stores, app) {
 
 // Only the original placeholder may be left out while counting existing stores.
 // A pending Catalog reference on its own is insufficient to exclude an app.
-export function createPlatformInventory({currentAccount, readPage, lookupCatalog, originalApplication}) {
+export function createPlatformInventory({currentAccount, readPage, lookupCatalog, originalApplication, readApplication}) {
   async function inspect(requireApplication) {
     const accountScope = await currentAccount();
     const stores = await accountApplications(readPage, accountScope);
@@ -88,7 +88,30 @@ export function createPlatformInventory({currentAccount, readPage, lookupCatalog
         ...(catalog ? {catalog} : {})},
     };
   }
+  // Only for a previously submitted application. Never supply a store count
+  // from this path. Look up the live record on every call, even after restart.
+  async function submitted() {
+    const accountScope = await currentAccount();
+    const app = structuredClone(await originalApplication());
+    check(digest(accountScope) && app?.accountScope === accountScope && id(app.appId) &&
+      origin(app.origin) && digest(app.openingRef) && typeof app.newStore === "boolean" && app.canManage === true);
+    const result = await readApplication(Object.freeze({accountScope, appId:app.appId}));
+    check(result?.scope === "application" && result.accountScope === accountScope &&
+      result.openingMatches === 1 && result.item?.accountScope === accountScope &&
+      result.item.canManage === true && result.item.kind === (app.newStore ? "reserved" : "merchant"));
+    managedApplication([result.item], app);
+    if (app.newStore) {
+      const catalog = await lookupCatalog();
+      check(catalog?.accountScope === accountScope && catalog.account?.email_verified === true &&
+        id(catalog.account.merchant_id) && catalog.catalog_store_state === "pending" &&
+        catalog.opening_ref === app.openingRef);
+    }
+    check(await currentAccount() === accountScope);
+    return {accountScope, appId:app.appId, origin:app.origin, openingRef:app.openingRef,
+      newStore:app.newStore, persistentStorage:app.persistentStorage, a2a:app.a2a};
+  }
   return {
+    ...(typeof readApplication === "function" ? {verifiedSubmittedApplication:submitted} : {}),
     verifiedAccountStores: () => inspect(false),
     verifiedApplication: () => inspect(true),
   };

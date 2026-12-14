@@ -157,3 +157,61 @@ test("a late signature is discarded when the owner, original application or runt
   f.source.sign=bytes=>sign(null,bytes,generateKeyPairSync("ed25519").privateKey);
   await assert.rejects(createInstallationAttestor(f.source)(),/INSTALLATION_NOT_VERIFIED/);
 });
+
+test("a fresh application lookup cannot stand in for an account-wide search",async()=>{
+  const f=installed();
+  let reads=0;
+  f.source.readApplication=async query=>{
+    reads++;
+    assert.deepEqual(query,{accountScope,appId});
+    assert.ok(Object.isFrozen(query));
+    return {scope:"application",accountScope,openingMatches:1,item:{...f.row}};
+  };
+  const api=createPlatformInventory(f.source);
+  const original=await api.verifiedSubmittedApplication();
+  assert.equal(original.openingRef,openingRef);
+  assert.equal(original.storeInventory,undefined);
+  assert.equal(f.calls.pages,0);
+  assert.equal((await createOpeningHost({verifiedAccountStores:api.verifiedSubmittedApplication})
+    .checkAccount()).code,"ACCOUNT_STORES_UNVERIFIED");
+  assert.equal((await createOpeningHost(api).checkAccount()).code,"EXISTING_STORE");
+  assert.equal(f.calls.pages,2);
+  assert.equal(reads,2);
+  f.row.canManage=false;
+  await assert.rejects(api.verifiedSubmittedApplication(),/ACCOUNT_STORES_UNVERIFIED/);
+  assert.equal(reads,3);
+  assert.equal(f.calls.pages,2);
+});
+
+test("a scoped lookup stops on partial, stale or cross-account evidence and never retries via pages",async()=>{
+  for (const mutate of [
+    (f,r)=>{r.openingMatches=0;}, (f,r)=>{r.openingMatches=2;},
+    (f,r)=>{delete r.openingMatches;},(f,r)=>{r.scope="task";},
+    (f,r)=>{r.accountScope=hash("other");},(f,r)=>{r.item.accountScope=hash("other");},
+    (f,r)=>{r.item.openingRef=hash("replaced");},(f,r)=>{r.item.canManage=false;},
+    (f,r)=>{r.item.origin="https://another.app.workbuddy.host";},
+    (f,r)=>{r.item.kind="reserved";},(f,r)=>{r.item.appId="another";},
+    f=>{f.app.canManage=false;},f=>{f.app.openingRef=undefined;},
+    f=>{let n=0;f.source.currentAccount=async()=>++n===1?accountScope:hash("switched");},
+  ]) {
+    const f=installed();
+    const row={scope:"application",accountScope,openingMatches:1,item:{...f.row}};
+    mutate(f,row);
+    f.source.readApplication=async()=>row;
+    await assert.rejects(createPlatformInventory(f.source).verifiedSubmittedApplication(),/ACCOUNT_STORES_UNVERIFIED/);
+    assert.equal(f.calls.pages,0);
+  }
+});
+
+test("a submitted but still reserved application needs the same pending Catalog request",async()=>{
+  const f=fixture();
+  f.source.readApplication=async()=>({scope:"application",accountScope,openingMatches:1,item:{...f.row}});
+  const api=createPlatformInventory(f.source);
+  assert.equal((await api.verifiedSubmittedApplication()).newStore,true);
+  f.catalog.opening_ref=hash("different");
+  await assert.rejects(api.verifiedSubmittedApplication(),/ACCOUNT_STORES_UNVERIFIED/);
+  f.catalog.opening_ref=openingRef;
+  f.catalog.catalog_store_state="history";
+  await assert.rejects(api.verifiedSubmittedApplication(),/ACCOUNT_STORES_UNVERIFIED/);
+  assert.equal(f.calls.pages,0);
+});

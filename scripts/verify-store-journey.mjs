@@ -1391,6 +1391,10 @@ async function run() {
     presentations = 0;
   const recheckOwner = process.argv.includes("--owner-recheck");
   const changeAtDispatch = process.argv.includes("--change-at-dispatch");
+  const revokeAtDispatch = process.argv.includes("--revoke-at-dispatch");
+  let managementLost = false;
+  if (revokeAtDispatch) assert.ok(managed && inline && !onlyStore && !recheckOwner && !changeAtDispatch &&
+    !switchAtReturn && !lostFirstReceipt && !cancelBeforePublish);
   if (changeAtDispatch) assert.ok(inline && !recheckOwner && !switchAtReturn && !lostFirstReceipt);
   const originalAccount = host.app.accountScope;
   const differentAccount = "sha256:" + "d".repeat(64);
@@ -1517,11 +1521,15 @@ async function run() {
       stdio: ["ignore", "pipe", "ignore", "pipe", "ipc"],
       timeout: 125000,
     });
-    if (recheckOwner || changeAtDispatch)
+    if (recheckOwner || changeAtDispatch || revokeAtDispatch)
       adapter.on("message", (message) => {
         if (message.kind === "kiwi.check") {
           assert.deepEqual(Object.keys(message).sort(), ["kind", "nonce", "stage"]);
           ownerChecks.push(message.stage);
+          if (revokeAtDispatch && message.stage === "dispatch" && !managementLost) {
+            managementLost = true;
+            platform.setManagement(false);
+          }
           // The selected sheet has been parsed. Replace it before the host
           // replies to the last private owner challenge.
           if (changeAtDispatch && message.stage === "dispatch") {
@@ -1932,6 +1940,26 @@ async function run() {
   }
   let result = await (inline ? launch : next());
   assert.equal((await closed)[0], 0);
+  if (revokeAtDispatch) {
+    assert.equal(managementLost,true);
+    assert.deepEqual(ownerChecks,["bind","dispatch"]);
+    assert.deepEqual(result,{status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
+    assert.equal(existsSync(join(desktop,"first-excel.enc")),true);
+    assert.equal(existsSync(join(desktop,"recent-excel.enc")),false);
+    assert.equal(counts().listing,0);
+    assert.equal(read(join(state,"products.json")).products.length,0);
+    assert.deepEqual(await host.open().resumeStore(),{status:"blocked",code:"CHECK_ORIGINAL_OPENING"});
+    assert.equal(counts().listing,0);
+    console.log("PASS fresh management denial held the original worksheet before dispatch and on retry");
+    platform.setManagement(true);
+    result = await host.open().resumeStore();
+    assert.equal(result.publication?.status,"succeeded");
+    assert.equal(credentialStores,1);
+    assert.equal(presentations,1);
+    assert.equal(host.publications.length,1);
+    assert.equal(counts().listing,1);
+    console.log("PASS management restored on original app, same selection published once");
+  }
   if (switchAtReturn) {
     assert.deepEqual(result, {status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
     assert.deepEqual(counts(), { device:1, binding:1, card:1, listing:1 });
@@ -2749,7 +2777,9 @@ async function run() {
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       ...(resumePreparation ? { prepared_host_exited:true, original_preparation_recovered:true,
         credential_stores:credentialStores, same_deployment_digest:true, reservations:1 } : {}),
-      one_call: !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(revokeAtDispatch ? {management_loss_held:true,blocked_retry:true,original_selection_restored:true,
+        listings_while_revoked:0,credential_stores:credentialStores} : {}),
+      one_call: !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
