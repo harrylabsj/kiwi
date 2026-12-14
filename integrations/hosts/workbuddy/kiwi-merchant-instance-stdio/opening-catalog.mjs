@@ -82,6 +82,13 @@ export function catalogSession(settings) {
       check(fresh.status === "awaiting_deployment");
       pinned = { key, draft, id: view.opening_id, digest: view.intent_digest };
     },
+    async verifyPublishedDeployment(scope, openingRef, deploymentRef) {
+      check(scope === accountScope && validDigest(openingRef) && validDigest(deploymentRef));
+      // An owner read is never permission to deploy, issue a grant or create a new shop.
+      const view = await call(requestKey(), "current");
+      check(view.status === "published" && view.deployment_ref === deploymentRef &&
+        hash(["kiwi.opening-resume.v1", merchantId, view.opening_id, view.intent_digest]) === openingRef);
+    },
     async verified(verified) {
       check(pinned && matchAccount(verified).catalog_store_state === "pending");
       const { key, draft, id, digest } = pinned;

@@ -1535,6 +1535,13 @@ async function run() {
   const recheckOwner = process.argv.includes("--owner-recheck");
   const changeAtDispatch = process.argv.includes("--change-at-dispatch");
   const revokeAtDispatch = process.argv.includes("--revoke-at-dispatch");
+  const redeployAtReturn = process.argv.includes("--redeploy-at-return");
+  const redeployAtDispatch = process.argv.includes("--redeploy-at-dispatch");
+  let priorInstallation;
+  if (redeployAtReturn) assert.ok(managed && inline && !onlyStore && !recheckOwner && !changeAtDispatch &&
+    !switchAtReturn && !lostFirstReceipt && !cancelBeforePublish && !revokeAtDispatch && !redeployAtDispatch);
+  if (redeployAtDispatch) assert.ok(managed && inline && !onlyStore && !recheckOwner && !changeAtDispatch &&
+    !switchAtReturn && !lostFirstReceipt && !cancelBeforePublish && !revokeAtDispatch);
   let managementLost = false;
   if (revokeAtDispatch) assert.ok(managed && inline && !onlyStore && !recheckOwner && !changeAtDispatch &&
     !switchAtReturn && !lostFirstReceipt && !cancelBeforePublish);
@@ -1664,11 +1671,17 @@ async function run() {
       stdio: ["ignore", "pipe", "ignore", "pipe", "ipc"],
       timeout: 125000,
     });
-    if (recheckOwner || changeAtDispatch || revokeAtDispatch)
+    if (recheckOwner || changeAtDispatch || revokeAtDispatch || redeployAtDispatch)
       adapter.on("message", (message) => {
         if (message.kind === "kiwi.check") {
           assert.deepEqual(Object.keys(message).sort(), ["kind", "nonce", "stage"]);
           ownerChecks.push(message.stage);
+          if (redeployAtDispatch && message.stage === "dispatch" && !priorInstallation) {
+            priorInstallation = structuredClone(host.deployed);
+            assert.ok(priorInstallation.deploymentId);
+            host.deployed.deploymentId = "replacement-same-app-same-build";
+            assert.deepEqual({...host.deployed,deploymentId:priorInstallation.deploymentId},priorInstallation);
+          }
           if (revokeAtDispatch && message.stage === "dispatch" && !managementLost) {
             managementLost = true;
             platform.setManagement(false);
@@ -1688,6 +1701,12 @@ async function run() {
       });
     closed = once(adapter, "close");
     if (!inline) output = createInterface({ input: adapter.stdout })[Symbol.asyncIterator]();
+    if (redeployAtReturn && presentations === 0) adapter.once("exit", () => {
+      priorInstallation=structuredClone(host.deployed);
+      assert.ok(priorInstallation.deploymentId);
+      host.deployed.deploymentId="replacement-at-receipt";
+      assert.deepEqual({...host.deployed,deploymentId:priorInstallation.deploymentId},priorInstallation);
+    });
     if (switchAtReturn && presentations === 0)
       adapter.once("exit", () => { host.app.accountScope = differentAccount; });
     return adapter;
@@ -2113,6 +2132,36 @@ async function run() {
   }
   let result = await (inline ? launch : next());
   assert.equal((await closed)[0], 0);
+  if (redeployAtDispatch) {
+    assert.ok(priorInstallation);
+    assert.deepEqual(ownerChecks,["bind","dispatch"]);
+    assert.deepEqual(result,{status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
+    const unchanged=()=>{
+      assert.equal(existsSync(join(desktop,"first-excel.enc")),true);
+      assert.equal(existsSync(join(desktop,"recent-excel.enc")),false);
+      assert.equal(read(join(state,"products.json")).products.length,0);
+      assert.equal(counts().listing,0);
+      assert.equal(credentialStores,1);
+      assert.equal(host.publications.length,1);
+    };
+    unchanged();
+    // The new host sees the replacement from its first read. Only Catalog
+    // still has the trusted original deployment, not this process's memory.
+    const held = await host.open().resumeStore();
+    assert.notEqual(held.publication?.status,"succeeded");
+    assert.ok(held.status==="blocked" || held.status==="unverified" ||
+      held.publication?.status==="blocked", "changed deployment must be held");
+    unchanged();
+    console.log("PASS replacement deployment with unchanged URL and bytes held across a fresh host");
+    Object.assign(host.deployed,priorInstallation);
+    result = await host.open().resumeStore();
+    assert.equal(result.publication?.status,"succeeded");
+    assert.equal(counts().listing,1);
+    assert.equal(credentialStores,1);
+    assert.equal(presentations,1);
+    assert.equal(host.publications.length,1);
+    console.log("PASS restored original deployment consumed only the original selection");
+  }
   if (revokeAtDispatch) {
     assert.equal(managementLost,true);
     assert.deepEqual(ownerChecks,["bind","dispatch"]);
@@ -2132,6 +2181,22 @@ async function run() {
     assert.equal(host.publications.length,1);
     assert.equal(counts().listing,1);
     console.log("PASS management restored on original app, same selection published once");
+  }
+  if (redeployAtReturn) {
+    assert.ok(priorInstallation);
+    assert.deepEqual(result,{status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
+    assert.equal(counts().listing,1);
+    const retry=await host.open().resumeStore();
+    assert.deepEqual(retry,{status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
+    assert.equal(counts().listing,1);
+    console.log("PASS same-byte replacement received no receipt before or after host restart");
+    Object.assign(host.deployed,priorInstallation);
+    result = await host.open().resumeStore();
+    assert.equal(result.publication?.local_replay,true);
+    assert.equal(counts().listing,1);
+    assert.equal(presentations,1);
+    assert.equal(host.publications.length,1);
+    console.log("PASS original deployment recovered the previously submitted receipt without another publication");
   }
   if (switchAtReturn) {
     assert.deepEqual(result, {status:"unverified",code:"CHECK_ORIGINAL_OPENING"});
@@ -2953,7 +3018,11 @@ async function run() {
         credential_stores:credentialStores, same_deployment_digest:true, reservations:1 } : {}),
       ...(revokeAtDispatch ? {management_loss_held:true,blocked_retry:true,original_selection_restored:true,
         listings_while_revoked:0,credential_stores:credentialStores} : {}),
-      one_call: !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(redeployAtDispatch ? {replacement_held:true, fresh_host_held:true, unchanged_application_bytes:true,
+        listings_while_replaced:0, original_selection_restored:true, credential_stores:credentialStores} : {}),
+      ...(redeployAtReturn ? {receipt_held_for_replacement:true, fresh_host_held:true,
+        original_receipt_recovered:true, unchanged_application_bytes:true, additional_listings:0} : {}),
+      one_call: !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),

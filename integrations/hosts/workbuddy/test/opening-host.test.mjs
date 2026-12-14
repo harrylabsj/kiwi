@@ -1671,3 +1671,63 @@ test("a legacy submission without an application pin always uses the complete pr
   assert.equal(f.publications.length,1);
   assert.equal(readFileSync(file,"utf8"),before);
 });
+
+test("the original Catalog deployment comparison requires a fresh owner read for the exact application",async()=>{
+  const {catalogSession} = await import("../kiwi-merchant-instance-stdio/opening-catalog.mjs");
+  const digest=v=>"sha256:"+createHash("sha256").update(JSON.stringify(v)).digest("hex");
+  const {f,settings,catalog,input,read}=await catalogReviewFixture();
+  await f.open().openCatalogStore(input);
+  const view=read();
+  const ref=catalog.opening_ref;
+  const proof=digest(["kiwi.opening-deployment.v1",ref,f.app.appId,f.app.origin,"deploy-1",1,1,digest("program")]);
+  let calls=0;
+  const transport=settings.ownerFetch;
+  settings.ownerFetch=async (url,options)=>{
+    assert.equal(options.method,"GET");
+    assert.ok(url.endsWith("/store-openings/current"));
+    calls++;
+    return transport(url,options);
+  };
+  const verify=()=>catalogSession(settings).verifyPublishedDeployment(settings.accountScope,ref,proof);
+  await assert.rejects(verify());
+  view.status="published";
+  await assert.rejects(verify());
+  view.deployment_ref=proof;
+  await verify();
+  for(const change of [{status:"bound"},{status:"canceled"},{status:"needs_review"},
+    {merchant_id:"another"},{request_ref:digest("other")},{intent_digest:digest("changed")},
+    {opening_id:"opn_"+"x".repeat(32)},{deployment_ref:digest("new instance")}]){
+    const old={...view};
+    Object.assign(view,change);
+    await assert.rejects(verify());
+    Object.assign(view,old);
+  }
+  assert.equal(calls,11);
+  await assert.rejects(catalogSession(settings).verifyPublishedDeployment(digest("another account"),ref,proof));
+  assert.equal(calls,11);
+});
+
+test("a submitted Catalog operation cannot omit live deployment identity or resume without the owner bridge",async()=>{
+  const {f,input}=await interruptedPreparation();
+  let started=0;
+  f.providers.startAdapter=()=>{started++;throw Error("not expected");};
+  const result=await f.open().openCatalogStore(input);
+  assert.equal(result.code,"DEPLOYMENT_NOT_VERIFIED");
+  assert.equal(f.publications.length,1);
+  const file=join(f.privateDir,"opening","submitted.json");
+  const original=readFileSync(file,"utf8");
+  assert.equal(JSON.parse(original).catalogDeployment,true);
+  for(const bad of [
+    {deploymentId:""},{deploymentId:"invalid/id"},{generation:0},{generation:true},
+    {serviceEpoch:-1},{serviceEpoch:1.5},{serviceEpoch:Number.MAX_SAFE_INTEGER+1},
+  ]){
+    f.providers.verifiedDeployment=async()=>({...f.deployed,deploymentId:"deploy-1",generation:1,serviceEpoch:1,...bad});
+    assert.equal((await f.open().resumeStore()).code,"DEPLOYMENT_NOT_VERIFIED");
+  }
+  delete f.providers.catalogOpening;
+  f.providers.verifiedDeployment=async()=>({...f.deployed,deploymentId:"deploy-1",generation:1,serviceEpoch:1});
+  assert.equal((await f.open().resumeStore()).code,"CHECK_ORIGINAL_OPENING");
+  assert.equal(started,0);
+  assert.equal(readFileSync(file,"utf8"),original);
+  assert.equal(f.publications.length,1);
+});
