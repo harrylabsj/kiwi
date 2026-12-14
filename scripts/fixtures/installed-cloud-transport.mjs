@@ -63,9 +63,9 @@ globalThis.fetch = async (input, init = {}) => {
   });
 };
 
-// The deployed buyer search uses a separate transport (not global fetch).
-// Only the reserved mock Catalog's public listing search goes to the same
-// loopback ASGI service. Keep the real search, matching and receipt logic.
+// Installed buyer checks use a separate transport. Route only public search
+// and the synthetic store's inquiry check/relay to the local Catalog. Preserve
+// the original signed request bytes and let Catalog decide availability.
 assert.equal(JSON.parse(readFileSync("build-manifest.json", "utf8")).local_test_only, true);
 const network = pathToFileURL(join(process.cwd(), "app/merchant-gateway/pinned-fetch.js"));
 const actual = await import(network.href);
@@ -77,8 +77,14 @@ mock.module(network, {
       async (input, init = {}) => {
         const target = new URL(String(input));
         assert.equal(target.origin, "https://catalog.example");
-        assert.equal(target.pathname, "/v1/listings/search");
-        assert.equal(init.method ?? "GET", "GET");
+        const method = init.method ?? "GET";
+        if (target.pathname === "/v1/listings/search") {
+          assert.equal(method, "GET");
+        } else {
+          assert.match(target.pathname, /^\/v1\/agents\/cagt_[A-Za-z0-9_-]{1,123}\/public-inquiry$/);
+          assert.equal(target.search, "");
+          assert.ok(method === "GET" || method === "POST");
+        }
         return globalThis.fetch(target, init);
       },
   },
