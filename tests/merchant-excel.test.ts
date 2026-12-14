@@ -35,6 +35,26 @@ function workbook() {
   return { dir, file };
 }
 describe("WorkBuddy Excel 桌面入口", () => {
+  it.each([
+    ["商品名", ["price"]],
+    ["单价", ["title"]],
+    ["库存", ["title", "price"]],
+  ] as const)("表头只有%s和私有列时，只报告缺失的标准字段", (header, missing) => {
+    const { dir, file } = workbook();
+    const csv = join(dir, "商品.csv");
+    writeFileSync(csv, header + ",内部标记\n12,私有内容");
+    writeFileSync(file, singleSheetXlsx("商品", '<worksheet><sheetData><row r="1">' +
+      '<c r="A1" t="inlineStr"><is><t>' + header + '</t></is></c>' +
+      '<c r="B1" t="inlineStr"><is><t>内部标记</t></is></c></row>' +
+      '<row r="2"><c r="A2"><v>12</v></c><c r="B2" t="inlineStr"><is><t>私有内容</t></is></c></row>' +
+      '</sheetData></worksheet>'));
+    for (const path of [file, csv]) {
+      expect(checkSelectedWorkbook(path)).toEqual({
+        status: "invalid", code: "MISSING_COLUMN", missing_fields: missing,
+        local_only: true, uploaded: false, store_checked: false,
+      });
+    }
+  });
   it("仅检查不联网，不回显价格、商品名、私有列或本机路径，保留真实行号",()=>{
     const {file}=workbook();
     const network=vi.spyOn(globalThis,"fetch");

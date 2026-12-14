@@ -2,6 +2,7 @@
 // Only platform allocation, release provenance, account consent and issuance
 // are simulated. No pre-seeding of Runtime identity, bindings, products or grants.
 import assert from "node:assert/strict";
+import { verifyConversationEntry } from "./fixtures/conversation-entry.mjs";
 import { browserEntry } from "./fixtures/owner-browser.mjs";
 import { spawn, fork, execFile, spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
@@ -674,10 +675,7 @@ async function assertConversationEntry(cookie) {
     cookie ? 200 : 401,
   );
   assert.equal((await local(base + "/merchant/trusted/register")).status, 200);
-  const login = await local(base + "/admin/login?next=%2Fmerchant%2F");
-  const html = await login.text();
-  assert.doesNotMatch(html, /工作台|href="\/merchant\/"/);
-  assert.match(html, /name="next" value="\/"/);
+  await verifyConversationEntry((route) => local(base + route, { headers }));
   entryChecks++;
 }
 async function start() {
@@ -1387,6 +1385,7 @@ async function run() {
   const useForm = direct || process.argv.includes("--excel-form");
   let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
   const providers = {};
+  let openingPosts = 0;
   if (managed) {
     assert.ok(process.argv.includes("--preflight"));
     providers.catalogOpening = {
@@ -1399,6 +1398,7 @@ async function run() {
         const path = new URL(url).pathname;
         assert.ok(init.method === "GET" || (init.method === "POST" && path === "/v1/accounts/store-openings"));
         assert.doesNotMatch(init.body ?? "", /私有采购|禁止上传|春季|private-local|12\.73|worksheet/);
+        if (init.method === "POST") openingPosts++;
         const result = await ownerAccount.protectedRequest(init.method, path, init.body && JSON.parse(init.body));
         return Response.json(result);
       },
@@ -1484,6 +1484,24 @@ async function run() {
         allocated.resolve({status:"ready_for_reservation", uploaded:false});
         return prepared.promise;
       };
+      if (multiSheet && !onlyStore) {
+        const incomplete = join(root, "private-local-incomplete.xlsx");
+        writeFileSync(incomplete, namedWorkbook(worksheet,
+          '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c>' +
+          '<c r="B1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4">' +
+          '<c r="A4" t="inlineStr"><is><t>禁止上传</t></is></c><c r="B4"><v>12.73</v></c>' +
+          '</row></sheetData></worksheet>'));
+        const invalid = await host.openCatalogStore({ ...requestedStore, workbook: incomplete });
+        assert.deepEqual(invalid, {
+          local_only: true, uploaded: false, store_checked: false,
+          status: "invalid", code: "MISSING_COLUMN", missing_fields: ["price"],
+        });
+        assert.equal(openingPosts, 0);
+        assert.equal(reviewCount, 0);
+        assert.equal(reservedRef, undefined);
+        assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+        console.log("PASS missing price in selected sheet stopped before intent, review and reservation");
+      }
       if (resumeReview) {
         await interruptReview(providers, requestedStore);
         assert.equal(reviewCount, 1);

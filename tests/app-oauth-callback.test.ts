@@ -32,12 +32,14 @@ import { testProfile } from "./helpers.js";
 const T0 = "2026-08-05T12:00:00+08:00";
 
 describe("应用级回调判定（纯函数）", () => {
-  it("code 回跳 → 200 授权完成；code/state 绝不回显", () => {
+  it("code 回跳 → 200 收到回调；code/state 绝不回显", () => {
     const result = handleAppOAuthCallback(
       new URLSearchParams("code=SECRET-CODE-123&state=state-xyz"),
     );
     expect(result.status).toBe(200);
-    expect(result.html).toContain("授权完成");
+    expect(result.html).toContain("已收到应用授权回调");
+    expect(result.html).toContain("请返回 WorkBuddy 查询开店进度");
+    expect(result.html).not.toMatch(/授权完成|工作台|<form|href=/);
     expect(result.html).not.toContain("SECRET-CODE-123");
     expect(result.html).not.toContain("state-xyz");
     expect(result.log).toEqual({
@@ -57,6 +59,17 @@ describe("应用级回调判定（纯函数）", () => {
     // error_description 是平台可控自由文本，一律不回显。
     expect(result.html).not.toContain("用户拒绝");
     expect(result.log.error).toBe("access_denied");
+  });
+
+  it("错误回调优先，错误码与任一授权码或状态值相同时不展示或记录", () => {
+    for (const field of ["code", "state"]) {
+      const query = new URLSearchParams("code=first-code&state=first-state&error=private-value");
+      query.append(field, "private-value");
+      const result = handleAppOAuthCallback(query);
+      expect(result.html).toContain("授权未完成");
+      expect(result.html).not.toMatch(/private-value|工作台|已收到应用授权回调/);
+      expect(result.log.error).toBeUndefined();
+    }
   });
 
   it("非安全形状的 error 不回显、不入日志", () => {
@@ -166,12 +179,12 @@ describe("应用级回调端点（merchant http handler 面）", () => {
     return `http://127.0.0.1:${port}`;
   }
 
-  it("code 回跳 → 200 授权完成；日志留痕且无 code 值", async () => {
+  it("code 回跳 → 200 收到回调；日志留痕且无 code 值", async () => {
     const base = await startHandlerStack({ withOauth: true });
     const res = await fetch(`${base}/oauth/callback?code=SECRET-CODE-42&state=st`);
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain("授权完成");
+    expect(html).toContain("已收到应用授权回调");
     expect(html).not.toContain("SECRET-CODE-42");
     expect(res.headers.get("cache-control")).toContain("no-store");
     const logged = stderrChunks.join("");
