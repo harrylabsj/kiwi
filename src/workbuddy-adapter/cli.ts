@@ -31,7 +31,7 @@ import { runStaffRehearsal } from "./staff-check.js";
 import {runPublicInquiry} from "./public-inquiry.js";
 import {runReception} from "./reception.js";
 import { EndpointUnverified,readStoreEndpoint,verifySavedEndpoint,type StoreEndpoint } from "./recovery-proof.js";
-import {openLocalPage} from "./owner-browser.js";
+import {explicitDenial,openLocalPage,ownerOutcome} from "./owner-browser.js";
 import {findStore} from "./find-store.js";
 import {createRecoveryFlow,RecoveryError} from "./recovery.js";
 import { runChannels } from "./channels.js";
@@ -859,7 +859,7 @@ export async function startSetupServer(
   extension?:ScopeExtension,
   recovery?:ReturnType<typeof createRecoveryFlow>,
   workbook?:ExistingWorkbook,
-): Promise<{ origin: string; close: () => Promise<void>; link?:string; completion?:Promise<Record<string,unknown>> }> {
+): Promise<{ origin: string; close: () => Promise<void>; entryVisited?:()=>boolean; link?:string; completion?:Promise<Record<string,unknown>> }> {
   const paths = pathsFor(dataDir);
   ensureDir(dataDir);
   const requestedScopes=extension?.scopes??[...OPENING_SCOPES];
@@ -968,7 +968,7 @@ export async function startSetupServer(
         response.setHeader("content-security-policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
         if(!currentOpening()){
           response.once("finish",()=>finish({status:"blocked",code:recovery?"RECOVERY_EXPIRED":"OPENING_EXPIRED"}));
-          response.writeHead(410).end("expired");return;
+          response.writeHead(410,{"content-type":"text/plain; charset=utf-8"}).end(ownerOutcome(recovery?"RECOVERY_EXPIRED":"OPENING_EXPIRED"));return;
         }
         const initial=request.method==="GET"&&request.url===linkPath&&!started;
         if(initial&&recovery){
@@ -1232,8 +1232,9 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
         const code = url.searchParams.get("code") ?? "";
         if (url.searchParams.get("error") !== null || code === "") {
           if(opening) {
-            response.once("finish",()=>finish({status:"blocked",code:"AUTHORIZATION_DENIED"}));
-            response.writeHead(400,{"content-type":"text/plain; charset=utf-8"}).end("未授权，原店保持不变。可返回 WorkBuddy。");
+            const reason=explicitDenial(url.searchParams)?"AUTHORIZATION_DENIED":"CHECK_ORIGINAL_STORE";
+            response.once("finish",()=>finish({status:"blocked",code:reason}));
+            response.writeHead(400,{"content-type":"text/plain; charset=utf-8"}).end(ownerOutcome(reason));
             return;
           }
           response.writeHead(400, { "content-type": "text/html; charset=utf-8" });
@@ -1384,8 +1385,12 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
         // verified. Never send a newly issued token to that address again.
         if (!(error instanceof EndpointUnverified) && !(recovery && error instanceof RecoveryError && error.code === "ORIGINAL_ENDPOINT_UNVERIFIED"))
           await discard?.();
-        response.once("finish",()=>finish({status:"blocked",code:error instanceof OpeningRuntimeMismatch?"OPENING_RUNTIME_MISMATCH":error instanceof EndpointUnverified?"ORIGINAL_ENDPOINT_UNVERIFIED":error instanceof OpeningContextChanged?"OWNER_CONTEXT_UNVERIFIED":error instanceof RecoveryError?error.code:"CHECK_ORIGINAL_STORE"}));
-        response.writeHead(400,{"content-type":"text/plain; charset=utf-8"}).end("未能核对原店，请回到 WorkBuddy。");
+        const reason=error instanceof OpeningRuntimeMismatch?"OPENING_RUNTIME_MISMATCH":
+          error instanceof EndpointUnverified?"ORIGINAL_ENDPOINT_UNVERIFIED":
+          error instanceof OpeningContextChanged?"OWNER_CONTEXT_UNVERIFIED":
+          error instanceof RecoveryError?error.code:"CHECK_ORIGINAL_STORE";
+        response.once("finish",()=>finish({status:"blocked",code:reason}));
+        response.writeHead(400,{"content-type":"text/plain; charset=utf-8"}).end(ownerOutcome(reason));
         return;
       }
       response.writeHead(400).end("绑定失败（已收敛）");
@@ -1429,7 +1434,7 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
   }
   return {
     origin,
-    ...(opening||recovery?{link:origin+linkPath,completion:workbook?completion.then(afterConsent):completion}:{}),
+    ...(opening||recovery?{entryVisited:()=>started,link:origin+linkPath,completion:workbook?completion.then(afterConsent):completion}:{}),
     close: async () => {
       await new Promise<void>((resolve) => {
         closed=true;
@@ -1754,7 +1759,7 @@ async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extensi
     try {
       await openLocalPage(session.link, "open");
     } catch {
-      return {status:"blocked",code:"LOCAL_BROWSER_REQUIRED"};
+      if (!session.entryVisited?.()) return {status:"blocked",code:"LOCAL_BROWSER_REQUIRED"};
     }
     process.stdout.write(JSON.stringify({status:"awaiting_owner",browser_opened:true})+"\n");
     return await session.completion;

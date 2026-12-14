@@ -1,3 +1,4 @@
+import { explicitDenial } from "./owner-browser.js";
 import { CloudCardSource } from "../discovery/catalog-source/cloud-card.js";
 import {
   OFFICIAL_CATALOG_ORIGIN,
@@ -209,7 +210,7 @@ export function createCatalogSession() {
       pending = false;
       const codes = callback.searchParams.getAll("code");
       if (callback.searchParams.has("error") || codes.length !== 1 || !codes[0])
-        throw new RecoveryError("AUTHORIZATION_DENIED");
+        throw new RecoveryError(explicitDenial(callback.searchParams) ? "AUTHORIZATION_DENIED" : "ORIGINAL_STORE_UNVERIFIED");
       const result = await exchangeAdapterCode({
         binding: gateway,
         metadata,
