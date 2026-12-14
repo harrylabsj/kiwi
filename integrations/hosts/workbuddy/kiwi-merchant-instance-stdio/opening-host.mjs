@@ -337,7 +337,7 @@ export function createOpeningHost(host) {
       let raw = await accountEvidence();
       const catalogAccount = requireNewStore(raw, Boolean(center && withReview));
       let account = { accountScope: raw.accountScope, catalogAccount, confirmedOpening: raw.confirmedOpening };
-      let digest, rows, visibleSheet;
+      let digest, rows, visibleSheet, recheckWorkbook;
       if (input.workbook) {
         const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
         const inspection = inspectOpeningWorkbook(input.workbook, input.worksheet);
@@ -348,17 +348,23 @@ export function createOpeningHost(host) {
         if (input.worksheet !== undefined)
           requireMatch(Number.isSafeInteger(visibleSheet) && visibleSheet > 0 && visibleSheet <= 128, "CHECK_FILE");
         requireMatch(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "CHECK_FILE");
+        recheckWorkbook = () => {
+          const fresh = inspectOpeningWorkbook(input.workbook, input.worksheet);
+          requireMatch(fresh.report.status === "checked" && fresh.digest === digest &&
+            fresh.visibleSheet === visibleSheet, "CHECK_FILE");
+        };
       }
       // Reject an incompatible cloud package before requesting owner consent.
       const { release } = await openingRelease();
-      if (fromSession) {
-        // Rechecking registry signatures can take time. Do not create an
-        // intent for a newly selected merchant or a now occupied account.
+      if (center || fromSession) {
+        // Both release providers can take time. Check the account and the
+        // selected file again before requesting a decision on the draft.
         requireMatch(center, "HOST_VERIFICATION_REQUIRED");
         const fresh = await accountEvidence();
         requireMatch(fresh.accountScope === account.accountScope &&
           requireNewStore(fresh, withReview) === catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
         raw = fresh;
+        recheckWorkbook?.();
       }
       if (center && !withReview) return { status: "ready_for_review", uploaded: false };
       if (center) {
@@ -367,13 +373,8 @@ export function createOpeningHost(host) {
         } : null, Boolean(prior));
         if (hold) throw new Hold(hold);
         account = await accountSnapshot(true);
-        // A long owner interaction may outlive the file that was checked.
-        if (input.workbook) {
-          const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
-          const fresh = inspectOpeningWorkbook(input.workbook, input.worksheet);
-          requireMatch(fresh.report.status === "checked" && fresh.digest === digest &&
-            fresh.visibleSheet === visibleSheet, "CHECK_FILE");
-        }
+        // Resuming a prepared directory does not call the reservation provider.
+        if (prior) recheckWorkbook?.();
       }
       if (account.confirmedOpening) {
         requireMatch(account.confirmedOpening.profile.name === input.storeName &&
@@ -395,6 +396,20 @@ export function createOpeningHost(host) {
           if (args.length) return { status: "blocked", code: "INVALID_OPENING_REQUEST" };
           if (used) return { status: "blocked", code: "CHECK_ORIGINAL_OPENING" };
           used = true;
+          if (center && !prior) {
+            const latest = await accountSnapshot(true);
+            matchReservation(reservation, latest);
+            // Keep the last file check synchronous and after all owner/account
+            // I/O. The provider must still enforce identity, fees and idempotency.
+            recheckWorkbook?.();
+            const { accountScope, confirmedOpening: view } = latest;
+            requireMatch(view.consent_expires_at * 1000 > Date.now(), "CHECK_ORIGINAL_OPENING");
+            const openingRef = hash(JSON.stringify([
+              "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
+            ]));
+            const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
+            requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
+          }
           return drive(input, false, reservation);
         },
       });
@@ -1359,13 +1374,6 @@ export function createOpeningHost(host) {
           "HOST_VERIFICATION_REQUIRED");
         const checked = await prepareRequest(request, true, [], prior);
         if (checked.status !== "ready_for_reservation") return checked;
-        if (prior) return checked.openReservedStore();
-        const { accountScope, confirmedOpening: view } = await accountSnapshot(true);
-        const openingRef = hash(JSON.stringify([
-          "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
-        ]));
-        const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
-        requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
         return checked.openReservedStore();
       });
     } finally {
