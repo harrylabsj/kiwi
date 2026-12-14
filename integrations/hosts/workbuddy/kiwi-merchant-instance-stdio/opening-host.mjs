@@ -708,6 +708,7 @@ export function createOpeningHost(host) {
           requireMatch(await host.storeCredential(target, password) === true, "OWNER_CUSTODY_REQUIRED");
           writeFileSync(record, bytes, writeOptions);
         }
+        if (session) session.preparedDigest = hash(bytes);
         return {
           status: "prepared",
           directory: out,
@@ -737,9 +738,9 @@ export function createOpeningHost(host) {
       );
       requireMatch(!record.catalogAccount || record.catalogAccount===app.catalogAccount,
         "ACCOUNT_STORES_UNVERIFIED");
-      if (session?.reservation?.prior) requireMatch(
-        hash(JSON.stringify(record)) === session.reservation.prior.digest, "CHECK_ORIGINAL_OPENING",
-      );
+      const preparedDigest = hash(JSON.stringify(record));
+      const expected = session?.reservation?.prior?.digest ?? session?.preparedDigest;
+      if (expected) requireMatch(preparedDigest === expected, "CHECK_ORIGINAL_OPENING");
       const claim = join(dir, "submitted.json"),
         directory = join(dir, "deployment");
       if (lstatSync(claim, { throwIfNoEntry: false })) {
@@ -775,9 +776,14 @@ export function createOpeningHost(host) {
       if (session) await session.check();
       const allowed = await host.authorizePublication(Object.freeze(request));
       requireMatch(allowed === true, "PUBLICATION_NOT_AUTHORIZED");
-      if (session) await session.check();
+      // Platform approval may outlive custody. Read its independent receipt
+      // before rechecking live application control and the original consent.
+      if (record.requireCustodyReceipt) await verifyCustodyReceipt(app, preparedDigest);
       const check = await current();
       requireMatch(check.app.catalogAccount === app.catalogAccount,"ACCOUNT_STORES_UNVERIFIED");
+      if (session?.reservation) matchReservation(session.reservation, check.app);
+      // Re-read the selected file after the final provider calls.
+      if (session) await session.check();
       requireMatch(
         check.dir === dir &&
           check.app.target === app.target &&
@@ -786,7 +792,7 @@ export function createOpeningHost(host) {
         "INSTALLATION_MISMATCH",
       );
       preparedConfig(directory, app, record.storeName);
-      const evidence = session ? { prepared: hash(JSON.stringify(record)) } : {};
+      const evidence = session ? { prepared: preparedDigest } : {};
       if (center && session?.intent.privateOwner) evidence.catalogDeployment = true;
       if (center && session?.intent.privateOwner && typeof host.verifiedSubmittedApplication === "function") {
         requireMatch(app.confirmedOpening && check.app.confirmedOpening, "CHECK_ORIGINAL_OPENING");
@@ -1117,13 +1123,16 @@ export function createOpeningHost(host) {
     requireMatch(!lstatSync(ready, { throwIfNoEntry: false }), "CHECK_ORIGINAL_OPENING");
     renameSync(join(dir, pendingCustody), ready);
   }
-  async function recoverCustody(app, dir, session, record) {
-    const expected = custodyReference(app, session.reservation.prior.digest);
+  async function verifyCustodyReceipt(app, preparedDigest) {
+    const expected = custodyReference(app, preparedDigest);
     let receipt;
     try { receipt = await host.readCredentialReceipt(); }
     catch { throw new Hold("OWNER_CUSTODY_REQUIRED"); }
     requireMatch(receipt?.status === "stored" && receipt.preparationRef === expected &&
       Object.keys(receipt).sort().join() === "preparationRef,status", "OWNER_CUSTODY_REQUIRED");
+  }
+  async function recoverCustody(app, dir, session, record) {
+    await verifyCustodyReceipt(app, session.reservation.prior.digest);
     // Reading the vault may involve an owner interaction. Recheck the same
     // consent, host workspace, private selection and deployment under the lease.
     const latest = await current();
