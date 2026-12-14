@@ -15,6 +15,7 @@ export function stagePackage(root: string): {
 };
 export function sourceHash(root: string, p: string): string;
 
+export function shippingFileArgs(argv?: readonly string[]): string[];
 export function sourceContract(root: string): unknown;
 export function assertSource(root: string): unknown;
 export function verifyTarball(
