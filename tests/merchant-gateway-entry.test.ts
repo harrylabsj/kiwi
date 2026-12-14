@@ -783,13 +783,13 @@ describe("商家连接器入口：连接与授权闭环", () => {
 });
 
 describe("应用级 OAuth 回调（GET /oauth/callback，开放平台 → 应用链路）", () => {
-  it("code 回跳 → 200 授权完成页，code 值绝不回显；error 回跳显示净化错误码", async () => {
+  it("code 回跳 → 200 应用回调页，code 值绝不回显；error 回跳显示净化错误码", async () => {
     const stack = await startEntry();
     const ok = await fetch(`${stack.issuer}/oauth/callback?code=SECRET-CODE-77&state=xyz`);
     expect(ok.status).toBe(200);
     const okHtml = await ok.text();
-    expect(okHtml).toContain("授权完成");
-    expect(okHtml).not.toContain("SECRET-CODE-77");
+    expect(okHtml).toContain("已收到应用授权回调");
+    expect(okHtml).not.toMatch(/授权完成|工作台|SECRET-CODE-77/);
     expect(ok.headers.get("cache-control")).toContain("no-store");
 
     const denied = await fetch(`${stack.issuer}/oauth/callback?error=access_denied`);

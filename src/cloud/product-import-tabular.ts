@@ -74,6 +74,13 @@ export class TabularImportError extends Error {
   }
 }
 
+/** Only these canonical field names may be reported outside the reader. */
+export class MissingPublicationColumns extends TabularImportError {
+  constructor(readonly missing: readonly ("title" | "price")[]) {
+    super("MISSING_COLUMN", "至少需要商品名和单价。");
+  }
+}
+
 // ── 列定义：字段、中文表头、别名 ───────────────────────────────────────
 
 export type TabularField =
@@ -906,9 +913,8 @@ function mapPublicationSheet({ rows, nonTextCells, rowNumbers }: {
     fields.push(field);
     columns.push(index);
   }
-  if (!fields.includes("title") || !fields.includes("price")) {
-    throw new TabularImportError("MISSING_COLUMN", "至少需要商品名和单价。");
-  }
+  const missing = (["title", "price"] as const).filter((field) => !fields.includes(field));
+  if (missing.length) throw new MissingPublicationColumns(missing);
   const body = rows.slice(1).map((row, i) => columns.map((col, index) => {
     const cell = row[col]?.trim() ?? "";
     const field = fields[index];

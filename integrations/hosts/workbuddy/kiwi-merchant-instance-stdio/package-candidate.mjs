@@ -30,7 +30,7 @@ try {
   for (const file of inspectors) copyFileSync(new URL(file, deployment), join(stage, file));
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.97",
+    version: "0.2.98",
     private: true,
     type: "module",
     license: "Apache-2.0",

@@ -2,6 +2,7 @@
 // deploy or read a real shop. The original and candidate use one disposable store.
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import assert from "node:assert/strict";
+import { verifyConversationEntry } from "./fixtures/conversation-entry.mjs";
 import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
 import { supportsDeviceAuthority, readDevicePin } from "../dist/cloud/device-continuity.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
@@ -1257,6 +1258,7 @@ async function rehearse() {
   assert.equal(live.pilot_status, "enabled");
   assert.equal(live.entry_source, "pilot");
   assert.equal(live.entry_mode, "conversation");
+  await verifyConversationEntry(request);
   await check();
   for (const route of [
     "/",
