@@ -74,6 +74,7 @@ import { ALIPAY_QR_VIEW_PATH } from "../handoff/alipay-qr-request.js";
 import {createChatObservation} from "../merchant/chat-observation.js";
 import {firstDevice} from "./first-device.js";
 import {deviceAuthority} from "./device-authority.js";
+import {supportsDeviceAuthority} from "./device-continuity.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 import { closeDatabase, closeHttpServer, createCleanup, CleanupError } from "../lifecycle/close.js";
@@ -294,6 +295,7 @@ export interface CloudInstance {
   config: CloudRuntimeConfig;
   /** Private parent/child comparison only. Never returned by a public or management endpoint. */
   managedIdentity?: string;
+  managedDeviceProof?: () => string | null | undefined;
   /** 已监听的单端口 http server。 */
   server: Server;
   /** 就绪检查入口（/readyz 与自检共用）。 */
@@ -567,6 +569,7 @@ export async function bootstrapCloudRuntime(
     operating:()=>serviceState.state==="OPERATING",
   }:undefined;
   let deviceAccess:ReturnType<typeof firstDevice>|undefined;
+  let deviceProof: () => string | null | undefined = () => undefined;
   let publicInquiry:ReturnType<typeof createPublicInquiryControl>|undefined;
   let receptionControl:ReturnType<typeof createChatReception>|undefined;
   let counterReview:ReturnType<typeof createCounterReview>|undefined;
@@ -1291,10 +1294,13 @@ export async function bootstrapCloudRuntime(
       };
       verifiedStore=currentBinding;
       const deviceKey=(options.env??process.env).KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX;
+      const capable=()=>supportsDeviceAuthority(config.artifactRoot, PRODUCT_VERSION, import.meta.url);
+      const authority=deviceKey!==undefined && !capable() ? null : deviceAuthority(managementDb, {
+        merchantId:profile.owner_id,actorId:profile.agent_id,origin:config.publicOrigin,
+      },deviceKey,publicKeyThumbprint(signingIdentity.publicKeyPem));
+      deviceProof=()=>authority===undefined ? undefined : authority && capable() ? authority.proof() : null;
       deviceAccess=firstDevice({
-        authority:deviceAuthority(managementDb, {
-          merchantId:profile.owner_id,actorId:profile.agent_id,origin:config.publicOrigin,
-        },deviceKey,publicKeyThumbprint(signingIdentity.publicKeyPem)),
+        authority,
         file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
         recoveryFile:(options.env??process.env).KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE,
         dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,
@@ -2166,7 +2172,7 @@ export async function bootstrapCloudRuntime(
     collection:collectionCheck,weixin:weixinCheck,
     config,owner:profile.owner_id,principal:profile.agent_id,requested:installed?undefined:requestedPilot,
     enabled:signedStoreEnabled&&recordsEnabled&&!!merchantApiHandler&&!!adminOptions,
-    db:managementDb,pending:()=>assembly.readPending().length+
+    db:managementDb,deviceProof,pending:()=>assembly.readPending().length+
       (counterContext?.queue.list("pending",true).length??0),get state(){return serviceState.state;},
     binding:async()=>directConnection?.getVerifiedBinding(),
     approvedCard:async()=>(await directConnection?.readPublishedName?.())?.binding,
@@ -2459,6 +2465,7 @@ export async function bootstrapCloudRuntime(
       // a new desktop observation. A broken receipt must not disable recovery.
       try{desktop.leave(requestedPilot!==profile.owner_id||pilotStatus==="desktop_read_required"||
         pilotStatus==="approval_recovery_required"||pilotStatus==="approval_in_progress"||
+        pilotStatus==="device_authority_unverified"||
         pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="public_card_unverified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
     }
     if(installed){
@@ -2528,7 +2535,7 @@ export async function bootstrapCloudRuntime(
     server,
     readiness,
     close,
-    ...(config.managedUpgrades ? { managedIdentity: createHash("sha256").update(JSON.stringify([
+    ...(config.managedUpgrades ? { managedDeviceProof:deviceProof, managedIdentity: createHash("sha256").update(JSON.stringify([
       config.publicOrigin, config.dataDir, config.profilePath, config.productsFile ?? null,
       profile.owner_id, profile.agent_id, publicKeyThumbprint(signingIdentity.publicKeyPem),
     ])).digest("hex") } : {}),

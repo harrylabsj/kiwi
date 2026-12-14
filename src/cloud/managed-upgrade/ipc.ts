@@ -42,7 +42,7 @@ export type ManagedRuntimeMessage = {
 } & (
   | { kind: "request"; id: string; request: ManagedUpgradeRequest }
   | { kind: "response"; id: string; status?: ManagedUpgradeStatus; code?: string }
-  | { kind: "listening"; version: string; identity: string }
+  | { kind: "listening"; version: string; identity: string; deviceProof?: string | null }
   | { kind: "activate" | "activated"; id: string }
   | { kind: "probe"; id: string }
   | { kind: "probed"; id: string; ready: boolean }
@@ -129,6 +129,7 @@ function sendFromChild(message: Omit<ManagedRuntimeMessage, "protocol" | "token"
 export function attachManagedRuntime(instance: {
   version: string;
   identity: string;
+  deviceProof?: string | null;
   readiness: () => Promise<boolean>;
   shutdown: () => void;
 }): void {
@@ -150,7 +151,7 @@ export function attachManagedRuntime(instance: {
     });
     void inFlightReadiness.then((ready) => sendFromChild({ kind: "probed", id: message.id, ready }));
   });
-  sendFromChild({ kind: "listening", version: instance.version, identity: instance.identity });
+  sendFromChild({ kind: "listening", version: instance.version, identity: instance.identity, deviceProof: instance.deviceProof });
 }
 
 interface ManagedUpgradeClient {

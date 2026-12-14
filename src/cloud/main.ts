@@ -421,6 +421,7 @@ export async function runCloudMain(): Promise<number> {
     managedChild.attachManagedRuntime({
       version: PRODUCT_VERSION,
       identity: instance.managedIdentity,
+      deviceProof: instance.managedDeviceProof?.(),
       readiness: async () => (await instance.readiness()).ready,
       shutdown: () => { void shutdown(); },
     });

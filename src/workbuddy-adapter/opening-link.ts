@@ -280,6 +280,7 @@ export async function readOpeningStatus(
       "pending_approval",
       "pending_reconciliation",
       "approval_recovery_required",
+      "device_authority_unverified",
       "approval_in_progress",
       "pending_publication",
       "publication_check_unavailable",

@@ -4,11 +4,12 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { inImmediateTransaction } from "../merchant-core/storage/transaction.js";
 import { jwkThumbprint } from "../trust/binding/thumbprint.js";
+import { DEVICE_PROTOCOL, devicePin } from "./device-continuity.js";
 import { canonicalize } from "../negotiation/jcs.js";
 
 export const FIRST_DEVICE = "kiwi.first-owner-device.v1";
 export const RECOVER_DEVICE = "kiwi.owner-device-recovery.v1";
-const DOMAIN = "kiwi.owner-device-decision.v1";
+const DOMAIN = DEVICE_PROTOCOL;
 type Scope = { merchantId: string; actorId: string; origin: string };
 type Authorization = {
   purpose: typeof FIRST_DEVICE | typeof RECOVER_DEVICE;
@@ -189,6 +190,7 @@ export function receiveDeviceDecision(
 }
 
 export type DeviceAuthority = {
+  proof: () => string | null;
   read: (
     purpose: string,
     binding: string,
@@ -251,6 +253,7 @@ export function deviceAuthority(
   };
   if (!current()) return null;
   return {
+    proof: () => current() ? devicePin(db,scope.origin) ?? null : null,
     read(purpose, binding, now, reference) {
       const owner = current();
       if (!owner) return;

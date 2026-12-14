@@ -3,6 +3,7 @@
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import assert from "node:assert/strict";
 import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
+import { supportsDeviceAuthority, readDevicePin } from "../dist/cloud/device-continuity.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
@@ -81,6 +82,8 @@ function installReceiver(){
   files.copyTo(artifact);
   const report=installCloud({artifact,root:receiverRoot});
   files.verifyInstalled(artifact);
+  assert.equal(supportsDeviceAuthority(artifact,manifest.runtime_version),true);
+  assert.equal(supportsDeviceAuthority(artifact,"0.0.0"),false);
   receiver=join(artifact,"app/cloud/receive-device-decision.js");
   for(const name of ["app/cloud/device-authority.js","app/cloud/receive-device-decision.js"])
     assert.equal("sha256:"+digest(join(artifact,name)),manifest.files.find(row=>row.path===name).sha256);
@@ -217,7 +220,10 @@ async function boot(from, options = {}) {
   await new Promise((ok) => socket.listen(0, "127.0.0.1", ok));
   const port = socket.address().port;
   await new Promise((ok) => socket.close(ok));
-  const { bootstrapCloudRuntime } = await load(from, "cloud/bootstrap");
+  const deployed = signedDevices && from === root ? join(receiverRoot,"program") : undefined;
+  const { bootstrapCloudRuntime } = deployed
+    ? await import(pathToFileURL(join(deployed,"app/cloud/bootstrap.js")).href)
+    : await load(from, "cloud/bootstrap");
   current = await bootstrapCloudRuntime({
     env: {
       PORT: String(port),
@@ -240,7 +246,7 @@ async function boot(from, options = {}) {
         : {}),
       ...options,
     },
-    artifactRoot: app,
+    artifactRoot: deployed ?? app,
     catalogFetchImpl: async (url, init) => catalogRead(url, init),
     log: () => {},
   });
@@ -875,7 +881,11 @@ async function prepareBaseline() {
 async function rehearse() {
   for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
   const baselineProgram = await prepareBaseline();
-  if(signedDevices)installReceiver();
+  if(signedDevices){
+    installReceiver();
+    assert.equal(supportsDeviceAuthority(old,baselineProgram.version),false);
+    console.log("PASS signed device compatibility accepts candidate and holds unmodified legacy package");
+  }
   console.log("PASS prepared", baselineProgram.version, "baseline", baselineProgram.source);
   const weixin = await verifyWeixinContinuity({ old, root, scratch, load });
   const { writeAdminCredentials } = await load(old, "auth/merchant-sessions");
@@ -1223,6 +1233,59 @@ async function rehearse() {
     assert.equal((await mode(granted)).entry_mode, "legacy");
   };
   await checkRead();
+  if(signedDevices){
+    const pin=readDevicePin(data,origin);
+    assert.match(pin,/^[a-f0-9]{64}$/);
+    for(const key of [undefined,"f".repeat(64)]){
+      await boot(root,{...pilot,KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX:key});
+      const held=await mode(granted);
+      assert.equal(held.pilot_status,"device_authority_unverified");
+      assert.equal(held.entry_mode,"legacy");
+      assert.equal(JSON.stringify(held).includes(pin),false);
+      assert.equal(JSON.stringify(held).includes(devicePublic),false);
+      assert.equal(readDevicePin(data,origin),pin);
+      await check();
+      await boot(root,pilot);
+      assert.equal((await mode(granted)).pilot_status,"desktop_read_required");
+      assert.equal(readDevicePin(data,origin),pin);
+      await checkRead();
+    }
+    await stop();
+    const offline = (target,version) => {
+      const extra=target?["--target-root",target,"--target-version",version]:[];
+      const result=spawnSync(process.execPath,[join(root,"scripts/check-approval-rollback.mjs"),
+        "--data-dir",data,"--include-publications",...extra], {
+          cwd:scratch,env:{PATH:process.env.PATH,HOME:scratch},encoding:"utf8",timeout:10000,
+        });
+      const report=JSON.parse(result.stdout);
+      assert.doesNotMatch(result.stdout,/public_key|fingerprint|bound_|https:|merchant-trial/);
+      assert.equal(result.status,report.status==="clear"?0:1);
+      return report;
+    };
+    const candidate=join(receiverRoot,"program"),version=read(join(candidate,"package.json")).version;
+    assert.equal(offline().device_authority,"target_required");
+    const originalCheck=offline(old,baselineProgram.version);
+    assert.equal(originalCheck.device_authority,"unsupported");
+    assert.equal(originalCheck.status,"hold");
+    assert.equal(offline(candidate,version).device_authority,"compatible");
+    const originalReceiver=readFileSync(receiver);
+    try {
+      writeFileSync(receiver,"// simulated incompatible receiver");
+      assert.equal(offline(candidate,version).device_authority,"unsupported");
+      await boot(root,pilot);
+      assert.equal((await mode(granted)).pilot_status,"device_authority_unverified");
+      assert.equal((await mode(granted)).entry_mode,"legacy");
+      assert.equal(readDevicePin(data,origin),pin);
+      await check();
+    } finally {
+      await stop();
+      writeFileSync(receiver,originalReceiver);
+    }
+    await boot(root,pilot);
+    assert.equal((await mode(granted)).pilot_status,"desktop_read_required");
+    await checkRead();
+    console.log("PASS missing or replaced verifier and altered receiver held original entry, original restored");
+  }
   const priorCardReads = cardReads;
   cardMode = "changed";
   await assert.rejects(verifyDesktop(desktopAuth, untested.binding_ref),error=>{
@@ -1918,7 +1981,9 @@ async function rehearse() {
       first_device_from_empty: true,
       interrupted_approvals:interrupted,
       approval_recovery:approvalRecovery,
-      ...(signedDevices?{signed_device_verifier:{receiver:receiverProgram,first_withdrawal:true,old_challenge_held:true,
+      ...(signedDevices?{signed_device_verifier:{receiver:receiverProgram,first_withdrawal:true,
+        candidate_supported:true, installed_runtime:true, modified_receiver_held:true, legacy_package_held:true, missing_key_held:true, replacement_key_held:true,
+        original_key_retained:true, desktop_read_after_restore:true, offline_target_guard:true,old_challenge_held:true,
         legacy_file_ignored:true,late_withdrawal_kept_credential:true}}:{}),
       backup_device:{active:2,old_signature_required:true,staged_not_active:true,cross_session_denied:true,
         replay_denied:true,backup_signed_product_rejection:true,both_retained_on_rollback:true,rechecked_after_upgrade:true,conversation_login:true},

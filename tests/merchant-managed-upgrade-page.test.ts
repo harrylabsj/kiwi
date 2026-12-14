@@ -182,6 +182,8 @@ describe("工作台运行时升级入口", () => {
     { state: "failed", code: "DOWNLOAD_FAILED", summary: "升级未完成" },
     { state: "rolled_back", code: "UPGRADE_PUBLICATION_PENDING", summary: "暂缓换版，当前仍运行 1.0.0。商品预览" },
     { state: "failed", code: "UPGRADE_PUBLICATION_STATE_UNVERIFIED", summary: "无法核对原店商品发布记录" },
+    { state: "failed", code: "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED", summary: "目标程序不支持本店已启用的设备签名核验" },
+    { state: "rolled_back", code: "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED", summary: "请先恢复原核验配置，勿重新登记" },
   ])("店主确认后仅提交一次，断线按状态恢复并展示 $state", async ({ state, code, summary }) => {
     let csrf = "initial";
     let phase = "original";
