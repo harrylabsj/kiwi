@@ -18,6 +18,7 @@ import { signCompactJws } from "../src/trust/identity/jws.js";
 import { CloudCardSource } from "../src/discovery/catalog-source/cloud-card.js";
 import { OFFICIAL_CATALOG_ORIGIN as catalog } from "../src/discovery/catalog-source/official-catalog-trust.js";
 import { RECOVERY_GATEWAY as gateway } from "../src/workbuddy-adapter/oauth.js";
+import { catalogFinding, findStore } from "../src/workbuddy-adapter/find-store.js";
 import { createRecoveryFlow } from "../src/workbuddy-adapter/recovery.js";
 import { runWorkbuddyAdapterCli, startSetupServer } from "../src/workbuddy-adapter/cli.js";
 import { AdapterTokenStore } from "../src/workbuddy-adapter/token-store.js";
@@ -82,6 +83,7 @@ function fixture() {
   const flags = {
     published: true,
     verified: true,
+    failRevocation:false,
     state: "recoverable" as string | undefined,
     lookupRef: ref,
     lookupRevision: 5,
@@ -169,6 +171,8 @@ function fixture() {
     if (url.origin !== gateway && url.origin !== shop) throw Error("Unexpected destination");
     const current = url.origin === gateway ? account : runtime;
     const route = url.pathname;
+    if (flags.failRevocation && url.origin===gateway && route==="/oauth/revoke")
+      return Response.json({error:"unavailable"},{status:503});
     if (url.origin === shop && route === "/control/challenge") {
       expect(init?.credentials).toBe("omit");
       expect(
@@ -378,6 +382,7 @@ function fixture() {
     challenges,
     sends,
     approvalTexts,
+    consent,
     run,
     calls,
     account,
@@ -810,5 +815,81 @@ it("本机绑定文件被替换时不会向另一安装发送任何请求", asyn
   writeFileSync(path, JSON.stringify({ ...current, openingId: "bound_" + "f".repeat(64) }));
   f.calls.length = 0;
   expect((await invoke("store")).body).toMatchObject({ code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
+  expect(f.calls).toEqual([]);
+});
+
+it.each([
+  ["no_catalog_record","verify_workbuddy_inventory"],["intent_only","check_original_application"],
+  ["multiple","choose_original_store"],["pending","check_original_opening"],["history","check_original_history"],
+])("目录只读查店 %s 不授予重建或访问店铺的能力",(state,action)=>{
+  const result=catalogFinding({catalog_store_state:state,account:{merchant_id:merchant,email_verified:true},
+    card:{published:false,origin:""},onboarding:{status:"not_started"},listings:{used:0}});
+  expect(result).toEqual({status:"checked",scope:"catalog",catalog_store_state:state,next_action:action,can_create_store:false});
+});
+
+it("目录缺少身份、原店证据矛盾或状态未知时一律停下",()=>{
+  const valid={account:{merchant_id:merchant,email_verified:true},catalog_store_state:"recoverable",
+    card:{published:true,agent_id:agent,origin:shop,binding_ref:ref,card_revision:1},
+    onboarding:{status:"published"},listings:{used:2}};
+  for (const changed of [{account:{merchant_id:merchant,email_verified:false}},
+    {catalog_store_state:undefined},{catalog_store_state:"unverified"},{catalog_store_state:"__proto__"},
+    {catalog_store_state:"no_catalog_record"},{card:{...valid.card,origin:"https://other.example"}},
+    {card:{...valid.card,binding_ref:undefined}},{card:{...valid.card,card_revision:0}}]){
+    expect(catalogFinding({...valid,...changed})).toMatchObject({status:"unverified",can_create_store:false});
+  }
+});
+
+it.each(["allow","deny","revocation-failed"])("查店只在固定目录授权，临时令牌关闭，原店授权保持原样 %s",async mode=>{
+  const f=fixture();
+  vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR",dir);
+  f.flags.failRevocation=mode==="revocation-failed";
+  const files=["binding.json","token.enc","adapter-key","first-excel.enc"];
+  for(const name of files) writeFileSync(join(dir,name),"existing-"+name);
+  let landing="",receipt="",checks=0;
+  const run=await findStore(async url=>{
+    landing=url;
+    const start=await fetch(url,{redirect:"manual"});
+    expect(start.status).toBe(303);
+    expect(start.headers.get("cache-control")).toBe("no-store");
+    expect(start.headers.get("referrer-policy")).toBe("no-referrer");
+    expect((await fetch(url,{redirect:"manual"})).status).toBe(404);
+    const auth=new URL(start.headers.get("location")!);
+    expect(auth.origin).toBe(gateway);
+    expect(auth.searchParams.get("scope")).toBe("catalog:read");
+    const callback=await f.consent(auth,mode!=="deny");
+    expect((await fetch(callback+"&state=wrong",{redirect:"manual"})).status).toBe(400);
+    const result=await fetch(callback,{redirect:"manual"});
+    expect(result.status).toBe(mode==="deny"?400:200);
+    expect(result.headers.has("location")).toBe(false);
+    receipt=await result.text();
+    checks++;
+  });
+  expect(checks).toBe(1);
+  if(mode==="deny"){
+    expect(run).toMatchObject({status:"unverified",code:"AUTHORIZATION_DENIED"});
+    expect(f.calls).not.toContain(gateway+"/mcp");
+  }else{
+    expect(run).toEqual({status:"checked",scope:"catalog",catalog_store_state:"recoverable",
+      next_action:"ask_owner_to_recover",can_create_store:false,temporary_access_revoked:mode==="allow"});
+    expect(!!f.account.store.getAccessToken(f.lookupToken())).toBe(mode==="revocation-failed");
+  }
+  expect(f.calls.every(call=>new URL(call).origin===gateway)).toBe(true);
+  expect(f.challenges).toEqual([]);
+  expect(f.sends).toEqual([]);
+  expect(f.storeToken()).toBe("");
+  expect(JSON.stringify(run)+receipt).not.toMatch(/mkt_|cagt_|bound_|https?:|token|sharecode|oauth|authorization_url|同名店/);
+  for(const name of files)expect(readFileSync(join(dir,name),"utf8")).toBe("existing-"+name);
+  await expect(fetch(landing)).rejects.toThrow();
+});
+
+it("查店不接收网址、目录、文件或业务参数，不能打开本机浏览器时不输出备用链接",async()=>{
+  const f=fixture();
+  const output=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  for(const args of [["--data-dir",dir],[shop],["--file","book.xlsx"],["--publish-file","book.xlsx"]]){
+    expect(await runWorkbuddyAdapterCli(["find-store",...args])).toBe(2);
+  }
+  const result=await findStore(async()=>{throw Error("launcher unavailable");});
+  expect(result).toEqual({status:"unverified",code:"LOCAL_BROWSER_REQUIRED",scope:"catalog",can_create_store:false});
+  expect(output).not.toHaveBeenCalled();
   expect(f.calls).toEqual([]);
 });

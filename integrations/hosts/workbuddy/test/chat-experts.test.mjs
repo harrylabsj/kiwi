@@ -188,6 +188,11 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
           assert.equal(sha(readFileSync(cli)), summary.cli_sha256);
           offlineCheck(cli,dir);
           assert.match(guide, /check-excel/);
+          assert.match(guide, /本人同意.*find-store/);
+          const openingGuide = readFileSync(join(dir, skill, "references/opening.md"), "utf8");
+          assert.match(openingGuide, /find-store/);
+          assert.match(openingGuide, /数据管理.*应用管理/);
+          assert.match(openingGuide, /temporary_access_revoked/);
           assert.ok(Buffer.byteLength(guide) < 5000);
           assert.ok(guide.indexOf("check-excel") < guide.indexOf("publish-excel"));
           const refs = new Set(

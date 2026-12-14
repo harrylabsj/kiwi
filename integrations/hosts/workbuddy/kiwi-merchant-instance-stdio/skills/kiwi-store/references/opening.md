@@ -2,6 +2,12 @@
 
 已获授权且提供 `kiwi_catalog_get_service_status` 时，以该工具读取的 `catalog_store_state` 补充核对当前目录账号。不要自行传商家编号。不要把目录结果、会话文本或截图作为平台归属证明。未提供该工具时，不声称已核对目录。
 
+没有本机授权、也没有可用的已授权目录状态工具时，商家明确同意只核对目录账号后，运行 `node scripts/merchant.mjs find-store`，不加参数。仅在本机弹出的浏览器中由本人确认目录只读授权。不代点、不在会话传递授权链接或凭据。查表、试算或单纯询问开店流程时不用此命令。
+
+如果返回 LOCAL_BROWSER_REQUIRED、AUTHORIZATION_DENIED、RECOVERY_EXPIRED 或未核实，说明本次尚未查明原店并停止。temporary_access_revoked 为 false 时提醒本人临时目录授权的撤销结果未能核实。不得自动再授权。查店结果只说明目录记录，不能确认平台归属、管理权、部署版本或是否应新建。
+
+WorkBuddy「设置 → 数据管理 → 应用」可供本人核对已发布网站和关联任务。「设置 → 应用管理」里的 Buddy 应用授权只说明账号授权。若当前任务 inspect 返回零个应用，仍须保留原店线索。任务名中的版本号不能证明线上程序版本。不要请商家发送截图、应用链接或标识值。
+
 - recoverable 表示找到待核验的原店，只有本人明确要求才用 recover-store。multiple 需要本人选择原店。history 表示有旧记录，先核对原店与授权。不得选最新一条代替店主决定。
 - pending 继续查原申请。intent_only 仅有开店意图，核对原应用和部署回执。unverified 或字段缺失时不推断没有店铺。no_catalog_record 仅表示当前目录账号未见相关记录。即使目录和当前任务均为空，也必须由可信宿主核对整个 WorkBuddy 账号和组织，不能直接创建或部署。
 
