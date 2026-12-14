@@ -7,7 +7,12 @@ import { openingFactory } from "./opening-host.mjs";
 const [input] = await once(process, "message");
 const create = await openingFactory();
 const forbidden = () => { throw Error("unexpected operation"); };
+let receiptReads = 0;
 const host = create({
+  ...(input.receipt ? { readCredentialReceipt: async () => {
+    receiptReads++;
+    return input.receipt;
+  } } : {}),
   ...input.directories,
   verifiedAccountStores: async () => input.account,
   verifiedApplication: async () => input.application,
@@ -30,6 +35,7 @@ const host = create({
   },
   async authorizePublication({ digest }) {
     assert.equal(digest, input.digest);
+    assert.equal(receiptReads, input.receipt ? 1 : 0);
     // Do not release the lease or send an approval. Simulate an abrupt
     // exit in this disposable child only, before a submission can exist.
     process.exit(73);
