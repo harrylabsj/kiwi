@@ -426,7 +426,7 @@ it.each([
   const f=fixture();
   f.flags.state=state;
   expect(await f.run()).toMatchObject({status:"blocked",code});
-  expect(f.calls.some(path=>path.startsWith(shop)||path.startsWith(catalog))).toBe(false);
+  expect(f.calls.some(path => [shop, catalog].includes(new URL(path).origin))).toBe(false);
   expect(existsSync(join(dir,"binding.json"))).toBe(false);
 });
 
@@ -453,7 +453,7 @@ it.each([
   const f = fixture();
   Object.assign(f.flags, change);
   expect(await f.run()).toMatchObject({ status: "blocked" });
-  expect(f.calls.some((path) => path.startsWith(shop))).toBe(false);
+  expect(f.calls.some((path) => new URL(path).origin === shop)).toBe(false);
   expect(existsSync(join(dir, "binding.json"))).toBe(false);
   expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
 });
@@ -668,7 +668,7 @@ it.each(["wrong-key", "wrong-signer", "offline", "redirect", "gated", "oversize"
     f.flags.endpointFault = fault;
     const reply = await f.run({ book: selectedBook() });
     expect(reply).toEqual({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
-    expect(f.calls.filter((url) => url.startsWith(shop))).toEqual([shop + "/control/challenge"]);
+    expect(f.calls.filter((url) => new URL(url).origin === shop)).toEqual([shop + "/control/challenge"]);
     expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
     expect(f.sends).toHaveLength(0);
     expect(existsSync(join(dir, "binding.json"))).toBe(false);
@@ -678,7 +678,7 @@ it("名片中的公钥与已签名店铺绑定不一致时不联系目标地址"
   const f = fixture();
   f.flags.wrongCardKey = true;
   expect(await f.run()).toMatchObject({ status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" });
-  expect(f.calls.some((url) => url.startsWith(shop))).toBe(false);
+  expect(f.calls.some((url) => new URL(url).origin === shop)).toBe(false);
 });
 it.each([2, 3, 4])("原店回调、保存授权和发送前拒绝重放第 %i 次证明", async (n) => {
   const f = fixture();

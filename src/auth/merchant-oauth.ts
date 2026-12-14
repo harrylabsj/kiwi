@@ -563,10 +563,16 @@ export class MerchantOAuthStore {
 
   /** 查 access token（未过期、未撤销才返回）。 */
   getAccessToken(accessToken: string): OAuthTokenRow | undefined {
+    return this.getAccessGrant(accessToken)?.token;
+  }
+
+  /** Derive the private readback reference only from the validated store row. */
+  getAccessGrant(accessToken: string): { token: OAuthTokenRow; reference: string } | undefined {
     const row = this.db
       .prepare("SELECT * FROM oauth_tokens WHERE access_digest = ?")
       .get(digestOf(accessToken)) as
       | {
+          access_digest: string;
           client_id: string;
           principal_id: string;
           merchant_id: string;
@@ -578,7 +584,7 @@ export class MerchantOAuthStore {
       | undefined;
     if (row === undefined || row.revoked_at !== null) return undefined;
     if (this.expired(row.expires_at)) return undefined;
-    return {
+    const token = {
       client_id: row.client_id,
       principal_id: row.principal_id,
       merchant_id: row.merchant_id,
@@ -587,6 +593,7 @@ export class MerchantOAuthStore {
       revoked_at: row.revoked_at,
       created_at: row.created_at,
     };
+    return { token, reference: grantReference(row.access_digest) };
   }
 
   /**
