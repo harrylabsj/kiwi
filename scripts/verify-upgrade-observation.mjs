@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { copyStoppedStore } from "./fixtures/stopped-store-copy.mjs";
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import { deploymentPlan } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
 
@@ -46,6 +48,40 @@ globalThis.fetch = (url, init) => {
   assert.equal(new URL(String(url)).hostname, "127.0.0.1");
   return localFetch(url, { ...init, redirect: "manual" });
 };
+async function seedHistory(artifact) {
+  const { openMerchantOperationsFacade } = await load(artifact, "merchant-core/ops/facade");
+  const { WriteApprovalCandidateStore } = await load(artifact, "agent/merchant/action-candidate");
+  const db = new DatabaseSync(join(data, "state.sqlite"));
+  const now = () => new Date().toISOString();
+  try {
+    const ops = openMerchantOperationsFacade({ db, merchantId: owner, now });
+    ops.recordManualOrder({
+      source_namespace: "offline", source_account_id: "fixture-account", external_order_id: "local-order",
+      reported_by: actor, observed_at: now(), currency: "CNY", total_minor: 2550,
+      lines: [{ line_id: "first", sku: "SKU-1", quantity: 2, amount_minor: 2550 }],
+    });
+    const approvals = new WriteApprovalCandidateStore({ db, principalId: actor, now });
+    const draft = approvals.create({ tool: "draft_product_change", risk: "write_catalog",
+      arguments: { sku: "SKU-1", changes: { title: "测试变更" } }, preconditions: { sku: "SKU-1" },
+      expires_at: new Date(Date.now() + 3600000).toISOString() });
+    approvals.reject(draft.candidate_id);
+    // Synthetic completed decision for history comparison. No signing, device
+    // operation or actual merchant action is performed by this test.
+    db.prepare(`INSERT INTO workbench_approval_decisions
+      (merchant_id,candidate_id,approval_generation,decision,actor_id,confirmation_id,operation_id,action_digest,decided_at)
+      VALUES (?,?,1,'reject',?,'fixture-confirmation','fixture-operation','fixture-digest',?)`)
+      .run(owner, draft.candidate_id, actor, now());
+    db.prepare(`INSERT INTO workbench_approval_operations
+      (operation_id,merchant_id,candidate_id,approval_generation,status,created_at,updated_at)
+      VALUES ('fixture-operation',?,?,1,'succeeded',?,?)`).run(owner, draft.candidate_id, now(), now());
+  } finally { db.close(); }
+}
+
+function editFixture(dir, sql) {
+  const db = new DatabaseSync(join(dir, "state.sqlite"));
+  try { db.exec(sql); } finally { db.close(); }
+}
+
 async function checkRuntime(artifact, initial) {
   const net = createServer();
   await new Promise(resolve => net.listen(0, "127.0.0.1", resolve));
@@ -92,6 +128,9 @@ try {
     writeFileSync(join(dir, "cloud.config.json"), config);
   }
   await checkRuntime(prior.artifact, initial);
+  await seedHistory(prior.artifact);
+  const before = join(scratch, "before"), after = join(scratch, "after");
+  copyStoppedStore(data, before);
   const retained = ["a2a-signing-key.json", "admin-credentials.json", "merchant-identity.json", "products.json"];
   const snapshots = retained.map(name => readFileSync(join(data, name)));
   const staged = ["--staged", next.staged];
@@ -121,14 +160,42 @@ try {
   retained.forEach((name, i) => assert.ok(readFileSync(join(data, name)).equals(snapshots[i]), name));
   // Only after independent readiness and data checks, record a fresh observation.
   writeFileSync(receipt, JSON.stringify({ ...observation, ready: true, data_verified: true }));
-  const verified = run("reconcile", compare);
+  copyStoppedStore(data, after);
+  const history = (dir) => [...compare, "--before-store", before, "--after-store", dir];
+  for (const [name, change, expected] of [
+    ["amount", "UPDATE order_lines_v2 SET amount_minor=amount_minor+1", "STORE_ORDERS_CHANGED"],
+    ["decision", "UPDATE workbench_approval_decisions SET decision='approve'", "STORE_APPROVALS_CHANGED"],
+    ["lost", "DELETE FROM order_records_v2", "STORE_ORDERS_CHANGED"],
+  ]) {
+    const other = join(scratch, name);
+    copyStoppedStore(after, other);
+    editFixture(other, change);
+    assert.equal(run("reconcile", history(other), false).code, expected);
+    assert.equal(run("status").status, "validation_pending");
+  }
+  const changed = join(scratch, "changed-products");
+  copyStoppedStore(after, changed);
+  const prices = json(join(changed, "products.json"));
+  prices.products[0].price += 1;
+  writeFileSync(join(changed, "products.json"), JSON.stringify(prices));
+  assert.equal(run("reconcile", history(changed), false).code, "STORE_PRODUCTS_CHANGED");
+  assert.equal(run("reconcile", compare, false).code, "STORE_HISTORY_REQUIRED");
+  assert.equal(run("status").history_check, "required");
+  editFixture(after, "VACUUM");
+  const verified = run("reconcile", history(after));
+  assert.equal(verified.history_check, "matched");
   assert.equal(verified.status, "observed_complete");
   assert.equal(verified.program_check, "installed_copy");
-  assert.equal(run("status").status, "observed_complete");
+  const status = run("status");
+  assert.equal(status.status, "observed_complete");
+  assert.equal(status.history_check, "matched");
+  assert.equal(status.program_check, "installed_copy");
   console.log(JSON.stringify({ result: "PASS", from: prior.version, to: next.version, simulated_platform: true,
     version_only_held: true, same_version_change_held: true, repeated_submission_held: true,
     program_check: verified.program_check, runtime_ready: true, retained_login: true,
-    retained_identity: true, retained_signer: true, products: initial.products.length }));
+    retained_identity: true, retained_signer: true, products: initial.products.length,
+    history_check: verified.history_check, order_amount_change_held: true, order_removal_held: true,
+    approval_change_held: true, price_change_held: true, sqlite_repack_matched: true, omitted_check_held: true, evidence_read_back: true }));
 } finally {
   globalThis.fetch = localFetch;
   for (const dir of [scratch, programs]) rmSync(dir, { recursive: true, force: true });
