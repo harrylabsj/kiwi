@@ -8,7 +8,7 @@ import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
 import { deploymentPlan, hashFile } from "./deployment-files.mjs";
 import { locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
 import { ensureNoDowngrade } from "./transaction.mjs";
-import { inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
+import { HISTORY_SCOPE, inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
 
 const ACTIONS = {
   prepare: ["--staged", "--from-version", "--version", "--artifact-sha256"],
@@ -198,9 +198,10 @@ function historyCheck(row, item, values) {
   });
   let report;
   try { report = JSON.parse(result.stdout); } catch { throw new Error("STORE_HISTORY_UNVERIFIED"); }
-  if (result.status !== 0 || report?.status !== "matched") {
+  if (result.status !== 0 || report?.status !== "matched" || report.scope !== HISTORY_SCOPE) {
     const reason = report?.reason;
     if (["products_changed", "orders_changed", "approvals_changed", "operations_changed",
+      "devices_changed", "collection_changed", "weixin_changed",
       "identity_changed", "identity_unverified", "database_not_settled"].includes(reason)) {
       throw new Error("STORE_" + reason.toUpperCase());
     }

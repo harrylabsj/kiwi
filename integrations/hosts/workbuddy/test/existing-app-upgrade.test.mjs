@@ -8,6 +8,10 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
+import { AlipayCollectionStore } from "../../../../dist/merchant-core/collection/alipay-store.js";
+import { deviceAuthority } from "../../../../dist/cloud/device-authority.js";
+import { seedWeixinHistory } from "../../../../scripts/fixtures/weixin-continuity.mjs";
+import { copyStoppedStore } from "../../../../scripts/fixtures/stopped-store-copy.mjs";
 import { migrateMemorySchema } from "../../../../dist/agent/memory/schema.js";
 import { openMerchantOperationsFacade } from "../../../../dist/merchant-core/ops/facade.js";
 import { WorkbenchConfirmationStore } from "../../../../dist/http/merchant-management/webauthn-confirmation.js";
@@ -253,6 +257,12 @@ function historyFixture() {
       .run("original-shop", "fixture-shop", now(), now());
     new WorkbenchConfirmationStore({ db, now });
     new WorkbenchReconciliationStore({ db, now });
+    new AlipayCollectionStore(db, "fixture-shop").replace(null, {
+      enabled: true, recipient: "fixture", account: "fixture@example.invalid",
+    }, "original-shop", now());
+    assert.ok(deviceAuthority(db, { merchantId: "fixture-shop", actorId: "original-shop", origin }, "a".repeat(64)));
+    db.prepare("INSERT INTO workbench_webauthn_credentials VALUES(?,?,?,?,?,?,0,?,NULL)")
+      .run("private-key-id", "fixture-shop", "original-shop", "fixture-public", new URL(origin).hostname, origin, now());
     const ops = openMerchantOperationsFacade({ db, now, merchantId: "fixture-shop" });
     ops.recordManualOrder({ source_namespace: "test", source_account_id: "fixture", external_order_id: "private-order",
       reported_by: "original-shop", observed_at: now(), currency: "CNY", total_minor: 1000,
@@ -266,6 +276,106 @@ function historyFixture() {
     f.reconcile({ running_digest: f.digest, ...fields }, ok, ["--before-store", before, "--after-store", destination]);
   return { ...f, before, after, compare };
 }
+
+function changeHistoryFile(file, query) {
+  const db = new DatabaseSync(file);
+  try { db.exec(query); } finally { db.close(); }
+}
+
+for (const [name, group, query] of [
+  ["revoked approval key", "DEVICES", "UPDATE workbench_webauthn_credentials SET revoked_at='2026-12-14'"],
+  ["device authority", "DEVICES", "UPDATE owner_device_authority SET public_key='different'"],
+  ["removed authority history", "DEVICES", "DROP TABLE owner_device_authorizations"],
+  ["collection account", "COLLECTION", "UPDATE alipay_collection_config SET account='other@example.invalid'"],
+  ["collection audit", "COLLECTION", "UPDATE alipay_collection_audit SET enabled=0"],
+]) {
+  test("protected history detects " + name, () => {
+    const f = historyFixture();
+    changeHistoryFile(path.join(f.after, "state.sqlite"), query);
+    const before = inventory(f.before), after = inventory(f.after);
+    const result = f.compare(false);
+    assert.equal(result.code, "STORE_" + group + "_CHANGED");
+    assert.doesNotMatch(JSON.stringify(result), /example.invalid|private|fixture|credential|owner_id/);
+    assert.deepEqual(inventory(f.before), before);
+    assert.deepEqual(inventory(f.after), after);
+    assert.equal(f.status().history_check, "required");
+  });
+}
+
+test("protected history checks which collection audit is current, not just the set of rows", () => {
+  const f = historyFixture();
+  for (const dir of [f.before, f.after]) {
+    changeHistoryFile(path.join(dir, "state.sqlite"), `
+      INSERT INTO alipay_collection_audit(rowid, version, merchant_id, actor_id, changed_at, enabled)
+      VALUES(-1, 'earlier', 'fixture-shop', 'original-shop', '2026-12-13T12:00:00.000Z', 0);
+      INSERT INTO alipay_collection_audit_changes VALUES('earlier', 0, 0, 0, 1);`);
+  }
+  changeHistoryFile(path.join(f.after, "state.sqlite"), "UPDATE alipay_collection_audit SET rowid=10 WHERE version='earlier'");
+  assert.equal(f.compare(false).code, "STORE_COLLECTION_CHANGED");
+});
+
+test("protected history allows a newly introduced empty device table but not new recovery activity", () => {
+  const f = historyFixture();
+  changeHistoryFile(path.join(f.before, "state.sqlite"), "DROP TABLE workbench_device_operations");
+  const busy = path.join(f.before, "..", "pending-recovery");
+  copyStoppedStore(f.after, busy);
+  changeHistoryFile(path.join(busy, "state.sqlite"), `
+    INSERT INTO workbench_device_operations(operation_digest,merchant_id,actor_id,kind,expires_at)
+    VALUES('fixture-operation','fixture-shop','original-shop','recovery','2099-01-01T00:00:00Z')`);
+  assert.equal(f.compare(false, {}, busy).code, "STORE_DEVICES_CHANGED");
+  assert.equal(f.compare(true).history_scope, "business_devices_channels_v1");
+});
+
+test("protected history distinguishes unconfigured collection from missing collection records", () => {
+  const f = historyFixture();
+  const remove = "DROP TABLE alipay_collection_audit_changes; DROP TABLE alipay_collection_audit; DROP TABLE alipay_collection_config";
+  const empty = path.join(f.before, "..", "unconfigured");
+  copyStoppedStore(f.after, empty);
+  changeHistoryFile(path.join(empty, "state.sqlite"), remove);
+  assert.equal(f.compare(false, {}, empty).code, "STORE_COLLECTION_CHANGED");
+  changeHistoryFile(path.join(f.before, "state.sqlite"), remove);
+  assert.equal(f.compare(false).code, "STORE_COLLECTION_CHANGED");
+  changeHistoryFile(path.join(f.after, "state.sqlite"),
+    "DELETE FROM alipay_collection_audit_changes; DELETE FROM alipay_collection_audit; DELETE FROM alipay_collection_config");
+  assert.equal(f.compare(true).history_scope, "business_devices_channels_v1");
+  const second = historyFixture();
+  for (const dir of [second.before, second.after]) changeHistoryFile(path.join(dir, "state.sqlite"), remove);
+  assert.equal(second.compare(true).history_check, "matched");
+});
+
+test("protected history compares offline Weixin records without touching them", async () => {
+  const f = historyFixture();
+  const load = async (_from, name) => import(new URL("../../../../dist/" + name + ".js", import.meta.url));
+  const sample = await seedWeixinHistory({ old: null, dataDir: f.before, merchantId: "fixture-shop",
+    principal: "original-shop", load });
+  const channel = path.relative(f.before, path.dirname(sample.database));
+  const before = inventory(f.before);
+  assert.equal(f.compare(false).code, "STORE_WEIXIN_CHANGED");
+  for (const [name, change, code = "STORE_WEIXIN_CHANGED"] of [
+    ["owner", dir => changeHistoryFile(path.join(dir, "owner-conversation.v1.sqlite"), "UPDATE owner_binding SET epoch='changed'")],
+    ["draft", dir => changeHistoryFile(path.join(dir, "owner-conversation.v1.sqlite"), "UPDATE owner_reply_draft SET body='changed'")],
+    ["cursor", dir => write(dir, "sync.json", { get_updates_buf: "other", seen: [] })],
+    ["account", dir => write(dir, "credentials.json", { ilink_user_id: "other-account" })],
+    ["journal", dir => write(dir, "owner-conversation.v1.sqlite-wal", "pending"), "STORE_DATABASE_NOT_SETTLED"],
+    ["permissions", dir => chmodSync(path.join(dir, "sync.json"), 0o644), "STORE_HISTORY_UNVERIFIED"],
+  ]) {
+    const copy = path.join(f.before, "..", "fixture-" + name);
+    copyStoppedStore(f.before, copy);
+    change(path.join(copy, channel));
+    const snapshot = inventory(copy);
+    const result = f.compare(false, {}, copy);
+    assert.equal(result.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /other-account|fixture|draft|weixin-workbench|sync.json|dummy/);
+    assert.deepEqual(inventory(copy), snapshot);
+  }
+  const original = path.join(f.before, "..", "fixture-original");
+  copyStoppedStore(f.before, original);
+  const verified = f.compare(true, {}, original);
+  assert.equal(verified.history_check, "matched");
+  assert.equal(f.status().history_scope, "business_devices_channels_v1");
+  assert.deepEqual(inventory(f.before), before);
+  assert.deepEqual(inventory(original), before);
+});
 
 test("history comparison cannot be dropped after a discrepancy, including across CLI restarts", () => {
   const f = historyFixture();
@@ -293,7 +403,12 @@ test("history comparison cannot be dropped after a discrepancy, including across
   assert.equal(f.status().history_check, "matched");
   assert.deepEqual(inventory(f.after), original);
   const legacy = new DatabaseSync(path.join(f.workspace, ".kiwi-upgrades", "operations.sqlite"));
-  try { legacy.exec("ALTER TABLE upgrade_checks RENAME TO previous_checks"); } finally { legacy.close(); }
+  try {
+    legacy.exec("ALTER TABLE upgrade_check_scope RENAME TO previous_scope");
+    assert.equal(f.status().history_check, "matched");
+    assert.equal(f.status().history_scope, "unrecorded");
+    legacy.exec("ALTER TABLE upgrade_checks RENAME TO previous_checks");
+  } finally { legacy.close(); }
   assert.equal(f.status().status, "observed_complete");
   assert.equal(f.status().history_check, "unrecorded");
   assert.equal(f.status().program_check, "unrecorded");

@@ -6,15 +6,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export async function verifyWeixinContinuity({ old, root, scratch, load }) {
-  const dataDir = join(scratch, "offline-weixin");
-  const merchantId = "fixture-merchant";
+export async function seedWeixinHistory({ old, dataDir, merchantId, principal, load }) {
   const dir = join(dataDir, "weixin-workbench", createHash("sha256").update(merchantId).digest("hex"));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const credentialsFile = join(dir, "credentials.json");
   const syncFile = join(dir, "sync.json");
   const database = join(dir, "owner-conversation.v1.sqlite");
-  const principal = "fixture-owner";
   const owner = { principalId: principal, sessionId: "fixture", generation: 1, current: () => true };
   const account = "fixture-paired";
   const now = Date.now();
@@ -52,6 +49,17 @@ export async function verifyWeixinContinuity({ old, root, scratch, load }) {
     draft = legacy.draft(principal, item.id);
     assert.equal(draft.version, 1);
   } finally { legacy.close(); }
+  return { owner, credentialsFile, original, syncFile, database, settings, now, loadSyncState,
+    key, draft, preview, repeated };
+}
+
+export async function verifyWeixinContinuity({ old, root, scratch, load }) {
+  const dataDir = join(scratch, "offline-weixin");
+  const merchantId = "fixture-merchant", principal = "fixture-owner";
+  const sample = await seedWeixinHistory({ old, dataDir, merchantId, principal, load });
+  const { owner, credentialsFile, original, syncFile, database, settings, now, loadSyncState,
+    preview, repeated } = sample;
+  let { draft } = sample;
   let sends = 0;
   let expected = "before";
   for (const [from, next] of [[root, "upgraded"], [root, "restarted"], [old, "rollback"]]) {
