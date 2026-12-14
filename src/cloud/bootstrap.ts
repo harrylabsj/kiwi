@@ -2168,7 +2168,14 @@ export async function bootstrapCloudRuntime(
     },
   });
   let desktopBinding:import("./connect-service.js").VerifiedBinding|undefined;
-  const evaluatePilot=()=>evaluateChatPilot({
+  // A live desktop check can record a pending read only. Only startup may
+  // retain the binding for admission and change the visible entry.
+  const admitDesktop = (binding: NonNullable<typeof desktopBinding>) => {
+    if (!desktop.valid(binding)) return false;
+    desktopBinding = binding;
+    return true;
+  };
+  const evaluatePilot=(desktopReadVerified = admitDesktop)=>evaluateChatPilot({
     collection:collectionCheck,weixin:weixinCheck,
     config,owner:profile.owner_id,principal:profile.agent_id,requested:installed?undefined:requestedPilot,
     enabled:signedStoreEnabled&&recordsEnabled&&!!merchantApiHandler&&!!adminOptions,
@@ -2176,11 +2183,7 @@ export async function bootstrapCloudRuntime(
       (counterContext?.queue.list("pending",true).length??0),get state(){return serviceState.state;},
     binding:async()=>directConnection?.getVerifiedBinding(),
     approvedCard:async()=>(await directConnection?.readPublishedName?.())?.binding,
-    desktopReadVerified:(binding)=>{
-      if(!desktop.valid(binding))return false;
-      desktopBinding=binding;
-      return true;
-    },
+    desktopReadVerified,
     reviewPublications:async(active)=>filePublication?.reviewPublications(profile.agent_id,false,active)??{status:"unverified"},
     catalogMerchant:()=>productsFilePath?loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id:undefined,
     ready:async()=> {
@@ -2245,24 +2248,33 @@ export async function bootstrapCloudRuntime(
         ...(collectionCheck?{migrationCollection:desktop.channel}:{}),
         ...(weixinCheck?{migrationWeixin:(grant:string,ticket:string)=>desktop.channel(grant,ticket,"weixin")}:{}),
         verifyMigration:async(args:Record<string,unknown>,grant:string)=>{
-          const active=await directConnection?.getVerifiedBinding();
-          const summary=await directConnection?.getSummary();
-          if(!active||!summary?.published||active.bindingId!==summary.bindingId||active.agentId!==summary.agentId||
-            active.cardRevision!==summary.cardRevision||active.runtimeOrigin!==config.publicOrigin||
-            active.keyThumbprint!==publicKeyThumbprint(signingIdentity.publicKeyPem)||!productsFilePath||
-            serviceState.state!=="OPERATING"||
-            loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
-            return {status:"unverified",code:"CHECK_ORIGINAL_STORE"};
-          const card=await directConnection?.readPublishedName?.().catch(()=>null);
-          if(!card || !card.binding.approvedCardDigest || card.binding.cardRevision!==active.cardRevision ||
-             storeBindingReference(card.binding)!==storeBindingReference(active)) {
-            desktop.failCardCheck(grant,args.ticket);
-            return {status:"unverified",code:"CHECK_PUBLIC_CARD"};
+          const unavailable = { status: "unverified", code: "CHECK_ORIGINAL_STORE" };
+          if (!desktop.canReview(grant, args.ticket, args.count)) return unavailable;
+          try {
+            const active = await directConnection?.getVerifiedBinding();
+            const summary = await directConnection?.getSummary();
+            if (!active || !summary?.published || active.bindingId !== summary.bindingId ||
+                active.agentId !== summary.agentId || active.cardRevision !== summary.cardRevision ||
+                active.runtimeOrigin !== config.publicOrigin ||
+                active.keyThumbprint !== publicKeyThumbprint(signingIdentity.publicKeyPem) ||
+                args.binding_ref !== storeBindingReference(active)) return unavailable;
+            let receipt: ReturnType<typeof desktop.record> | undefined;
+            const verdict = await evaluatePilot(binding => {
+              if (binding.cardRevision !== active.cardRevision ||
+                  storeBindingReference(binding) !== storeBindingReference(active)) return false;
+              receipt = desktop.record(args, grant, binding);
+              return receipt.status === "verified";
+            });
+            if (verdict === "public_card_unverified") return { status: "unverified", code: "CHECK_PUBLIC_CARD" };
+            if (verdict === "desktop_read_required") return unavailable;
+            if (verdict !== "enabled") {
+              return { status: "blocked", code: "CUTOVER_HELD", entry_mode: "legacy", reason: verdict };
+            }
+            if (receipt?.status !== "verified") return unavailable;
+            return { ...receipt, cutover_check: "restart_required" };
+          } finally {
+            desktop.discardWalk(grant, args.ticket);
           }
-          if(serviceState.state!=="OPERATING" ||
-             loadProductTableSnapshot(productsFilePath,profile.owner_id,tradePlatformRulesCache.current()).table?.merchant_id!==active.merchantId)
-            return {status:"unverified",code:"CHECK_ORIGINAL_STORE"};
-          return desktop.record(args,grant,card.binding);
         },
       }:{}),
       ...(excelEnabled && filePublication?.visibility ? {visibility:filePublication.visibility} : {}),

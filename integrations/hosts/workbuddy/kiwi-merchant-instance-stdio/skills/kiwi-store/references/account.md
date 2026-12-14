@@ -13,7 +13,7 @@
 
 ## 核对会话入口
 
-店主询问目前如何管理店铺时，用 store 回执核对 entry_mode。conversation 表示在 WorkBuddy 对话中经营。entry_source 为 new_store 时，新店从首次开通起就使用会话。pilot 表示原店已通过迁移试点检查。legacy 表示仍保留原入口。没有字段时说明未核实。pilot_status 只描述原店试点，off 不会关闭新店的会话入口。不能由此推断店铺已经营业、商品已上架或真实买家已到达。不要自行修改运行配置或绕过审批。待办、在途任务、渠道或授权未满足时说明具体限制。
+店主询问目前如何管理店铺时，用 store 回执核对 entry_mode。conversation 表示在 WorkBuddy 对话中经营。entry_source 为 new_store 时，新店从首次开通起就使用会话。pilot 表示原店已通过迁移试点检查。legacy 表示仍保留原入口。没有字段时说明未核实。pilot_status 是原店上次启动时的试点判断，不能替代当前复核。off 不会关闭新店的会话入口。不能由此推断店铺已经营业、商品已上架或真实买家已到达。不要自行修改运行配置或绕过审批。待办、在途任务、渠道或授权未满足时说明具体限制。
 
 ## 旧店切换前核对商品
 
@@ -24,6 +24,8 @@
 店主明确要核对原店迁移条件或确认整份商品能否从会话读取时，先查 store。新店或已经切换的店铺不重复迁移。只有原店已授权且在试点范围内，才在本机执行 `node scripts/merchant.mjs verify-migration`，不加参数，不要索取地址、编号、口令、凭据或另一份 Excel。
 
 - verified 且 public_card_checked 为 true 才能说明原店在本次核对中确认了完整公开名片和 products_checked 件商品。未更改名片、商品或入口。后续实际入口以重新查询 store 的 entry_mode 为准。desktop_read_required 表示还需要核对，不代表丢失了原店商品。
+- cutover_check 为 restart_required 时说明“本次原店检查已通过，仍保留原入口，待部署方受控重启后再核实”。这不代表平台已验收、已经切换或可以下线。旧版缺少该字段时，只报告实际查到的商品和名片，不判断当前切换条件。
+- CUTOVER_HELD 表示本次复核暂停。按 reason 说明具体原因。pending_approval 有待办，pending_reconciliation 有待对账的操作，pending_publication 有待核对的商品发布。保留原店和原入口，不要自行审批或重发。原因解除后须重新核对。不得把 store 的旧启动状态当作本次结果。
 - already_connected 表示已在会话中经营。MIGRATION_NOT_REQUESTED 表示当前没有可执行的试点检查。权限不足或数据不一致时保留原店，不更改授权、不创建第二家店。只询问入口、查询单件商品或检查工作簿时不启动全表读取。
 
 CHECK_PUBLIC_CARD 或 public_card_unverified 表示原店公开名片无法与原授权核对。保留原店和经营入口，核对原申请与当前名片，不能重开、重发或自动授权。资料恢复后重新执行 verify-migration。旧版核对回执缺少名片信息时也需重新检查。入口是否切换仍以重启后原店的 entry_mode 为准。

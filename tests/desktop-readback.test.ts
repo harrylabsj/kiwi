@@ -592,21 +592,75 @@ it("名片复查失败只作废本次桌面之前的待切换记录，不接受�
   const f=fixture(),grant=f.client.grant;
   expect(f.check.record(f.proof(),grant,active).status).toBe("verified");
   const other=f.issue().grant;
-  f.check.failCardCheck(other,f.proof(other).ticket);
+  f.check.discardWalk(other,f.proof(other).ticket);
   expect(f.check.valid(active)).toBe(true);
   const old=f.proof(),fresh=f.proof();
   expect(f.check.record(fresh,grant,active).status).toBe("verified");
-  f.check.failCardCheck(grant,old.ticket);
+  f.check.discardWalk(grant,old.ticket);
   expect(f.check.valid(active)).toBe(true);
   const current=f.proof();
-  f.check.failCardCheck(grant,old.ticket);
+  f.check.discardWalk(grant,old.ticket);
   expect(f.check.record(current,grant,active).status).toBe("verified");
   const last=f.proof();
-  f.check.failCardCheck(grant,last.ticket);
+  f.check.discardWalk(grant,last.ticket);
   expect(f.check.valid(active)).toBe(false);
   expect(f.check.record(last,grant,active).status).toBe("unverified");
   expect(f.check.record(f.proof(),grant,active).status).toBe("verified");
   f.check.start(active);
-  f.check.failCardCheck(grant,f.proof().ticket);
+  f.check.discardWalk(grant,f.proof().ticket);
   expect(f.check.valid(active)).toBe(true);
+});
+
+it("迁移复核只接受同一授权的最新完整读取，失败或过期不能再提交", () => {
+  const f = fixture(), grant = f.client.grant;
+  f.check.page(grant, "0", 20, 41);
+  expect(f.check.canReview(grant, undefined, 41)).toBe(false);
+  const old = f.proof();
+  expect(f.check.canReview(grant, old.ticket, 41)).toBe(true);
+  expect(f.check.canReview(grant, old.ticket, 40)).toBe(false);
+  expect(f.check.canReview(f.issue().grant, old.ticket, 41)).toBe(false);
+  const latest = f.proof();
+  f.check.discardWalk(grant, old.ticket);
+  expect(f.check.canReview(grant, latest.ticket, 41)).toBe(true);
+  f.check.discardWalk(grant, latest.ticket);
+  expect(f.check.canReview(grant, latest.ticket, 41)).toBe(false);
+  expect(f.check.record(latest, grant, active).status).toBe("unverified");
+  const expired = f.proof();
+  f.advance(300000);
+  expect(f.check.canReview(grant, expired.ticket, 41)).toBe(false);
+  const revoked = f.proof();
+  f.store.revokeToken(f.client.pair.access_token);
+  expect(f.check.canReview(grant, revoked.ticket, 41)).toBe(false);
+  expect(existsSync(f.file)).toBe(false);
+});
+
+function liveReview(reply: Record<string, unknown>) {
+  const base = desktop();
+  return verifyMigration({
+    listTools: base.listTools,
+    callTool: async (name, args) => {
+      const result = await base.callTool(name, args);
+      if (name !== VERIFY_MIGRATION) return result;
+      return { ...result, structuredContent: { ...result.structuredContent, ...reply } };
+    },
+  }, ref);
+}
+it("全表核对与实际切换分开，只有本次确认的受控重启状态才可展示", async () => {
+  const result = await liveReview({ cutover_check: "restart_required" });
+  expect(result).toEqual({
+    status: "verified", entry_mode: "legacy", products_checked: 41,
+    public_card_checked: true, excel_authorized: true, cutover_check: "restart_required",
+  });
+  expect(await liveReview({ cutover_check: "enabled" })).toEqual({ status: "unverified", code: "CHECK_ORIGINAL_STORE" });
+});
+it.each(["pending_approval", "pending_publication", "pending_reconciliation", "device_authority_unverified",
+  "protected_channel_in_use", "approval_in_progress", "store_not_ready"])(
+  "展示本次原店检查暂停原因，隐藏旧状态和原始回执 %s", async reason => {
+    const safe = { status: "blocked", entry_mode: "legacy", code: "CUTOVER_HELD", reason };
+    expect(await liveReview({ ...safe, private_detail: "private", account: "secret" })).toEqual(safe);
+  });
+it.each([{reason:"enabled"}, {reason:"private-value"}, {reason:"pending_approval",entry_mode:"conversation"},
+  {reason:"pending_approval",truncated:true}])("不回显未核实的切换原因 %j", async fault => {
+  expect(await liveReview({ status: "blocked", code: "CUTOVER_HELD", entry_mode: "legacy", ...fault }))
+    .toEqual({ status: "unverified", code: "CHECK_ORIGINAL_STORE" });
 });

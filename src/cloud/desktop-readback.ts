@@ -313,7 +313,12 @@ export function desktopReadback(input: Inputs) {
     )
       save({ ...data, grant: current });
   }
-  function failCardCheck(grant: string, ticket: unknown) {
+  function canReview(grant: string, ticket: unknown, count: unknown) {
+    const walk = walks.get(grant);
+    return !!walk?.ticket && walk.ticket === ticket && walk.total === count &&
+      walk.expires > now() && grantsForStore().has(grant);
+  }
+  function discardWalk(grant: string, ticket: unknown) {
     const walk = walks.get(grant);
     if (!walk?.ticket || walk.ticket !== ticket) return;
     walks.delete(grant);
@@ -323,5 +328,5 @@ export function desktopReadback(input: Inputs) {
     if (data?.phase === "admitted" || (discardCheck && data?.phase === "checked"))
       save({ version: 1, tenant, phase: "inactive" });
   }
-  return { page, channel, record, valid, start, leave, rotate, failCardCheck };
+  return { page, channel, record, valid, start, leave, rotate, canReview, discardWalk };
 }
