@@ -80,6 +80,8 @@ if (loseSignature) assert.ok(managed);
 const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
+const lostCustody = process.argv.includes("--lost-custody");
+if (lostCustody) assert.ok(managed && !resumePreparation && !resumeReview);
 const lostReservation = process.argv.includes("--lost-reservation");
 if (lostReservation) assert.ok(managed && !resumePreparation && !resumeReview);
 if (browserReview || resumeReview) assert.ok(managed);
@@ -270,7 +272,7 @@ async function account() {
     merchantId: JSON.parse(profile.text).merchant_id,
   };
 }
-async function interruptPreparation(providers, request, digest) {
+async function interruptPreparation(providers, request, digest, receipt) {
   const { ownerFetch, origin, accountScope, merchantId, requestId } = providers.catalogOpening;
   const { workspace, desktopDir, privateDir } = providers;
   const input = {
@@ -278,7 +280,7 @@ async function interruptPreparation(providers, request, digest) {
     account: await providers.verifiedAccountStores(),
     application: await providers.verifiedApplication(),
     release: await providers.verifiedRelease(),
-    settings: { origin, accountScope, merchantId, requestId }, request, digest,
+    settings: { origin, accountScope, merchantId, requestId }, request, digest, receipt,
   };
   const worker = fork(join(repo, "scripts/fixtures/interrupted-preparation.mjs"), [], {
     execArgv: [], timeout: 90000,
@@ -1662,11 +1664,22 @@ async function run() {
   const denied = retryStore || process.argv.includes("--deny-owner");
   const switched = process.argv.includes("--switch-owner");
   const missingUI = process.argv.includes("--owner-ui-unavailable");
-  let credentialStores = 0;
-  host.providers.storeCredential = async (target, bytes) => {
+  let credentialStores = 0, vaultReceipt, originalBuffer, vaultReads = 0;
+  if (lostCustody) host.providers.readCredentialReceipt = async () => {
+    vaultReads++;
+    return vaultReceipt;
+  };
+  host.providers.storeCredential = async (target, bytes, metadata) => {
     credentialStores++;
     credentialTarget = target;
     ownerPassword = Buffer.from(bytes);
+    if (lostCustody) {
+      assert.equal(credentialStores, 1);
+      assert.match(metadata.preparationRef, /^sha256:[a-f0-9]{64}$/);
+      originalBuffer = bytes;
+      vaultReceipt = { status: "stored", preparationRef: metadata.preparationRef };
+      throw Error("isolated reply lost after vault commit");
+    }
     return true;
   };
   let responseLost = false;
@@ -1932,6 +1945,29 @@ async function run() {
     managedLaunch = host.open().openCatalogStore(requestedStore);
     console.log("PASS prepared host exited under lease without submission; rechecking original application");
   } else if (managed) prepared.resolve(true);
+  if (lostCustody) {
+    assert.deepEqual(await managedLaunch, { status: "blocked", code: "OWNER_CUSTODY_REQUIRED" });
+    assert.equal(credentialStores, 1);
+    assert.ok(originalBuffer.every(byte => byte === 0));
+    const dir = join(host.privateDir, "opening");
+    const pending = join(dir, "custody-pending.json"), ready = join(dir, "prepared.json");
+    const journal = readFileSync(pending);
+    assert.ok(!journal.includes(ownerPassword) && !journal.includes(vaultReceipt.preparationRef));
+    assert.equal(existsSync(ready), false);
+    assert.equal(host.publications.length + presentations, 0);
+    delete providers.reserveOriginalApplication;
+    // The separate worker has no password, no credential writer and no
+    // submission capability. Interrupt it at the platform approval boundary.
+    await interruptPreparation(providers, requestedStore, credentialTarget.digest, await providers.readCredentialReceipt());
+    assert.equal(existsSync(pending), false);
+    assert.deepEqual(readFileSync(ready), journal);
+    assert.equal(existsSync(join(dir, "submitted.json")), false);
+    assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+    assert.equal(credentialStores, 1);
+    assert.equal(host.publications.length + presentations, 0);
+    managedLaunch = host.open().openCatalogStore(requestedStore);
+    console.log("PASS lost vault reply recovered by receipt alone, separate host exited before publication approval");
+  }
   const launch = managedLaunch ?? (reservation ? reservation.openReservedStore() : host.open().openStore({
     storeName: shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
   }));
@@ -1944,6 +1980,15 @@ async function run() {
     assert.equal(returned, false);
     assert.equal(output, undefined);
   } else opened = await launch;
+  if (lostCustody) {
+    assert.equal(credentialStores, 1);
+    assert.equal(vaultReads, 2);
+    assert.equal(openingPosts, 1);
+    assert.equal(reservations, 1);
+    assert.equal(reviewCount, 1);
+    assert.deepEqual(host.publications, [credentialTarget.digest]);
+    console.log("PASS custody receipt reread, one vault write and one submission of the original program");
+  }
   if (lostReservation) {
     assert.equal(reservations, 1);
     assert.equal(openingPosts, 1);
@@ -3248,7 +3293,9 @@ async function run() {
       ...(changeBeforeReservation ? { changed_price_held_before_reservation: true, opening_posts: openingPosts } : {}),
       ...(lostReservation ? { reservation_reply_lost: true, reservation_host_exited: true, reservations, opening_posts: openingPosts,
         recovered_without_allocator: true, credential_stores: credentialStores } : {}),
-      one_call: !lostReservation && !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(lostCustody ? { custody_reply_lost: true, credential_stores: credentialStores, custody_receipt_reads: vaultReads,
+        custody_worker_exited: true, same_deployment_digest: true, opening_posts: openingPosts, reservations } : {}),
+      one_call: !lostCustody && !lostReservation && !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),

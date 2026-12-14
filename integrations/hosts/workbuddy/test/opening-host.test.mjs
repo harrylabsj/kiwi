@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   readFileSync,
   writeFileSync,
   rmSync,
@@ -1585,6 +1586,124 @@ test("lost reservation reply rejects a different verified application at prepara
   assert.equal(result.status, "blocked");
   assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
   assert.equal(f.custody.length + f.publications.length, 0);
+});
+
+async function interruptedCustody(withBatch = true) {
+  const sample = await reservationFixture();
+  const { f, stats } = sample;
+  if (!withBatch) sample.input = { storeName: sample.input.storeName };
+  const vault = { writes: 0, reads: 0, authorizations: 0 };
+  f.providers.storeCredential = async (target, bytes, metadata) => {
+    vault.writes++;
+    vault.buffer = bytes;
+    vault.target = target;
+    vault.receipt = { status: "stored", preparationRef: metadata?.preparationRef };
+    throw Error("isolated vault reply lost");
+  };
+  f.providers.readCredentialReceipt = async (...args) => {
+    vault.reads++;
+    assert.deepEqual(args, []);
+    return vault.receipt;
+  };
+  f.providers.authorizePublication = async () => {
+    vault.authorizations++;
+    return false;
+  };
+  const first = await f.open().openCatalogStore(sample.input);
+  assert.equal(first.status, "blocked");
+  assert.equal(vault.writes, 1);
+  assert.ok(vault.buffer.every(n => n === 0));
+  assert.equal(vault.authorizations, 0);
+  assert.equal(f.publications.length, 0);
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  const dir = join(f.privateDir, "opening");
+  const pending = join(dir, "custody-pending.json"), prepared = join(dir, "prepared.json");
+  assert.equal(existsSync(prepared), false);
+  assert.equal(existsSync(pending), true);
+  assert.match(vault.receipt.preparationRef, /^sha256:[a-f0-9]{64}$/);
+  const bytes = readFileSync(pending, "utf8");
+  assert.doesNotMatch(bytes, /password|bootstrap|sharecode|opn_|mkt_|\.xlsx|可上架|请求凭据/);
+  assert.ok(!bytes.includes(vault.receipt.preparationRef));
+  delete f.providers.reserveOriginalApplication;
+  return { ...sample, vault, dir, pending, prepared, bytes };
+}
+
+test("vault reply lost: verify the original receipt before asking for platform approval", async () => {
+  for (const batch of [true, false]) {
+    const { f, input, stats, vault, pending, prepared, bytes } = await interruptedCustody(batch);
+    const result = await f.open().openCatalogStore(input);
+    assert.deepEqual(result, { status: "blocked", code: "PUBLICATION_NOT_AUTHORIZED" });
+    assert.equal(existsSync(pending), false);
+    assert.equal(readFileSync(prepared, "utf8"), bytes);
+    assert.equal(vault.reads, 1);
+    assert.equal(vault.authorizations, 1);
+    assert.equal(vault.writes, 1);
+    assert.equal(f.publications.length, 0);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  }
+});
+
+test("vault reply lost: unavailable, mismatched or stale proof never grants publication", async () => {
+  const { f, vault, input, pending, prepared, bytes, stats } = await interruptedCustody();
+  const match = vault.receipt;
+  for (const reply of [true, null, {}, { ...match, status: "removed" },
+      { ...match, preparationRef: "sha256:" + "2".repeat(64) }, { ...match, other: true }]) {
+    vault.receipt = reply;
+    assert.deepEqual(await f.open().openCatalogStore(input), { status: "blocked", code: "OWNER_CUSTODY_REQUIRED" });
+  }
+  f.providers.readCredentialReceipt = async () => { throw Error("private vault unavailable"); };
+  assert.deepEqual(await f.open().openCatalogStore(input), { status: "blocked", code: "OWNER_CUSTODY_REQUIRED" });
+  delete f.providers.readCredentialReceipt;
+  assert.equal((await f.open().openCatalogStore(input)).status, "blocked");
+  assert.equal((await f.open().submitOnce()).status, "blocked");
+  assert.equal(existsSync(prepared), false);
+  assert.equal(readFileSync(pending, "utf8"), bytes);
+  assert.equal(vault.authorizations + f.publications.length, 0);
+  assert.equal(vault.writes, 1);
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+});
+
+for (const change of ["withdrawal", "journal", "file", "program", "workspace", "claim", "other-host"]) {
+  test("vault reply lost: hold a concurrent change to " + change, async () => {
+    const { f, input, read, vault, pending, prepared, bytes, dir } = await interruptedCustody();
+    f.providers.readCredentialReceipt = async () => {
+      if (change === "withdrawal") read().status = "canceled";
+      if (change === "journal") writeFileSync(pending, bytes + " ");
+      if (change === "file") writeFileSync(input.workbook, "changed");
+      if (change === "program") writeFileSync(join(dir,"deployment","index.js"), "changed");
+      if (change === "workspace") writeFileSync(join(f.target, "index.js"), "changed");
+      if (change === "claim") writeFileSync(join(dir, "submitted.json"), "{}");
+      if (change === "other-host") writeFileSync(prepared, "do not overwrite");
+      return vault.receipt;
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(result.status, "blocked");
+    assert.equal(vault.authorizations + f.publications.length, 0);
+    assert.equal(vault.writes, 1);
+    if (change === "other-host") assert.equal(readFileSync(prepared, "utf8"), "do not overwrite");
+    else assert.equal(existsSync(prepared), false);
+    assert.equal(existsSync(pending), true);
+  });
+}
+
+test("vault reply lost: a renamed pending file is not an independent receipt", async () => {
+  const { f, input, vault, pending, prepared } = await interruptedCustody();
+  renameSync(pending, prepared);
+  vault.receipt = null;
+  const result = await f.open().openCatalogStore(input);
+  assert.equal(vault.authorizations + f.publications.length, 0);
+  assert.equal(vault.writes, 1);
+  assert.deepEqual(result, { status: "blocked", code: "OWNER_CUSTODY_REQUIRED" });
+});
+
+test("vault reply lost: a later retry still requires the original vault record", async () => {
+  const { f, input, vault } = await interruptedCustody();
+  assert.equal((await f.open().openCatalogStore(input)).code, "PUBLICATION_NOT_AUTHORIZED");
+  vault.receipt = null;
+  assert.equal((await f.open().openCatalogStore(input)).code, "OWNER_CUSTODY_REQUIRED");
+  assert.equal(vault.authorizations, 1);
+  assert.equal(vault.writes, 1);
+  assert.equal(f.publications.length, 0);
 });
 
 async function interruptedPreparation(withBatch = true) {
