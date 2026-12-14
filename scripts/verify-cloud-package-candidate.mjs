@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Validate all current npm shipping bytes and the actual tarball plan, not metadata equality alone. */
+import { cloudModuleGraph } from "./lib/cloud-module-graph.mjs";
 import { supportsMerchantOpening } from "./lib/merchant-opening-package.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
 import assert from "node:assert/strict";
@@ -68,6 +69,8 @@ for (const row of manifest.files) {
   assert.equal(sha256(readFileSync(file)), row.sha256, `changed shipping file ${row.path}`);
 }
 assert.equal(aggregate(manifest.files), manifest.artifact_sha256);
+const graph = cloudModuleGraph(dir, manifest.files, pkg.dependencies);
+stage("runtime-imports-verified");
 assert.equal(manifest.file_count, manifest.files.length);
 assert.equal(assertBudget(manifest.files), manifest.total_bytes);
 const lock = json(path.join(dir, "deployment-lock.json"));
@@ -117,5 +120,7 @@ console.log(
     tgz_sha256: sha256(readFileSync(tgz)),
     actual_pack: packed,
     direct_dependencies: Object.keys(pkg.dependencies).length,
+    runtime_modules: graph.files.length,
+    local_import_edges: graph.local_edges,
   }),
 );

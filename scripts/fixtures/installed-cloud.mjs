@@ -9,6 +9,7 @@ import { join, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertLockedPiPackages, writeCloudEntrypoint } from "../build-npm-shipping.mjs";
+import { cloudModuleGraph } from "../lib/cloud-module-graph.mjs";
 import { packRecord } from "../lib/npm-pack-record.mjs";
 import { copyManagedUpgradeVerifier } from "../copy-managed-upgrade-verifier.mjs";
 import {
@@ -110,6 +111,7 @@ export function packDevelopmentProgram(root, python) {
   const extracted = json(join(directory,"build-manifest.json"));
   assert.deepEqual(extracted, manifest);
   assertFiles(directory, manifest);
+  const graph = cloudModuleGraph(directory, manifest.files, json(join(directory, "package.json")).dependencies);
   const inspector = join(repo,"integrations/hosts/workbuddy/kiwi-merchant-buddy/experts",
     "kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/inspect_cloud_cli.py");
   const checked = JSON.parse(execFileSync(python,[inspector,file,manifest.runtime_version,directory],
@@ -117,7 +119,8 @@ export function packDevelopmentProgram(root, python) {
   assert.equal(checked.aggregate, manifest.artifact_sha256);
   assert.equal(checked.installed.files, manifest.file_count);
   assert.equal(checked.sourceCommit, null);
-  return {manifest:extracted, archive:{...archive,local_test_only:true,installed_files:checked.installed.files}};
+  return {manifest:extracted, archive:{...archive,local_test_only:true,installed_files:checked.installed.files,
+    runtime_modules:graph.files.length,local_import_edges:graph.local_edges}};
 }
 
 // Reuse only lock-addressed npm blobs. Do not inherit credentials, proxy,
