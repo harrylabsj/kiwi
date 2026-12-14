@@ -92,8 +92,19 @@ export async function verifyOpeningAuthorization({
     const csrf = /name="csrf" value="([^"]+)"/.exec(form.html)?.[1];
     assert.ok(csrf);
     const denied = oauth.authorizeSubmit({ csrf, decision: "deny" }, ownerSession);
-    assert.equal((await fetch(denied.headers.location)).status, 400);
-    assert.equal((await declinedLaunch.next()).code, "AUTHORIZATION_DENIED");
+    // A valid first-install decision renders a receipt even when access was denied.
+    const callback = new URL(denied.headers.location);
+    assert.equal(callback.origin, new URL(entry).origin);
+    assert.equal(callback.searchParams.get("error"), "access_denied");
+    assert.equal(callback.searchParams.has("code"), false);
+    const response = await fetch(callback, { redirect: "error" });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
+    const receipt = await response.text();
+    assert.match(receipt, /本次未授权连接店铺/);
+    assert.match(receipt, /不会通过这次请求上传首批商品/);
+    assert.match(receipt, /拒绝连接不会撤回开店申请/);
+    assert.deepEqual(await declinedLaunch.next(), { status: "blocked", code: "AUTHORIZATION_DENIED" });
     assert.equal(await declinedLaunch.closed, 2);
     assert.equal(existsSync(join(dir, "binding.json")), false);
     assert.equal(existsSync(join(dir, "token.enc")), false);
