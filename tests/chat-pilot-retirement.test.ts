@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { evaluateChatPilot,pilotCollectionRevision } from "../src/cloud/chat-pilot.js";
 import { deviceAuthority } from "../src/cloud/device-authority.js";
+import { migrateMemorySchema } from "../src/agent/memory/schema.js";
+import { WriteApprovalCandidateStore } from "../src/agent/merchant/action-candidate.js";
 import { MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
 import { WorkbenchReconciliationStore } from "../src/http/merchant-management/reconciliation-worker.js";
 import { WorkbenchConfirmationStore } from "../src/http/merchant-management/webauthn-confirmation.js";
@@ -38,6 +40,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "chat-retire-"));
   db = new DatabaseSync(join(dir, "state.sqlite"));
   oauth = new DatabaseSync(join(dir, "oauth.sqlite"));
+  migrateMemorySchema(db);
   new WorkbenchReconciliationStore({ db, now: iso });
   new WorkbenchConfirmationStore({ db, now: iso });
   new MerchantManagementOperationStore({ db, now: iso });
@@ -143,6 +146,34 @@ it("仅在原绑定、就绪及授权通过后核对商品发布，不完整的�
     expect(await status({reviewPublications:async()=>report})).toBe("publication_check_unavailable");
   }
 });
+it.each(["before", "during"] as const)("已批准但尚未执行的原单阻止切换，且不改写决定 %s", async (when) => {
+  db.prepare("INSERT INTO principals(principal_id,owner_id,role,created_at,updated_at) VALUES(?,?,'merchant',?,?)")
+    .run(principal, owner, iso(), iso());
+  const store = new WriteApprovalCandidateStore({ db, principalId: principal, now: iso });
+  const approve = () => {
+    const candidate = store.create({
+      tool: "draft_product_change", arguments: { sku: "fixture" },
+      preconditions: { principal, merchant_id: owner }, risk: "high",
+      expires_at: new Date(now() + 60000).toISOString(),
+    });
+    return store.markApproved(candidate.candidate_id);
+  };
+  let original = when === "before" ? approve() : undefined;
+  const current = {
+    pending: () => store.readPending().length,
+    approvedCard: async () => {
+      original ??= approve();
+      return options.approvedCard();
+    },
+  };
+  expect(await status(current)).toBe("pending_reconciliation");
+  expect(store.readPending()).toEqual([]);
+  expect(store.get(original!.candidate_id)).toEqual(original);
+  expect(store.executionWasClaimed(original!.candidate_id)).toBe(false);
+  store.supersede(original!.candidate_id);
+  expect(await status(current)).toBe("enabled");
+});
+
 it("关联收款、微信和仍需核实的在途操作不能被旧入口切换覆盖", async () => {
   db.exec(
     "INSERT INTO alipay_collection_config(merchant_id,version,enabled,recipient) VALUES('shop-1','fixture',1,'fixture')",

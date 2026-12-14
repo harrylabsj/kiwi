@@ -132,6 +132,33 @@ it("名字和授权均匹配但未做桌面读取时不能切换，顺序读取�
   f.advance(30 * 60000);
   expect(f.check.valid(active)).toBe(false);
 });
+it("同一授权重新读取第一页后中断，重启不能借用上次的通过记录", () => {
+  const f = fixture(), grant = f.client.grant;
+  expect(f.check.record(f.proof(), grant, active).status).toBe("verified");
+  expect(f.check.valid(active)).toBe(true);
+  f.check.page(f.issue().grant, "0", 20, 41);
+  expect(desktopReadback(f.input).valid(active)).toBe(true);
+  f.check.page(grant, "0", 20, 41);
+  expect(desktopReadback(f.input).valid(active)).toBe(false);
+  f.advance(300001);
+  expect(f.check.page(grant, "20", 20, 41)).toBeUndefined();
+  expect(f.check.record(f.proof(), grant, active).status).toBe("verified");
+  expect(desktopReadback(f.input).valid(active)).toBe(true);
+});
+
+it("复核期间库存变动，恢复旧库存后仍须重新完整读取", () => {
+  const f = fixture(), grant = f.client.grant;
+  expect(f.check.record(f.proof(), grant, active).status).toBe("verified");
+  const retry = f.proof();
+  const previous = f.rows[1]!.stock;
+  f.rows[1]!.stock = 10;
+  expect(f.check.record(retry, grant, active).status).toBe("unverified");
+  f.rows[1]!.stock = previous;
+  expect(desktopReadback(f.input).valid(active)).toBe(false);
+  expect(f.check.record(retry, grant, active).status).toBe("unverified");
+  expect(f.check.record(f.proof(), grant, active).status).toBe("verified");
+});
+
 it("跳页、重叠、跨授权、回执过期及篡改均不能取得有效核验", () => {
   const f = fixture(),
     g = f.client.grant,
@@ -194,6 +221,9 @@ it("错误授权来源、缺少范围、其他店主和已经撤销的客户端�
   expect(f.check.valid(active)).toBe(false);
   writeFileSync(f.file, "{");
   expect(() => f.check.valid(active)).toThrow();
+  const another = f.issue().grant;
+  expect(f.check.record(f.proof(another), another, active).status).toBe("verified");
+  expect(desktopReadback(f.input).valid(active)).toBe(true);
 });
 it("残缺记录、过期签名、同名但不同的迁移授权不能替代实际读取", () => {
   const f = fixture();
@@ -363,9 +393,12 @@ it("收款核对后状态变化、凭据过期或撤销不得放行", () => {
     const page = f.proof(grant);
     return { ...page, collection_ticket: f.check.channel(grant, page.ticket!) };
   };
+  expect(f.check.record(prepare(), grant, active).status).toBe("verified");
   const changed = prepare();
   version = "changed";
   expect(f.check.record(changed, grant, active).status).toBe("unverified");
+  version = "current";
+  expect(desktopReadback(f.input).valid(active)).toBe(false);
   const expired = prepare();
   f.advance(5 * 60000);
   expect(f.check.record(expired, grant, active).status).toBe("unverified");
@@ -448,10 +481,12 @@ it.each([true, false])("微信核对只接受同一授权、同一原店和同�
     f.check.record({ ...wrong, weixin_ticket: wrong.collection_ticket }, a.grant, active).status,
   ).toBe("unverified");
   expect(f.check.record(wrong, a.grant, active).status).toBe("unverified");
+  expect(f.check.record(prepare(), a.grant, active).status).toBe("verified");
   const stale = prepare();
   revision = "changed";
   expect(f.check.record(stale, a.grant, active).status).toBe("unverified");
   revision = "original-weixin";
+  expect(desktopReadback(f.input).valid(active)).toBe(false);
   const good = prepare();
   expect(f.check.record(good, a.grant, active)).toMatchObject({
     status: "verified",
@@ -560,11 +595,16 @@ it("名片复查失败只作废本次桌面之前的待切换记录，不接受�
   f.check.failCardCheck(other,f.proof(other).ticket);
   expect(f.check.valid(active)).toBe(true);
   const old=f.proof(),fresh=f.proof();
+  expect(f.check.record(fresh,grant,active).status).toBe("verified");
   f.check.failCardCheck(grant,old.ticket);
   expect(f.check.valid(active)).toBe(true);
-  f.check.failCardCheck(grant,fresh.ticket);
+  const current=f.proof();
+  f.check.failCardCheck(grant,old.ticket);
+  expect(f.check.record(current,grant,active).status).toBe("verified");
+  const last=f.proof();
+  f.check.failCardCheck(grant,last.ticket);
   expect(f.check.valid(active)).toBe(false);
-  expect(f.check.record(fresh,grant,active).status).toBe("unverified");
+  expect(f.check.record(last,grant,active).status).toBe("unverified");
   expect(f.check.record(f.proof(),grant,active).status).toBe("verified");
   f.check.start(active);
   f.check.failCardCheck(grant,f.proof().ticket);

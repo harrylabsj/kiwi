@@ -147,6 +147,20 @@ export function desktopReadback(input: Inputs) {
       walks.delete(grant);
       return;
     }
+    if (cursor === "0") {
+      // A new migration walk supersedes this grant's pending check. Retire
+      // it before returning any rows, even if the caller never finishes.
+      // Ordinary product reads and already admitted stores are unaffected.
+      let previous;
+      try {
+        previous = read();
+      } catch (error) {
+        // A full walk can replace a malformed receipt, which is never valid.
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (previous?.phase === "checked" && previous.grant === grant)
+        save({ version: 1, tenant, phase: "inactive" });
+    }
     current.offset += count;
     if (current.offset === total) current.ticket = randomBytes(32).toString("hex");
     return current.ticket;
@@ -303,10 +317,6 @@ export function desktopReadback(input: Inputs) {
     const walk = walks.get(grant);
     if (!walk?.ticket || walk.ticket !== ticket) return;
     walks.delete(grant);
-    // A stale response cannot cancel a newer walk or another desktop's proof.
-    const data = read();
-    if (data?.phase === "checked" && data.grant === grant)
-      save({version: 1, tenant, phase: "inactive"});
   }
   function leave(discardCheck = false) {
     const data = read();
