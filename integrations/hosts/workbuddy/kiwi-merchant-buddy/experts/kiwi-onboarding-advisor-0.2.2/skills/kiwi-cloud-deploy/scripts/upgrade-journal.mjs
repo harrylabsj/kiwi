@@ -3,6 +3,8 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+export const HISTORY_SCOPE = "business_devices_channels_v1";
+
 export function inTransaction(db, work) {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -46,6 +48,10 @@ export function withJournal(target, create, work) {
         program_check TEXT NOT NULL CHECK(program_check IN ('observed_digest','installed_copy')),
         history_check TEXT NOT NULL CHECK(history_check IN ('matched','operator_only'))
       );
+      CREATE TABLE IF NOT EXISTS upgrade_check_scope (
+        operation_id TEXT PRIMARY KEY REFERENCES upgrade_checks(operation_id),
+        receipt_ref TEXT NOT NULL, scope TEXT NOT NULL
+      );
       CREATE UNIQUE INDEX IF NOT EXISTS one_open_upgrade ON upgrades(app_id)
         WHERE state NOT IN ('restored','observed_complete');
     `);
@@ -63,6 +69,13 @@ export function lastOperation(db, target) {
     const checks = known && db.prepare(
       "SELECT program_check,history_check FROM upgrade_checks WHERE operation_id=? AND receipt_ref=?"
     ).get(row.id, row.receipt_ref);
+    if (checks?.history_check === "matched") {
+      const available = db.prepare("SELECT 1 FROM sqlite_master WHERE name='upgrade_check_scope' AND type='table'").get();
+      const scope = available && db.prepare(
+        "SELECT scope FROM upgrade_check_scope WHERE operation_id=? AND receipt_ref=?"
+      ).get(row.id, row.receipt_ref);
+      checks.history_scope = scope?.scope === HISTORY_SCOPE ? HISTORY_SCOPE : "unrecorded";
+    }
     row.checks = checks ?? { program_check: "unrecorded", history_check: "unrecorded" };
   }
   return row ?? null;
@@ -96,6 +109,10 @@ export function setState(db, row, state, receiptRef = row.receipt_ref, checks) {
   if (state === "observed_complete") {
     db.prepare("INSERT INTO upgrade_checks(operation_id,receipt_ref,program_check,history_check) VALUES(?,?,?,?)")
       .run(row.id, receiptRef, checks.program, checks.history);
+    if (checks.history === "matched") {
+      db.prepare("INSERT INTO upgrade_check_scope(operation_id,receipt_ref,scope) VALUES(?,?,?)")
+        .run(row.id, receiptRef, HISTORY_SCOPE);
+    }
   }
 }
 

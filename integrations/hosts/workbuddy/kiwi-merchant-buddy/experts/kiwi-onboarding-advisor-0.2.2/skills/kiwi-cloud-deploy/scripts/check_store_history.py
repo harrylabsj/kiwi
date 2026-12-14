@@ -1,6 +1,7 @@
 """Compare private stopped store copies without opening a writable SQLite connection."""
 from contextlib import closing
 from itertools import zip_longest
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -31,12 +32,40 @@ GROUPS = {
         "workbench_approval_outbox": {"merchant_id", "operation_id", "status"},
         "workbench_reconciliation_jobs": {"merchant_id", "operation_id", "status"},
     },
+    "devices": {
+        "workbench_webauthn_credentials": {"credential_id", "merchant_id", "actor_id", "sign_count", "revoked_at",
+                                             "public_key_pem", "origin", "rp_id"},
+        "workbench_webauthn_registrations": {"registration_id", "merchant_id", "actor_id", "used_at"},
+        "workbench_confirmation_requests": {"confirmation_id", "merchant_id", "consumed_at"},
+        "workbench_device_operations": {"operation_digest", "merchant_id", "actor_id", "completed_at"},
+    },
     "operations": {
         "merchant_operating_plans": {"merchant_id", "plan_id", "sku", "status"},
         "merchant_operating_plan_events": {"plan_id"},
         "followup_tasks": {"merchant_id", "task_id", "status"},
     },
 }
+
+
+COLLECTION = {
+    "alipay_collection_config": {"merchant_id", "version", "enabled", "recipient", "account", "qr_png_base64"},
+    "alipay_collection_audit": {"version", "merchant_id", "actor_id", "enabled"},
+    "alipay_collection_audit_changes": {"version", "recipient_changed", "account_changed", "qr_changed"},
+}
+AUTHORITY = {
+    "owner_device_authority": {"singleton", "merchant_id", "actor_id", "origin", "public_key"},
+    "owner_device_authorizations": {"grant_id", "target", "grant_digest", "withdrawn_at", "withdrawal_document"},
+}
+WEIXIN = {
+    "owner_binding": {"singleton", "epoch", "principal", "fingerprint", "revision", "conversation"},
+    "owner_turn": {"seq", "message_key", "epoch", "state"},
+    "owner_agent_turn": {"seq"},
+    "owner_followup_preference": {"principal", "style", "version"},
+    "owner_reply_draft": {"id", "epoch", "version", "body"},
+    "owner_reply_draft_discard": {"id", "discarded"},
+    "owner_reconnect": {"next_key", "previous_key", "epoch", "committed"},
+}
+CHAT_DB = "owner-conversation.v1.sqlite"
 
 
 def private_stamp(path, directory=False):
@@ -54,15 +83,19 @@ def inspect(root):
     files = {root: private_stamp(root, True)}
     for name in ("state.sqlite", "merchant-identity.json", "products.json"):
         files[root / name] = private_stamp(root / name)
-    # immutable=1 ignores journals. Never compare an uncheckpointed copy.
-    for suffix in ("-wal", "-shm", "-journal"):
-        if os.path.lexists(root / ("state.sqlite" + suffix)):
-            raise Hold("database_not_settled")
+    settled(root / "state.sqlite")
     return files
 
 
-def connect(root):
-    uri = (root / "state.sqlite").as_uri() + "?mode=ro&immutable=1"
+def settled(file):
+    # immutable=1 ignores journals. Never compare an uncheckpointed copy.
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.lexists(str(file) + suffix):
+            raise Hold("database_not_settled")
+
+
+def connect(root, name="state.sqlite"):
+    uri = (root / name).as_uri() + "?mode=ro&immutable=1"
     db = sqlite3.connect(uri, uri=True)
     try:
         db.executescript("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")
@@ -80,7 +113,7 @@ def columns(db, name):
         return None
     if found != ("table",):
         raise Hold("schema_unverified")
-    # Table names only come from GROUPS.
+    # Only the fixed business, device and channel table names are queried.
     fields = list(db.execute(f'PRAGMA table_info("{name}")'))
     keys = sorted((f[5], f[1]) for f in fields if f[5])
     if not keys:
@@ -94,11 +127,11 @@ def quoted(names):
 
 def compare_table(left, right, name, required, group):
     a, b = columns(left, name), columns(right, name)
-    if name == "manual_order_revisions" and not a:
-        # This table was introduced later. An empty new table is compatible.
-        if b and (not required.issubset(b[0]) or right.execute(
-                "SELECT 1 FROM manual_order_revisions LIMIT 1").fetchone()):
-            raise Hold("orders_changed")
+    if name in {"manual_order_revisions", "workbench_device_operations", "owner_reconnect"} and not a:
+        # An older store may predate these tables. A freshly introduced
+        # table is compatible only while it has no records.
+        if b and (not required.issubset(b[0]) or right.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone()):
+            raise Hold(group + "_changed")
         return
     if not a or a != b or not required.issubset(a[0]):
         raise Hold("schema_unverified")
@@ -106,6 +139,83 @@ def compare_table(left, right, name, required, group):
     for before, after in zip_longest(left.execute(query), right.execute(query)):
         if before != after or any(type(x) is not type(y) for x, y in zip(before, after)):
             raise Hold(group + "_changed")
+
+
+def check_protected_state(left, right, owner, principal):
+    # Device signing authority is optional, but its history is not optional
+    # once enabled. An empty or incomplete pair cannot attest continuity.
+    presence = [bool(columns(db, name)) for db in (left, right) for name in AUTHORITY]
+    if any(presence):
+        if not all(presence):
+            raise Hold("devices_changed")
+        for name, required in AUTHORITY.items():
+            compare_table(left, right, name, required, "devices")
+        pins = left.execute("SELECT merchant_id,actor_id FROM owner_device_authority").fetchall()
+        if pins != [(owner, principal)]:
+            raise Hold("identity_unverified")
+    # Without HTTPS and signed A2A the Runtime never creates these tables.
+    # Enabling support may create empty tables, never extra payment records.
+    old = [bool(columns(left, name)) for name in COLLECTION]
+    new = [bool(columns(right, name)) for name in COLLECTION]
+    if not any(old) and not any(new):
+        return
+    if not all(new) or (any(old) and not all(old)):
+        raise Hold("collection_changed")
+    for name, required in COLLECTION.items():
+        if all(old):
+            compare_table(left, right, name, required, "collection")
+        elif not required.issubset(columns(right, name)[0]) or right.execute(
+                f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
+            raise Hold("collection_changed")
+    if not any(old):
+        return
+    # Audit order is meaningful even when the same records exist on both sides.
+    for db in (left, right):
+        current = db.execute("SELECT version,enabled FROM alipay_collection_config WHERE merchant_id=?",
+                             (owner,)).fetchone()
+        latest = db.execute("""SELECT a.version,a.enabled,a.actor_id,c.version FROM alipay_collection_audit a
+            LEFT JOIN alipay_collection_audit_changes c ON a.version=c.version
+            WHERE a.merchant_id=? ORDER BY a.rowid DESC LIMIT 1""", (owner,)).fetchone()
+        if current or latest:
+            if not current or latest != (*current, principal, current[0]):
+                raise Hold("collection_changed")
+
+
+def weixin_files(root, owner):
+    parent = root / "weixin-workbench"
+    directory = parent / sha256(owner.encode()).hexdigest()
+    files = {}
+    if os.path.lexists(parent):
+        files[parent] = private_stamp(parent, True)
+        if os.path.lexists(directory):
+            files[directory] = private_stamp(directory, True)
+            for name in ("credentials.json", "sync.json", CHAT_DB):
+                file = directory / name
+                if os.path.lexists(file):
+                    files[file] = private_stamp(file)
+            settled(directory / CHAT_DB)
+        elif any(parent.iterdir()):
+            raise Hold("weixin_changed")
+    return directory, files
+
+
+def compare_weixin(a, b, principal):
+    first, second = a[0], b[0]
+    active = {p.name for p in a[1] if p.parent == first}
+    if active != {p.name for p in b[1] if p.parent == second}:
+        raise Hold("weixin_changed")
+    if active:
+        if active not in ({CHAT_DB}, {CHAT_DB, "credentials.json", "sync.json"}):
+            raise Hold("weixin_changed")
+        for name in active - {CHAT_DB}:
+            if (first / name).read_bytes() != (second / name).read_bytes():
+                raise Hold("weixin_changed")
+        with closing(connect(first, CHAT_DB)) as left, closing(connect(second, CHAT_DB)) as right:
+            for name, required in WEIXIN.items():
+                compare_table(left, right, name, required, "weixin")
+            expected = [(principal,)] if "credentials.json" in active else []
+            if left.execute("SELECT principal FROM owner_binding").fetchall() != expected:
+                raise Hold("weixin_changed")
 
 
 def check_profile(path, owner, principal):
@@ -136,6 +246,8 @@ def compare(before, after, profile):
     if not all(isinstance(value, str) and value.strip() for value in (owner, principal)):
         raise Hold("identity_unverified")
     check_profile(profile, owner, principal)
+    # A nested channel file may change without changing the store root's mtime.
+    channels = weixin_files(before, owner), weixin_files(after, owner)
     products = (before / "products.json").read_bytes()
     if products != (after / "products.json").read_bytes():
         raise Hold("products_changed")
@@ -151,6 +263,10 @@ def compare(before, after, profile):
         for group, tables in GROUPS.items():
             for name, required in tables.items():
                 compare_table(left, right, name, required, group)
+        check_protected_state(left, right, owner, principal)
+    compare_weixin(*channels, principal)
+    if channels != (weixin_files(before, owner), weixin_files(after, owner)):
+        raise Hold("changed_during_check")
     if initial != (inspect(before), inspect(after)):
         raise Hold("changed_during_check")
 
@@ -164,4 +280,4 @@ if __name__ == "__main__":
         reason = str(error) if isinstance(error, Hold) else "unverified"
         print(json.dumps({"status": "hold", "reason": reason}))
         sys.exit(1)
-    print(json.dumps({"status": "matched"}))
+    print(json.dumps({"status": "matched", "scope": "business_devices_channels_v1"}))
