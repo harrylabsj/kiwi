@@ -265,7 +265,8 @@ export function installCloud({ artifact, root }) {
   };
 }
 
-export async function startCloud({ artifact, state, port, transport, report }) {
+export async function startCloud({ artifact, state, port, transport, report, testDevicePublicKey }) {
+  if (testDevicePublicKey) assert.match(testDevicePublicKey, /^[a-f0-9]{64}$/);
   const child = spawn(
     process.execPath,
     [
@@ -281,6 +282,7 @@ export async function startCloud({ artifact, state, port, transport, report }) {
         HOME: join(dirname(state), "install-home"),
         PORT: String(port),
         KIWI_CLOUD_BIND_HOST: "127.0.0.1",
+        ...(testDevicePublicKey ? {KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX:testDevicePublicKey} : {}),
         KIWI_CLOUD_DATA_DIR: state,
         KIWI_CLOUD_PRODUCTS_FILE: join(state, "products.json"),
         KIWI_CATALOG_URL: "https://catalog.example",
