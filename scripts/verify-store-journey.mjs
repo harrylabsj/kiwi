@@ -2,6 +2,7 @@
 // Only platform allocation, release provenance, account consent and issuance
 // are simulated. No pre-seeding of Runtime identity, bindings, products or grants.
 import assert from "node:assert/strict";
+import { browserEntry } from "./fixtures/owner-browser.mjs";
 import { spawn, fork, execFile, spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
@@ -18,7 +19,7 @@ import {
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { A2AClient } from "../dist/a2a/client/client.js";
 import { OpenInquirySessionSigner } from "../dist/a2a/open-inquiry-session.js";
@@ -108,7 +109,10 @@ const attempts = [];
 let ownerCookie, ownerPassword, instance, adapter, ownerAccount, opening, device, observedCard;
 let selfReads = 0;
 const pending = new Set();
-async function bridge(method, path, body, headers = {}, signedMessage) {
+function bridge(...args) {
+  return tracked(sendToCatalog(...args));
+}
+async function sendToCatalog(method, path, body, headers = {}, signedMessage) {
   const child = spawn(python, [join(repo, "scripts/fixtures/enrollment-bridge.py"), configFile], {
     cwd: catalogRepo,
     env: {
@@ -137,7 +141,8 @@ async function bridge(method, path, body, headers = {}, signedMessage) {
   if ((await closed)[0] !== 0) {
     const failure = stderr.includes("database is locked") ? "sqlite_busy" :
       (stderr.match(/\b\w+(?:Error|Exception)\b/g)?.at(-1) ?? "transport");
-    console.error("Local bridge failure", failure);
+    console.error("Local bridge failure", failure, method, existsSync(configFile) ? "active" : "after_cleanup");
+    process.exitCode = 1;
     throw Error("Bridge failed: " + failure);
   }
   const result = JSON.parse(stdout.trim().split("\n").at(-1));
@@ -495,7 +500,9 @@ async function forward(input, init = {}) {
   return new Response(result.text || null, { status: result.status, headers: result.headers });
 }
 function transport(input, init) {
-  const work = forward(input, init);
+  return tracked(forward(input, init));
+}
+function tracked(work) {
   pending.add(work);
   work.then(
     () => pending.delete(work),
@@ -579,7 +586,12 @@ async function start() {
 async function stop() {
   await instance?.close();
   instance = undefined;
-  await Promise.allSettled([...pending]);
+  // Completing a background exchange can schedule another Catalog request.
+  // Drain the entire chain before removing its temporary DB and bridge config.
+  do {
+    await Promise.allSettled([...pending]);
+    await nextTurn();
+  } while (pending.size);
 }
 const later = async (check, timeout = 45000) => {
   const deadline = Date.now() + timeout;
@@ -659,7 +671,7 @@ async function consent(request, onlyStore, denied, switchDuringCallback) {
 async function extendOwner(feature, scope, label, limit) {
   const auth = spawn(process.execPath, [...args, "authorize", feature, ...(limit === undefined ? [] : [String(limit)])], {
     env,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "ignore", "ignore", "pipe"],
     timeout: 60000,
   });
   try {
@@ -667,7 +679,8 @@ async function extendOwner(feature, scope, label, limit) {
     const lines = createInterface({ input: auth.stdout })[Symbol.asyncIterator]();
     const ticket = JSON.parse((await lines.next()).value);
     assert.equal(ticket.status, "awaiting_owner");
-    const redirect = await local(ticket.authorization_url);
+    const landing = await browserEntry(auth,ticket);
+    const redirect = await local(landing);
     const url = new URL(redirect.headers.get("location"));
     assert.equal(url.origin, origin);
     assert.equal(url.pathname, "/oauth/authorize");
@@ -690,7 +703,7 @@ async function extendOwner(feature, scope, label, limit) {
       body: new URLSearchParams({ csrf, decision: "approve" }),
     });
     const callback = new URL(back.headers.get("location"));
-    assert.equal(callback.origin, new URL(ticket.authorization_url).origin);
+    assert.equal(callback.origin, new URL(landing).origin);
     const response = await local(callback);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /本店授权已更新/);

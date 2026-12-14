@@ -1,5 +1,5 @@
 /** A directory check stops before store discovery, owner authorization or deployment. */
-import { execFile } from "node:child_process";
+import { openLocalPage } from "./owner-browser.js";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -80,23 +80,9 @@ export function catalogFinding(value: Status) {
   };
 }
 
-function openLocalPage(url: string): Promise<void> {
-  const binary =
-    process.platform === "darwin"
-      ? "/usr/bin/open"
-      : process.platform === "linux"
-        ? "/usr/bin/xdg-open"
-        : undefined;
-  if (!binary || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/find\/[a-zA-Z0-9_-]{43}$/.test(url))
-    return Promise.reject(Error("LOCAL_BROWSER_REQUIRED"));
-  return new Promise((resolve, reject) => {
-    execFile(binary, [url], { timeout: 10000 }, (error) =>
-      error ? reject(Error("LOCAL_BROWSER_REQUIRED")) : resolve(),
-    );
-  });
-}
-
-export async function findStore(present: (url: string) => Promise<void> = openLocalPage) {
+export async function findStore(
+  present: (url: string) => Promise<void> = (url) => openLocalPage(url, "find"),
+) {
   const account = createCatalogSession();
   const path = "/find/" + randomBytes(32).toString("base64url");
   let started = false,

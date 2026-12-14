@@ -1,6 +1,7 @@
 // Exercise the existing-store path from a second desktop with no Excel
 // permission. Only the transport is redirected to the disposable Runtime.
 import assert from "node:assert/strict";
+import { browserEntry } from "./owner-browser.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -123,7 +124,7 @@ export async function verifyAuthorizedWorkbook({
       [...args, "publish-excel", "--file", file, ...(multiSheet ? ["--sheet", "补货 & 上架"] : []), "--authorize-if-needed"],
       {
         env: { ...env, KIWI_WORKBUDDY_ADAPTER_DIR: dir, ...(loseReply ? {KIWI_FIXTURE_LOSE_FIRST_RECEIPT:"1"} : {}) },
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", "ignore", "ignore", "pipe"],
         timeout: 90000,
       },
     );
@@ -134,7 +135,7 @@ export async function verifyAuthorizedWorkbook({
       assert.equal(done, false);
       assert.doesNotMatch(
         value,
-        /私有采购|禁止上传|补货|本机测试商品表|内部成本|access_token|sharecode|binding_id|kw_store_|隔离收纳盒/,
+        /authorization_url|127\.0\.0\.1|私有采购|禁止上传|补货|本机测试商品表|内部成本|access_token|sharecode|binding_id|kw_store_|隔离收纳盒/,
       );
       return JSON.parse(value);
     };
@@ -142,7 +143,8 @@ export async function verifyAuthorizedWorkbook({
       if (decision) {
         const ticket = await next();
         assert.equal(ticket.status, "awaiting_owner");
-        const redirect = await local(ticket.authorization_url);
+        const landing = await browserEntry(child,ticket);
+        const redirect = await local(landing);
         assert.equal(redirect.status, 303);
         const url = new URL(redirect.headers.get("location"));
         assert.equal(url.pathname, "/oauth/authorize");
@@ -153,7 +155,7 @@ export async function verifyAuthorizedWorkbook({
         );
         assert.equal(counts().listing, originalListings);
         const callback = await decide(url, decision, true);
-        assert.equal(callback.origin, new URL(ticket.authorization_url).origin);
+        assert.equal(callback.origin, new URL(landing).origin);
         assert.equal((await local(callback)).status, decision === "approve" ? 200 : 400);
         if (decision === "approve") approvals++;
       }

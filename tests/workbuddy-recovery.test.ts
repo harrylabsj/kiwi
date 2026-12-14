@@ -18,6 +18,8 @@ import { signCompactJws } from "../src/trust/identity/jws.js";
 import { CloudCardSource } from "../src/discovery/catalog-source/cloud-card.js";
 import { OFFICIAL_CATALOG_ORIGIN as catalog } from "../src/discovery/catalog-source/official-catalog-trust.js";
 import { RECOVERY_GATEWAY as gateway } from "../src/workbuddy-adapter/oauth.js";
+import * as ownerBrowser from "../src/workbuddy-adapter/owner-browser.js";
+import * as trust from "../src/discovery/catalog-source/official-catalog-trust.js";
 import { catalogFinding, findStore } from "../src/workbuddy-adapter/find-store.js";
 import { createRecoveryFlow } from "../src/workbuddy-adapter/recovery.js";
 import { runWorkbuddyAdapterCli, startSetupServer } from "../src/workbuddy-adapter/cli.js";
@@ -892,4 +894,87 @@ it("查店不接收网址、目录、文件或业务参数，不能打开本机�
   expect(result).toEqual({status:"unverified",code:"LOCAL_BROWSER_REQUIRED",scope:"catalog",can_create_store:false});
   expect(output).not.toHaveBeenCalled();
   expect(f.calls).toEqual([]);
+});
+
+it.each(["recover","publish","deny-account","deny-owner","changed","no-browser","switch"])(
+  "原店本人确认入口只交本机浏览器，命令输出不含地址或凭据 %s", async mode=>{
+    const f=fixture();
+    const book=selectedBook();
+    const calls:string[]=[];
+    vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR",dir);
+    vi.spyOn(trust,"officialCatalogTrust").mockReturnValue({
+      resolveIssuerKey:kid=>kid===signer.keyid?issuer.publicKey:undefined,
+    });
+    let landing="", visits=0;
+    const browser=vi.spyOn(ownerBrowser,"openLocalPage").mockImplementation(async (link,purpose)=>{
+      if(mode==="no-browser")throw Error("no browser");
+      expect(purpose).toBe("open");
+      expect(link).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d+\/open\/[A-Za-z0-9_-]{43}$/);
+      landing=link;
+      const first=await fetch(link,{redirect:"manual"});
+      expect(first.status).toBe(303);
+      expect((await fetch(link,{redirect:"manual"})).status).toBe(404);
+      const accountLink=new URL(first.headers.get("location")!);
+      expect(accountLink.origin).toBe(gateway);
+      const accountBack=await f.consent(accountLink,mode!=="deny-account");
+      const second=await fetch(accountBack,{redirect:"manual"});
+      if(mode==="deny-account"){
+        expect(second.status).toBe(400);
+        visits++;
+        return;
+      }
+      expect(second.status).toBe(303);
+      const storeLink=new URL(second.headers.get("location")!);
+      expect(storeLink.origin).toBe(shop);
+      const back=await f.consent(storeLink,mode!=="deny-owner");
+      if(mode==="changed")writeFileSync(book.file,"a replacement");
+      if(mode==="switch")f.flags.merchant="mkt_different";
+      await fetch(back,{redirect:"manual"});
+      visits++;
+    });
+    const output=vi.spyOn(process.stdout,"write").mockImplementation(chunk=>{calls.push(String(chunk));return true;});
+    const publish=mode!=="recover" && mode!=="no-browser";
+    let exit;
+    try {
+      exit=await runWorkbuddyAdapterCli(["recover-store",...(publish?["--publish-file",book.file]:[])]);
+    } finally {output.mockRestore();}
+    expect(browser).toHaveBeenCalledOnce();
+    expect(calls.join("")).not.toMatch(/https?:|127\.0\.0\.1|authorization_url|oauth|access_token|sharecode|原店私有表|内部成本|cagt_test|mkt_shop|bound_|binding_original/i);
+    const lines=calls.map(line=>JSON.parse(line));
+    if(mode==="no-browser"){
+      expect(lines).toEqual([{status:"blocked",code:"LOCAL_BROWSER_REQUIRED"}]);
+      expect(f.calls).toEqual([]);
+      expect(exit).toBe(2);
+      return;
+    }
+    expect(visits).toBe(1);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toEqual({status:"awaiting_owner",browser_opened:true});
+    expect(f.sends).toHaveLength(mode==="publish"?1:0);
+    if(mode==="publish" || mode==="recover"){
+      expect(exit).toBe(0);
+      expect(lines[1]).toMatchObject({recovered:true});
+      if(publish)expect(lines[1].publication.status).toBe("succeeded");
+      else expect(lines[1].publication).toBeUndefined();
+    }else{
+      expect(exit).toBe(2);
+      if(mode.startsWith("deny"))expect(lines[1].code).toBe("AUTHORIZATION_DENIED");
+      if(mode==="switch" || mode.startsWith("deny")){
+        expect(existsSync(join(dir,"binding.json"))).toBe(false);
+        expect(existsSync(join(dir,"token.enc"))).toBe(false);
+      }
+    }
+    if(f.lookupToken())expect(f.account.store.getAccessToken(f.lookupToken())).toBeUndefined();
+    await expect(fetch(landing)).rejects.toThrow();
+  },
+);
+
+it("浏览器入口不接受远端目标、工作区文件、错误用途、非法端口或附加参数",async()=>{
+  const path="/open/"+"a".repeat(43);
+  const local="http://127.0.0.1:51234"+path;
+  for(const link of ["https://example.com"+path,"file:///tmp/not-an-entry","http://localhost:51234"+path,
+    local+"?foo=1",local+"#state",local.replace("51234","99999"),local.replace("/open/","/find/"),
+    local.replace("51234","0"),local+"\n"]){
+    await expect(ownerBrowser.openLocalPage(link,"open")).rejects.toThrow("LOCAL_BROWSER_REQUIRED");
+  }
 });

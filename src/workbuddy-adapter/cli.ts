@@ -31,6 +31,7 @@ import { runStaffRehearsal } from "./staff-check.js";
 import {runPublicInquiry} from "./public-inquiry.js";
 import {runReception} from "./reception.js";
 import { EndpointUnverified,readStoreEndpoint,verifySavedEndpoint,type StoreEndpoint } from "./recovery-proof.js";
+import {openLocalPage} from "./owner-browser.js";
 import {findStore} from "./find-store.js";
 import {createRecoveryFlow,RecoveryError} from "./recovery.js";
 import { runChannels } from "./channels.js";
@@ -1748,7 +1749,14 @@ async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extensi
         process.off("disconnect",abort);
       }
     }
-    process.stdout.write(JSON.stringify({status:"awaiting_owner",authorization_url:session.link})+"\n");
+    // Neither the chat transcript nor an adapter log may receive the one-time
+    // entry. The private host above owns its own UI and never falls through.
+    try {
+      await openLocalPage(session.link, "open");
+    } catch {
+      return {status:"blocked",code:"LOCAL_BROWSER_REQUIRED"};
+    }
+    process.stdout.write(JSON.stringify({status:"awaiting_owner",browser_opened:true})+"\n");
     return await session.completion;
   }finally{await session.close();}
 }
