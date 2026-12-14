@@ -1731,3 +1731,59 @@ test("a submitted Catalog operation cannot omit live deployment identity or resu
   assert.equal(readFileSync(file,"utf8"),original);
   assert.equal(f.publications.length,1);
 });
+
+test("read a withdrawn or pending original without desktop grants, allocation or another owner prompt",async()=>{
+  const {f,input,settings,read,stats}=await interruptedPreparation();
+  f.providers.verifiedSubmittedApplication=async()=>({...f.app,storeInventory:undefined});
+  f.providers.verifiedDeployment=async()=>{throw Error("submission response lost");};
+  await f.open().openCatalogStore(input);
+  const view=read(), original=structuredClone(view);
+  f.app.newStore=false;
+  const file=join(f.privateDir,"opening","submitted.json");
+  const before=readFileSync(file,"utf8");
+  let reads=0,writes=0;
+  const ownerFetch=settings.ownerFetch;
+  settings.ownerFetch=async(url,opts)=>{
+    assert.equal(url,settings.origin+"/v1/accounts/store-openings/"+original.opening_id);
+    assert.equal(opts.method,"GET");
+    reads++;
+    return ownerFetch(url,opts);
+  };
+  for(const key of ["startAdapter","authorizePublication","publishOriginal","reserveOriginalApplication",
+    "storeCredential","presentOwnerAuthorization"]) f.providers[key]=async()=>{writes++;throw Error("unexpected write");};
+  const lookup=()=>f.open().checkOriginalOpening();
+  assert.equal((await lookup()).status,"blocked");
+  assert.equal(reads,0);
+  assert.equal((await f.open().checkOriginalOpening({id:original.opening_id})).code,"INVALID_OPENING_REQUEST");
+  settings.readOriginalOpeningId=async()=>original.opening_id;
+  for(const [status,flag] of [["awaiting_device","signing_pending"],["needs_review","control_review_required"],
+    ["canceled"],["expired"],["bound"]]){
+    Object.assign(view,original,{status});
+    if(flag)view[flag]=true;
+    assert.deepEqual(await lookup(),{status:"checked",scope:"catalog_opening",opening_status:status,
+      ...(flag?{[flag]:true}:{})});
+    if(flag)delete view[flag];
+  }
+  assert.equal(reads,5);
+  for(const patch of [{status:"unknown"},{opening_id:"opn_"+"z".repeat(32)},{merchant_id:"another"},
+    {request_ref:"sha256:"+"0".repeat(64)},{intent_digest:"sha256:"+"1".repeat(64)},
+    {status:"published"},{status:"canceled",control_review_required:true}]){
+    Object.assign(view,original,patch);
+    assert.equal((await lookup()).status,"blocked");
+  }
+  delete view.control_review_required;
+  Object.assign(view,original,{status:"canceled"});
+  const originalScope=f.app.accountScope;
+  settings.ownerFetch=async(...args)=>{
+    const r=await ownerFetch(...args);
+    f.app.accountScope="sha256:"+"5".repeat(64);
+    return r;
+  };
+  assert.equal((await lookup()).status,"blocked");
+  f.app.accountScope=originalScope;
+  assert.equal(writes,0);
+  assert.equal(readFileSync(file,"utf8"),before);
+  assert.equal(f.publications.length,1);
+  assert.equal(f.custody.length,1);
+  assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
+});

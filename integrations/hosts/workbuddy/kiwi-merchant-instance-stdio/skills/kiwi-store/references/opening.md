@@ -49,6 +49,10 @@ CSV 不传 worksheet，直接沿用商家指定的文件。Excel 指定某张工
 
 ## 查询首次开店的原申请
 
+店主已在 Catalog 确认开店，但在桌面连接阶段返回 AUTHORIZATION_DENIED 时，只说明桌面端未获授权，本次不会通过该请求上传首批商品。开店申请不会因此撤回，名片可能仍在办理。不要自动重试授权或让用户重新开店。
+
+在支持原单核对的可信宿主，优先调用无参数的 `checkOriginalOpening()`。无需桌面店铺权限。仅当 `status=checked` 且 `scope=catalog_opening` 时报告 `opening_status`。published 只确认名片已公开，商品结果须另查；canceled 才表示原申请已撤回。needs_review 表示待核实；若同时返回 control_review_required，说明原应用管理权需要核对。expired 表示原许可已过期。其它已核实的中间状态只说明原申请仍在办理。没有该入口或收到 blocked 时，保留原申请，请本人从 Catalog 的原确认页核对。禁止索取申请号或登录链接。查询不应触发授权、部署、撤回或商品操作。
+
 只读使用 `node scripts/merchant.mjs store`。核对原账号和原应用，保留原申请及已选表格。此查询不办理授权，不提交部署或商品。
 
 - `OPENING_CANCELED` 且 `opening_decision=canceled` 表示本次开店许可已撤销，名片未公开，首批商品未上架。不要重新开店、补授权或重发。保留原申请和本机选单，另行核实托管应用状态。撤销开店许可不表示应用已经删除，也不表示首批选单已清除。

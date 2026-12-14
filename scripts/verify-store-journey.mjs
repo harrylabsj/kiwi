@@ -58,6 +58,15 @@ const receiptAfterDevice = process.argv.includes("--device-first");
 // can start enrolling while the host is still checking its public card.
 const firstReceipt = managed && !receiptAfterDevice ? Promise.withResolvers() : undefined;
 const browserReview = process.argv.includes("--browser-review");
+const browserOwner = process.argv.includes("--browser-owner");
+let browserOwnerDecision;
+const withdrawAfterDenial = process.argv.includes("--withdraw-after-denial");
+const continueAfterDenial = process.argv.includes("--continue-after-denial");
+if (withdrawAfterDenial || continueAfterDenial)
+  assert.ok(browserOwner && process.argv.includes("--deny-owner") && !receiptAfterDevice &&
+    !process.argv.includes("--cancel-before-publish") && !(withdrawAfterDenial && continueAfterDenial));
+if (browserOwner) assert.ok(browserReview && managed && process.argv.includes("--inline-receipt") &&
+  !process.argv.includes("--owner-recheck") && !process.argv.includes("--retry-store-only"));
 const restartSigner = process.argv.includes("--restart-signer");
 const loseSignature = restartSigner || process.argv.includes("--lost-signature");
 if (loseSignature) assert.ok(managed);
@@ -751,12 +760,21 @@ async function consent(request, onlyStore, denied, switchDuringCallback) {
   else assert.match(html, /同意授权并上架/);
   const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1];
   assert.ok(csrf);
-  const back = await submit(
-    "/oauth/authorize",
-    { csrf, decision: denied ? "deny" : "approve" },
-    { cookie },
-  );
-  const redirect = new URL(back.headers.get("location"));
+  const decide = async decision => {
+    const back = await submit("/oauth/authorize", {csrf,decision}, {cookie});
+    assert.ok([302,303].includes(back.status));
+    return new URL(back.headers.get("location"));
+  };
+  if (browserOwner) {
+    assert.ok(!switchDuringCallback && !browserOwnerDecision);
+    const {reviewOwnerInBrowser} = await import("./fixtures/opening-owner-review.mjs");
+    browserOwnerDecision = await reviewOwnerInBrowser({html,csrf,decide,expectedCallback});
+    assert.equal(browserOwnerDecision,denied?"deny":"approve");
+    if (!denied) await later(()=>existsSync(join(desktop,"binding.json")) && existsSync(join(desktop,"token.enc")),30000);
+    console.log("PASS original browser form submitted through the packaged desktop callback",browserOwnerDecision);
+    return;
+  }
+  const redirect = await decide(denied ? "deny" : "approve");
   assert.equal(redirect.origin, expectedCallback.origin);
   assert.equal(redirect.pathname, expectedCallback.pathname);
   switchDuringCallback?.();
@@ -767,8 +785,8 @@ async function consent(request, onlyStore, denied, switchDuringCallback) {
     return;
   }
   if (denied) {
-    assert.equal(response.status, 400);
-    assert.match(await response.text(), /未授权/);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /未授权连接店铺[\s\S]*不会撤回开店申请/);
     return;
   }
   assert.equal(response.status, 200);
@@ -1368,6 +1386,7 @@ async function run() {
     providers.catalogOpening = {
       origin: catalog, requestId: "isolated-journey-0001", accountScope:fixtureScope,
       merchantId:ownerAccount.merchantId,
+      readOriginalOpeningId:async()=>confirmed?.opening_id,
       async ownerFetch(url, init) {
         assert.equal(new URL(url).origin, catalog);
         assert.equal(init.redirect, "error");
@@ -1931,6 +1950,9 @@ async function run() {
       "PASS changed account at callback: no credentials saved, original deployment reused",
     );
   }
+  const beforeDenial = browserOwner && denied
+    ? await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/"+confirmed.opening_id)
+    : undefined;
   await consent(ownerRequest, onlyStore, denied);
   if (recheckOwner) host.app.accountScope = differentAccount;
   if (denied) {
@@ -1956,11 +1978,87 @@ async function run() {
       assert.deepEqual(ownerRequest.target, prior.target);
       await consent(ownerRequest, true, false);
     } else {
+      let retained, afterDenial;
+      if (browserOwner) {
+        const path = "/v1/accounts/store-openings/" + confirmed.opening_id;
+        const current = await ownerAccount.protectedRequest("GET", path);
+        assert.equal(current.intent_digest, confirmed.intent_digest);
+        assert.equal(current.status, "awaiting_device");
+        assert.equal(current.status,beforeDenial.status);
+        assert.equal(current.opening_id,beforeDenial.opening_id);
+        assert.equal(current.intent_digest,beforeDenial.intent_digest);
+        assert.ok(!events.some(e=>e.method==="POST" && e.route.endsWith("/cancel")));
+        assert.equal(counts().card,0);
+        assert.equal(counts().listing, 0);
+        assert.equal(read(join(state, "products.json")).products.length, 0);
+        const checkWithoutDesktop = async (expected) => {
+          const before = events.length;
+          const status = await host.open().checkOriginalOpening();
+          assert.equal(status.status,"checked");
+          assert.equal(status.scope,"catalog_opening");
+          assert.equal(status.opening_status,expected);
+          assert.deepEqual(events.slice(before).map(e=>[e.method,e.route]),[["GET",path]]);
+          assert.doesNotMatch(JSON.stringify(status),/opn_|mkt_|merchant_id|intent_digest|https?:|sha256:|token|credential/);
+          assert.equal(presentations,1);
+          assert.equal(host.publications.length,1);
+          assert.equal(credentialStores,1);
+          for (const file of ["first-excel.enc","token.enc","binding.json","recent-excel.enc"])
+            assert.equal(existsSync(join(desktop,file)),false);
+        };
+        retained = current.status;
+        await checkWithoutDesktop(retained);
+        console.log("PASS browser denial left the original Catalog approval pending with no withdrawal or product writes");
+        if (withdrawAfterDenial) {
+          const {reviewInBrowser} = await import("./fixtures/opening-review.mjs");
+          const choice = await reviewInBrowser({python, catalogRepo, root, view:current, account:ownerAccount});
+          assert.equal(choice.opening_id, current.opening_id);
+          assert.equal(choice.intent_digest, current.intent_digest);
+          assert.equal(choice.status,"canceled");
+        } else if (continueAfterDenial) {
+          // The independent Catalog worker has its own explicit approval.
+          // It must never acquire desktop credentials or upload this selection.
+          await later(()=>counts().device===1, 22000);
+          await stop();
+          await start();
+          await scanner.recover(async()=>{
+            const snapshot=await ownerAccount.protectedRequest("GET",path);
+            assert.equal(snapshot.status,"awaiting_device");
+            assert.equal(snapshot.opening_id,current.opening_id);
+            assert.equal(counts().listing,0);
+          });
+          await later(()=>read(join(state,"merchant-enrollments.json")).sessions.some(s=>s.status==="published"));
+          assert.deepEqual(controlCheck,{receipt_reads:2,signatures:1,denied_before_notice:false});
+        }
+        await stop();
+        if (installedReport) assert.equal(installedReport.starts, installedReport.shutdowns);
+        const finalView = await ownerAccount.protectedRequest("GET",path);
+        assert.equal(finalView.intent_digest, current.intent_digest);
+        assert.equal(finalView.opening_id, current.opening_id);
+        assert.equal(finalView.status, withdrawAfterDenial ? "canceled" : continueAfterDenial ? "published" : retained);
+        await checkWithoutDesktop(finalView.status);
+        const withdrawalRequests=events.filter(e=>e.method==="POST" && e.route===path+"/cancel").length;
+        assert.equal(withdrawalRequests,Number(withdrawAfterDenial));
+        assert.equal(events.filter(e=>e.method==="POST" && e.route===path+"/confirm").length,1);
+        assert.equal(counts().card,Number(continueAfterDenial));
+        assert.equal(counts().binding,Number(continueAfterDenial));
+        assert.equal(counts().listing,0);
+        assert.equal(read(join(state,"products.json")).products.length,0);
+        for (const f of ["first-excel.enc","token.enc","binding.json","recent-excel.enc"])
+          assert.equal(existsSync(join(desktop,f)),false);
+        const directory = await ownerAccount.lookup();
+        assert.equal(directory.catalog_store_state,withdrawAfterDenial ? "history" : continueAfterDenial ? "recoverable" : "pending");
+        assert.equal(directory.card.published,continueAfterDenial);
+        afterDenial={readonly_original_checks:2,after_denial:retained, catalog_opening:finalView.status, original_request_retained:true,
+          withdrawal_requests:withdrawalRequests, card_requests:counts().card, local_products:0, directory:directory.catalog_store_state,
+          retained_token_binding_or_selection:false};
+      }
       console.log(
         JSON.stringify({
           result: "PASS",
           one_call: true,
           owner_denied: true,
+          ...afterDenial,
+          ...(browserOwner ? {browser_review:browserReview, browser_owner:browserOwnerDecision, protected_reviews:reviewCount} : {}),
           ...(inline ? { inline_receipt: true } : {}),
           authorization_saved: false,
           listing: 0,
@@ -3012,6 +3110,7 @@ async function run() {
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
       ...(managed ? {catalog_center:true,publication_control:controlCheck, worker:workerReport, platform:platform.report(), independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(browserOwner ? {browser_owner:browserOwnerDecision} : {}),
       ...(controlOutage ? {same_card_after_control_outage:resumedActivation} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       ...(resumePreparation ? { prepared_host_exited:true, original_preparation_recovered:true,
