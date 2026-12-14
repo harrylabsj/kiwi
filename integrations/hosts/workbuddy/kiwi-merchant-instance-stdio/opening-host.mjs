@@ -200,6 +200,14 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
     reservedApplication: openingNew && verified.newStore ? reservedApplicationDigest(verified) : undefined,
     confirmedOpening: openingNew ? verified.confirmedOpening : undefined };
 }
+// Apply the same platform evidence checks on every read, including the
+// interval between readiness and the first private desktop handoff.
+function matchesDeployment(evidence, app, record) {
+  return evidence?.appId === app.app_id && evidence.origin === app.origin &&
+    evidence.accountScope === app.accountScope && evidence.reused === true &&
+    evidence.digest === record.digest &&
+    (!Object.hasOwn(evidence, "version") || evidence.version === record.version);
+}
 // A URL or identical application bytes can survive a second deployment.
 // This comparison value never travels to a model, worksheet or desktop adapter.
 function deploymentReference(app, installed, artifact) {
@@ -561,10 +569,8 @@ export function createOpeningHost(host) {
       if (result.status === "published") {
         const live = await host.verifiedDeployment();
         const prepared = document(join(dir,"prepared.json"));
-        requireMatch(live?.appId === app.app_id && live.origin === app.origin &&
-          live.accountScope === app.accountScope && live.reused === true &&
-          live.digest === proof.claim.digest && installationState(live) === "installed" &&
-          (!Object.hasOwn(live,"version") || live.version === prepared.version) &&
+        requireMatch(matchesDeployment(live, app, prepared) && prepared.digest === proof.claim.digest &&
+          installationState(live) === "installed" &&
           deploymentReference(app,live,prepared.artifact) === result.deploymentRef,
           "DEPLOYMENT_NOT_VERIFIED");
       }
@@ -859,14 +865,8 @@ export function createOpeningHost(host) {
       const deployed = await host.verifiedDeployment();
       const phase = installationState(deployed);
       requireMatch(
-        deployed &&
-          deployed.appId === app.app_id &&
-          deployed.origin === app.origin &&
-          deployed.reused === true &&
-          deployed.digest === record.digest &&
-          (!Object.hasOwn(deployed,"version") || deployed.version === record.version) &&
-          (phase === "installed" || (session && phase === "pending")) &&
-          deployed.accountScope === app.accountScope,
+        matchesDeployment(deployed, app, record) &&
+          (phase === "installed" || (session && phase === "pending")),
         "DEPLOYMENT_NOT_VERIFIED",
       );
       if (phase === "pending") return { status: "awaiting_deployment" };
@@ -939,20 +939,20 @@ export function createOpeningHost(host) {
         if (check === "unhealthy") return { status: "blocked", code: "RUNTIME_NOT_READY" };
         requireMatch(check === "ready" || check === "empty", "RUNTIME_NOT_VERIFIED");
         // Nothing in the readiness body is an ownership or deployment proof.
-        const latest = await current(true);
+        const stillManaged = async () => {
+          const latest = await current(true);
+          requireMatch(latest.app.target === app.target && latest.dir === dir &&
+            (!managedDeployment || latest.app.openingRef === app.openingRef), "INSTALLATION_MISMATCH");
+        };
+        await stillManaged();
         if (managedDeployment) {
           const live = await host.verifiedDeployment();
-          requireMatch(live?.appId === app.app_id && live.origin === app.origin &&
-            live.accountScope === app.accountScope && live.reused === true && live.digest === record.digest &&
-            installationState(live) === "installed" &&
-            deploymentReference(latest.app,live,record.artifact) === deploymentRef, "DEPLOYMENT_NOT_VERIFIED");
+          requireMatch(matchesDeployment(live, app, record) && installationState(live) === "installed" &&
+            deploymentReference(app, live, record.artifact) === deploymentRef, "DEPLOYMENT_NOT_VERIFIED");
+          // The platform read may outlive the owner's management rights.
+          await stillManaged();
         }
-        requireMatch(
-          latest.app.target === app.target &&
-            latest.dir === dir &&
-            tree(app.local_dir) === record.digest,
-          "INSTALLATION_MISMATCH",
-        );
+        requireMatch(tree(app.local_dir) === record.digest, "INSTALLATION_MISMATCH");
         preparedConfig(app.local_dir, app, record.storeName);
         requireMatch(
           hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
@@ -1022,12 +1022,7 @@ export function createOpeningHost(host) {
           requireMatch(
             latest.app.target === app.target &&
               latest.dir === dir &&
-              evidence?.appId === app.app_id &&
-              evidence.origin === app.origin &&
-              evidence.accountScope === app.accountScope &&
-              evidence.digest === record.digest &&
-              (!Object.hasOwn(evidence,"version") || evidence.version === record.version) &&
-              evidence.reused === true &&
+              matchesDeployment(evidence, app, record) &&
               installationState(evidence) === "installed" &&
               (!managedDeployment ||
                 deploymentReference(latest.app,evidence,record.artifact) === deploymentRef) &&

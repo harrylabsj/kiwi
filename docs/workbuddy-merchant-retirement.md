@@ -2,6 +2,22 @@
 
 2026-12-14 更新　｜　目标平台为 WorkBuddy　｜　开发分支 `feat/workbuddy-merchant-chat`
 
+## 交付前复查 · WorkBuddy 原应用
+
+2026 年 12 月 14 日，桌面适配器候选 0.2.106。Catalog 负责开店授权，WorkBuddy 承载会话与应用，Kiwi Merchant Runtime 保持原店数据和经营逻辑。保留原经营入口，待正式制品和真实托管验收。
+
+- [网站应用说明](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/App-Publishing/Web-App)说明更新后可沿用同一链接。客户端 5.13.0 的发布成功摘要记录链接、访问检查、发布类型和管理提示。单凭这些字段不能证明当前账号仍可管理同一部署。[开放接口说明](https://open.workbuddy.cn/docs/openapi)中尚未核实可供接入的账号级网站清单和当前部署归属证明。
+- 会话开店在启动检查通过后，读取当前部署的前后都要独立核实原账号、应用管理权与原申请。每次平台回执若带有版本号，都须匹配准备记录。出现差异时不启动本次桌面交接，保留原单和原凭据，不因等待超时再次提交部署。
+- 验收时应从受信平台核对当前账号和组织范围、唯一原应用、部署编号、提交内容、运行制品与实际管理权。只读核验和本人确认分别留证。平台未提供所需证据时保持暂停，不能从任务标题、分享链接、应用目录或聊天内容推定。开店授权与经营授权分别办理。
+
+本机隔离复测使用已解包的适配器候选，将 `KIWI_TEST_OPENING_HOST` 和 `KIWI_TEST_ADAPTER_CLI` 分别指向 `opening-host.mjs` 和 `cli.mjs`。先编译 Kiwi，并将 `KIWI_CATALOG_REPO`、`KIWI_CATALOG_PYTHON` 指向隔离测试环境。以本机合成账号和本地模拟平台运行下列两组。第二组含一次模拟店主授权的测试询价，检查重试与重启不会再发送。
+
+```sh
+node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet --inline-receipt --recovery-proof --restart --lost-deployment --installed-runtime --packed-program --redeploy-at-dispatch
+node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet --inline-receipt --recovery-proof --restart --lost-deployment --installed-runtime --packed-program --lost-first-receipt --buyer-trial
+```
+
+
 ## 交付标准
 
 **“帮我开店，把桌面上的《五金商品.xlsx》一起上架。”** 这是主流程。一次指定文件，系统先核对原店。已有店铺沿用原店。确认为新店时，先在本机检查文件，再完成一次必要的店主授权，自动办理绑定、名片和首批上架。按原行号报告结果。不得让商家在授权后重复交表。

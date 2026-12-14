@@ -2174,3 +2174,86 @@ test("read a withdrawn or pending original without desktop grants, allocation or
   assert.equal(f.custody.length,1);
   assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
 });
+
+for (const drift of ["version", "account", "opening", "permission"]) {
+  test("managed handoff stops on " + drift + " drift during the post-readiness deployment read", async () => {
+    const { f, input, stats, file, saved } = await interruptedPreparation();
+    let started = 0, checks = 0, ready = false, management = true;
+    const fetchProbe = f.providers.fetchImpl;
+    f.providers.fetchImpl = async (url, init) => {
+      const response = await fetchProbe(url, init);
+      if (url === f.app.origin + "/readyz") ready = true;
+      return response;
+    };
+    f.providers.startAdapter = () => { started++; throw Error("unexpected desktop handoff"); };
+    f.providers.verifiedSubmittedApplication = async () => {
+      if (!management) throw Error("application no longer managed");
+      return { ...f.app, storeInventory: undefined };
+    };
+    f.providers.verifiedDeployment = async () => {
+      checks++;
+      const receipt = { ...f.deployed, deploymentId: "deploy-1", generation: 1, serviceEpoch: 1,
+        version: f.release.version };
+      if (ready) {
+        if (drift === "version") receipt.version = "0.0.1";
+        if (drift === "account") f.app.accountScope = "sha256:" + "2".repeat(64);
+        if (drift === "opening") f.app.openingRef = "sha256:" + "7".repeat(64);
+        if (drift === "permission") management = false;
+      }
+      return receipt;
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.ok(ready);
+    assert.equal(checks, 2);
+    assert.equal(started, 0, "do not pass the share link to the desktop");
+    assert.equal(result.status, "blocked");
+    if (drift === "version") assert.equal(result.code, "DEPLOYMENT_NOT_VERIFIED");
+    assert.equal(readFileSync(file, "utf8"), saved);
+    assert.equal(f.publications.length, 1);
+    assert.equal(f.custody.length, 1);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  });
+}
+
+test("lost management during readiness stops before requesting another deployment receipt", async () => {
+  const { f, input } = await interruptedPreparation(false);
+  let management = true, reads = 0, started = 0;
+  f.providers.verifiedSubmittedApplication = async () => {
+    if (!management) throw Error("cannot manage application");
+    return { ...f.app, storeInventory: undefined };
+  };
+  f.providers.verifiedDeployment = async () => {
+    reads++;
+    return { ...f.deployed, deploymentId: "deploy-1", generation: 1, serviceEpoch: 1 };
+  };
+  const fetchProbe = f.providers.fetchImpl;
+  f.providers.fetchImpl = async (url, init) => {
+    const response = await fetchProbe(url, init);
+    if (url === f.app.origin + "/readyz") management = false;
+    return response;
+  };
+  f.providers.startAdapter = () => { started++; throw Error("unexpected desktop handoff"); };
+  assert.equal((await f.open().openCatalogStore(input)).status, "blocked");
+  assert.equal(management, false);
+  assert.equal(reads, 1);
+  assert.equal(started, 0);
+  assert.equal(f.publications.length, 1);
+});
+
+test("a Sites success summary alone is not the verified deployment of the original application", async () => {
+  const { f, input, stats } = await interruptedPreparation(false);
+  let started = 0, probes = 0;
+  f.providers.verifiedDeployment = async () => ({
+    shareLink: f.deployed.shareLink, verified: true, deployedAs: "http-service", manageGuidance: "Manage apps",
+  });
+  f.providers.startAdapter = () => { started++; throw Error("unexpected desktop handoff"); };
+  f.providers.fetchImpl = async () => { probes++; throw Error("unexpected probe"); };
+  const result = await f.open().openCatalogStore(input);
+  assert.equal(result.code, "DEPLOYMENT_NOT_VERIFIED");
+  assert.equal((await f.open().resumeStore()).code, "DEPLOYMENT_NOT_VERIFIED");
+  assert.equal(started, 0);
+  assert.equal(probes, 0);
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody.length, 1);
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+});
