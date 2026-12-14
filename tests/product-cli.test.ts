@@ -11,7 +11,7 @@
  *   （kiwi / shopping_cli / kiwi_catalog；D0 最小版）；
  * - 旧命令保留：`kiwi chat --help` / `kiwi agent serve --help` 仍走全局帮助。
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { readAdminCredentials, verifyAdminPassword } from "../src/auth/merchant-sessions.js";
 import { ReceiptOutbox, type OrderReceipt } from "../src/commerce/receipt/receipts.js";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ import { main, resolveChatProfile } from "../src/cli.js";
 import { EXIT } from "../src/exit-codes.js";
 
 const KIWI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const MERCHANT_PROFILE = path.join(KIWI_ROOT, "examples", "profiles", "merchant.fake.yaml");
+const MERCHANT_EXAMPLE = path.join(KIWI_ROOT, "examples", "profiles", "merchant.fake.yaml");
 
 async function run(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const stdout: string[] = [];
@@ -47,12 +47,16 @@ async function run(argv: string[]): Promise<{ code: number; stdout: string; stde
 }
 
 let defaultProfileDir: string | undefined;
+let merchantProfile: string;
 
 beforeEach(() => {
   // 隔离默认 profile：`kiwi merchant/buyer init` 的 CLI 路径（run([...])）会写
   // 默认 profile，测试不得污染真实 ~/.kiwi/kiwi.yaml（历史教训）。
   defaultProfileDir = mkdtempSync(path.join(tmpdir(), "kiwi-default-profile-"));
   process.env.KIWI_DEFAULT_PROFILE = path.join(defaultProfileDir, "kiwi.yaml");
+  // loadProfile tightens permissions. Never change the example shipped by npm pack.
+  merchantProfile = path.join(defaultProfileDir, "merchant.fake.yaml");
+  copyFileSync(MERCHANT_EXAMPLE, merchantProfile);
 });
 
 afterEach(() => {
@@ -64,19 +68,19 @@ afterEach(() => {
 
 describe("product CLI command tree (D0)", () => {
   it("buyer start must not inherit a merchant default profile", () => {
-    const profile = resolveChatProfile(undefined, "buyer", MERCHANT_PROFILE);
+    const profile = resolveChatProfile(undefined, "buyer", merchantProfile);
     expect(profile.role).toBe("buyer");
     expect(profile.agent_id).toBe("kiwi-assistant");
   });
 
   it("buyer start rejects an explicitly supplied merchant profile", () => {
-    expect(() => resolveChatProfile(MERCHANT_PROFILE, "buyer", MERCHANT_PROFILE)).toThrow(
+    expect(() => resolveChatProfile(merchantProfile, "buyer", merchantProfile)).toThrow(
       /buyer.*profile.*merchant|role.*merchant/i,
     );
   });
 
   it("buyer start fails closed before opening a merchant chat", async () => {
-    const { code, stderr } = await run(["buyer", "start", "--profile", MERCHANT_PROFILE]);
+    const { code, stderr } = await run(["buyer", "start", "--profile", merchantProfile]);
     expect(code).toBe(EXIT.CONFIG);
     expect(stderr).toMatch(/当前 profile 的 role 是 merchant/);
   });
@@ -237,7 +241,7 @@ describe("kiwi merchant admin-passwd", () => {
     try {
       process.env.KIWI_MERCHANT_ADMIN_PASSWORD = "first-password";
       const first = await run([
-        "merchant", "admin-passwd", "--profile", MERCHANT_PROFILE, "--data-dir", dir,
+        "merchant", "admin-passwd", "--profile", merchantProfile, "--data-dir", dir,
       ]);
       expect(first.code).toBe(EXIT.OK);
       const initial = readAdminCredentials(dir);
@@ -247,13 +251,13 @@ describe("kiwi merchant admin-passwd", () => {
       // 不带 --force 的重置被拒绝，旧口令仍有效。
       process.env.KIWI_MERCHANT_ADMIN_PASSWORD = "second-password";
       const refused = await run([
-        "merchant", "admin-passwd", "--profile", MERCHANT_PROFILE, "--data-dir", dir,
+        "merchant", "admin-passwd", "--profile", merchantProfile, "--data-dir", dir,
       ]);
       expect(refused.code).toBe(EXIT.CONFIG);
       expect(verifyAdminPassword("first-password", readAdminCredentials(dir)!.password_hash)).toBe(true);
 
       const reset = await run([
-        "merchant", "admin-passwd", "--profile", MERCHANT_PROFILE, "--data-dir", dir, "--force",
+        "merchant", "admin-passwd", "--profile", merchantProfile, "--data-dir", dir, "--force",
       ]);
       expect(reset.code).toBe(EXIT.OK);
       expect(verifyAdminPassword("second-password", readAdminCredentials(dir)!.password_hash)).toBe(true);
@@ -270,7 +274,7 @@ describe("kiwi merchant admin-passwd", () => {
     try {
       delete process.env.KIWI_MERCHANT_ADMIN_PASSWORD;
       const result = await run([
-        "merchant", "admin-passwd", "--profile", MERCHANT_PROFILE, "--data-dir", dir,
+        "merchant", "admin-passwd", "--profile", merchantProfile, "--data-dir", dir,
       ]);
       expect(result.code).toBe(EXIT.CONFIG);
       expect(result.stderr).toContain("KIWI_MERCHANT_ADMIN_PASSWORD");
