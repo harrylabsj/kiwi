@@ -484,7 +484,7 @@ it("preserves a prepared release while signing and avoids booting an older relea
    const before=await identity();
    db.exec("INSERT INTO workbench_approval_operations VALUES('unknown')");
    await instance.request("crash");
-   const after=await instance.waitFor(identity,v=>v.pid!==before.pid);
+   const after=await instance.waitFor(identity,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
    expect(after.version).toBe("2.0.0");
    expect((await instance.status(id)).operation?.state).toBe("succeeded");
    expect(db.prepare("SELECT status FROM workbench_approval_operations").get()?.status).toBe("unknown");
@@ -524,7 +524,7 @@ it("商品上下架回执未核实时保留原版本，进程异常只重启当�
   const restore = JSON.stringify({...job,operation:next,action:"restore",sent:false});
   await writeFile(nextFile,restore,{mode:0o600});
   await instance.request("crash");
-  const after = await instance.waitFor(identity,v=>v.pid!==before.pid);
+  const after = await instance.waitFor(identity,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
   expect(after.version).toBe("2.0.0");
   expect(await readFile(nextFile,"utf8")).toBe(restore);
   await writeFile(nextFile,JSON.stringify({...job,operation:next,action:"restore",sent:true,verified:true}));
@@ -665,14 +665,14 @@ it("原程序核验配置丢失时允许原店保留服务，禁止换版",async
   }finally{await stop(parent);}
 },12000);
 
-it("设备核验店首次异常同版重启，再次异常只回退到可核对原核验方的程序",async()=>{
+it.each([false,true])("设备核验店首次异常同版重启，再次异常只回退到可核对原核验方的程序，期间重启父进程 %s",async restartParent=>{
   const s=await createScenario();
   const proof=protectStore(s.root);
   for(const version of ["1.0.0","2.0.0"]){
     await s.addBundle(version,{deviceProof:proof});
     await devicePackage(s.root,version);
   }
-  const parent=s.launch("2.0.0");
+  let parent=s.launch("2.0.0");
   try{
     const id=await s.prepare();
     await s.request("apply",id);
@@ -680,8 +680,13 @@ it("设备核验店首次异常同版重启，再次异常只回退到可核对�
     const read=()=>s.request("identity") as Promise<{pid:number;version:string}>;
     const before=await read();
     await s.request("crash");
-    const after=await s.waitFor(read,v=>v.pid!==before.pid);
+    const after=await s.waitFor(read,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
     expect(after.version).toBe("2.0.0");
+    if(restartParent){
+      await stop(parent);
+      parent=s.launch("");
+      await s.waitFor(()=>s.status(id),v=>v.runtimeVersion==="2.0.0"&&v.operation?.state==="succeeded");
+    }
     await s.request("crash");
     const rolled=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="rolled_back");
     expect(rolled.runtimeVersion).toBe("1.0.0");
@@ -752,3 +757,63 @@ it.each([true,false])("主程序丢失，备用程序兼容性为 %s 时只启�
     }
   }finally{await stop(restart);}
 },16000);
+
+it("同版恢复后重启管理进程，仍有审批在途时第二次异常不能回到旧版",async()=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  for(const version of ["1.0.0","2.0.0"]){
+    await s.addBundle(version,{deviceProof:proof});
+    await devicePackage(s.root,version);
+  }
+  let parent=s.launch("2.0.0");
+  const db=new DatabaseSync(path.join(s.root,"state.sqlite"));
+  try {
+    const id=await s.prepare();
+    await s.request("apply",id);
+    await s.waitFor(()=>s.status(id),v=>v.operation?.state==="succeeded");
+    const read=()=>s.request("identity") as Promise<{pid:number; version:string}>;
+    const before=await read();
+    db.exec("INSERT INTO workbench_approval_operations VALUES('unknown')");
+    await s.request("crash");
+    const resumed=await s.waitFor(read,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
+    expect(resumed.version).toBe("2.0.0");
+    await stop(parent);
+    parent=s.launch("");
+    await s.waitFor(()=>s.status(id),v=>v.runtimeVersion==="2.0.0");
+    await unlink(path.join(s.root,"1.0.0.listening"));
+    const closed=once(parent,"exit");
+    await s.request("crash");
+    expect((await closed)[0]).toBe(1);
+    await expect(readFile(path.join(s.root,"1.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+    expect(db.prepare("SELECT status FROM workbench_approval_operations").get()?.status).toBe("unknown");
+    db.exec("UPDATE workbench_approval_operations SET status='succeeded'");
+    parent=s.launch("");
+    await s.waitFor(()=>s.status(id),v=>v.runtimeVersion==="2.0.0");
+    await s.request("crash");
+    const result=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="rolled_back");
+    expect(result.runtimeVersion).toBe("1.0.0");
+  }finally{db.close();await stop(parent);}
+},20000);
+
+it("新选中版本独立计算同版恢复次数，旧版恢复记录不能消耗新版本的机会",async()=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  for(const version of ["1.0.0","2.0.0","3.0.0"]){
+    await s.addBundle(version,{deviceProof:proof});
+    await devicePackage(s.root,version);
+  }
+  const read=()=>s.request("identity") as Promise<{pid:number; version:string}>;
+  for(const [from,to] of [["1.0.0","2.0.0"],["2.0.0","3.0.0"]] as const){
+    const parent=s.launch(to);
+    try{
+      const id=await s.prepare("advance-"+to,from);
+      await s.request("apply",id);
+      await s.waitFor(()=>s.status(id),v=>v.operation?.state==="succeeded");
+      const before=await read();
+      await s.request("crash");
+      const resumed=await s.waitFor(read,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
+      expect(resumed.version).toBe(to);
+      expect((await s.status(id)).operation?.state).toBe("succeeded");
+    }finally{await stop(parent);}
+  }
+},20000);
