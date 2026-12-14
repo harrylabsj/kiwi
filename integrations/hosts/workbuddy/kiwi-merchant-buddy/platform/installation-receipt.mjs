@@ -89,13 +89,13 @@ export function createInstallationAttestor({audience, artifactDigest, publicKey,
 // Independent provisioner callback only. Missing records, a changed account
 // and transport errors are not evidence of an explicit management denial.
 // The original signed installation is read from the provisioner's own record.
-export function createControlLossAttestor({audience, publicKey, currentAccount, originalReservation,
-  originalInstallation, currentDeployment, readApplication, sign}) {
+function controlReader({audience, publicKey, currentAccount, originalReservation,
+  originalInstallation, currentDeployment, readApplication}, expectedManagement) {
   check(typeof audience === "string" && audience.startsWith("https://") &&
     new URL(audience).origin === audience && publicKey?.type === "public" &&
     publicKey.asymmetricKeyType === "ed25519");
 
-  async function collect() {
+  return async function collect() {
     const scope = await currentAccount();
     const reservation = structuredClone(await originalReservation());
     const installation = structuredClone(await originalInstallation());
@@ -120,12 +120,16 @@ export function createControlLossAttestor({audience, publicKey, currentAccount, 
     for (const record of [result.item,deployment]) {
       check(record.accountScope === scope && record.appId === receipt.app_id &&
         record.origin === receipt.runtime_origin && record.openingRef === receipt.opening_ref &&
-        record.canManage === false);
+        record.canManage === expectedManagement);
     }
     check(await currentAccount() === scope);
     return {scope,submission:reservation.submissionDigest,installation:{receipt,signature:installation.signature}};
-  }
+  };
+}
 
+export function createControlLossAttestor(source) {
+  const {audience, publicKey, sign} = source;
+  const collect = controlReader(source,false);
   return async function attestLoss(...args) {
     try {
       check(args.length === 0);
@@ -142,6 +146,44 @@ export function createControlLossAttestor({audience, publicKey, currentAccount, 
       return {installation:original.installation,control_loss:loss,signature:seal.toString("hex")};
     } catch {
       throw Error("CONTROL_LOSS_NOT_VERIFIED");
+    }
+  };
+}
+
+// The service selects the original record by receipt digest. The request
+// itself must never select an account, deployment, provider or signing key.
+export function createPublicationResponder({audience,publicKey,sourceForReceipt,sign}) {
+  check(new URL(audience).origin === audience && audience.startsWith("https://") &&
+    publicKey?.type === "public" && publicKey.asymmetricKeyType === "ed25519" &&
+    typeof sourceForReceipt === "function" && typeof sign === "function");
+  return async function respond(input,signal) {
+    try {
+      check(Buffer.isBuffer(input) && input.length > 0 && input.length <= 1024);
+      const payload = Buffer.from(input);
+      const request = JSON.parse(payload.toString("utf8"));
+      check(request?.purpose === "kiwi.workbuddy-first-publication.v1" && request.audience === audience &&
+        digest(request.receipt_digest) && digest(request.publication_digest) &&
+        typeof request.nonce === "string" && /^[0-9a-f]{64}$/.test(request.nonce) &&
+        Object.keys(request).length === 5 && payload.equals(Buffer.from(canonicalize(request))));
+      signal?.throwIfAborted();
+      // A restart or account change may replace the provider while signing.
+      // Re-resolve the registry entry as well as its live control records.
+      const read = async () => {
+        const source = await sourceForReceipt(request.receipt_digest,signal);
+        signal?.throwIfAborted();
+        return controlReader({...source,audience,publicKey},true)();
+      };
+      const before = await read();
+      check(contentDigest(before.installation.receipt) === request.receipt_digest);
+      signal?.throwIfAborted();
+      const seal = Buffer.from(await sign(Buffer.from(payload)));
+      check(seal.length === 64 && verify(null,payload,publicKey,seal));
+      signal?.throwIfAborted();
+      check(canonicalize(await read()) === canonicalize(before));
+      signal?.throwIfAborted();
+      return seal;
+    } catch {
+      throw Error("PUBLICATION_CONTROL_UNVERIFIED");
     }
   };
 }

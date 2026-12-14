@@ -2452,7 +2452,20 @@ class ConnectionServiceImpl implements MerchantConnectionService {
         expectedRevision,
       },
       this.identity,
-    );
+    ).catch((error: unknown) => {
+      // Catalog explicitly refused the initial activation before any public
+      // write. Keep the binding and staged revision. A transport failure or
+      // generic conflict must retain the existing unknown-operation guard.
+      if (expectedRevision === 0 && error instanceof CatalogClientError &&
+          error.code === "REQUEST_REJECTED" && error.status === 403 &&
+          error.remoteCode === "OPENING_CONTROL_UNVERIFIED") {
+        throw new MerchantConnectError(
+          "CARD_PUBLISH_REJECTED",
+          "暂时无法核实原应用管理权。首次公开未执行，已保留原绑定和名片草稿。",
+        );
+      }
+      throw error;
+    });
     if (activated.revision === null) {
       throw new MerchantConnectError(
         "ACTIVATION_RECEIPT_INVALID",
