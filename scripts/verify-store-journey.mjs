@@ -339,6 +339,9 @@ function deliverInstallation(release, payload, expected = "recorded") {
   assert.deepEqual(JSON.parse(result.stdout),{status:expected});
 }
 const holdBeforePublish = process.argv.includes("--hold-before-publish");
+const queuedHold = process.argv.includes("--queued-hold");
+if (queuedHold) assert.ok(holdBeforePublish);
+let deliveryReport;
 if (holdBeforePublish) assert.ok(managed && process.argv.includes("--cancel-before-publish"));
 let scanner, workerReport, platform, reportLoss, holdVerified = false;
 async function recordInstallation(host, reservation) {
@@ -361,14 +364,19 @@ async function recordInstallation(host, reservation) {
   assert.deepEqual(retry,delivery);
   deliverInstallation(release,retry);
   if (holdBeforePublish) {
-    const loss = createControlLossAttestor({...platform, audience:catalog, publicKey:attestor.publicKey,
+    const source = {...platform, audience:catalog, publicKey:attestor.publicKey,
       originalInstallation:async()=>structuredClone(delivery),
-      sign:bytes=>sign(null,bytes,attestor.privateKey)});
+      sign:bytes=>sign(null,bytes,attestor.privateKey)};
     reportLoss = async () => {
       platform.setManagement(false);
-      const notice = await loss();
-      deliverInstallation(release,notice,"held");
-      deliverInstallation(release,notice,"held");
+      if (queuedHold) {
+        const {queuedControlLoss} = await import("./fixtures/queued-control-loss.mjs");
+        deliveryReport = await queuedControlLoss({root,python,db:config.db,source,release,issuer:config.openingPublicKey});
+      } else {
+        const notice = await createControlLossAttestor(source)();
+        deliverInstallation(release,notice,"held");
+        deliverInstallation(release,notice,"held");
+      }
       // Restoring the account flag does not undo the signed hold.
       platform.setManagement(true);
       const state = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
@@ -1995,6 +2003,7 @@ async function run() {
     } else if (process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
     if (holdBeforePublish) assert.equal(holdVerified,true);
     console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults,
+      ...(deliveryReport ? {control_delivery:deliveryReport} : {}),
       ...(holdVerified ? {signed_control_loss:true, owner_review_flag_cleared_after_withdrawal:true, held_before_owner_action:true, first_publication_blocked:true} : {}),
       canceled_before_publish:true, draft_preserved:true, resume_held:true,
       ...(managed ? {original_cancellation_after_stop:true, directory_after_stop:"history"} : {}),
