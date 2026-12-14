@@ -454,6 +454,11 @@ export function createOpeningHost(host) {
     );
     return root;
   }
+  const pendingCustody = "custody-pending.json";
+  function custodyReference(app, recordDigest) {
+    requireMatch(validHash(app.openingRef) && validHash(recordDigest), "CHECK_ORIGINAL_OPENING");
+    return hash(JSON.stringify(["kiwi.owner-custody.v1", app.openingRef, app.target, recordDigest]));
+  }
   // A local journal can prohibit a second reservation, never authorize one.
   // Pin the bytes before any async account checks and compare under the lease.
   function priorPreparation() {
@@ -464,11 +469,15 @@ export function createOpeningHost(host) {
     requireMatch(prior.isDirectory() && !(prior.mode & 0o077) &&
       !lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false }),
       "CHECK_ORIGINAL_OPENING");
-    const bytes = read(join(dir, "prepared.json"));
+    const pending = !!lstatSync(join(dir, pendingCustody), { throwIfNoEntry: false });
+    if (pending) requireMatch(typeof host.readCredentialReceipt === "function" &&
+      !lstatSync(join(dir, "prepared.json"), { throwIfNoEntry: false }), "OWNER_CUSTODY_REQUIRED");
+    const bytes = read(join(dir, pending ? pendingCustody : "prepared.json"));
     const record = JSON.parse(bytes.toString("utf8"));
     requireMatch(validHash(record.catalogAccount) && record.intent?.privateOwner === true &&
       record.intent.withdrawn !== true, "CHECK_ORIGINAL_OPENING");
-    return { dir, digest: hash(bytes) };
+    if (pending) requireMatch(record.requireCustodyReceipt === true, "OWNER_CUSTODY_REQUIRED");
+    return { dir, digest: hash(bytes), pending };
   }
   function applicationPin(ref, record, prepared) {
     requireMatch(validHash(ref), "CHECK_ORIGINAL_OPENING");
@@ -669,30 +678,36 @@ export function createOpeningHost(host) {
             verified.app.catalogAccount === app.catalogAccount,
           "INSTALLATION_MISMATCH",
         );
-        // Only the protected owner vault receives this buffer, never a chat, log or journal.
-        requireMatch(
-          (await host.storeCredential(
-            session?.intent.privateOwner
-              ? ownerTarget(app, opening, digest)
-              : { appId: app.app_id, origin: app.origin, owner: opening.runtime_owner },
-            password,
-          )) === true,
-          "OWNER_CUSTODY_REQUIRED",
-        );
-        writeFileSync(
-          record,
-          JSON.stringify({
-            target: app.target,
-            digest,
-            version: release.version,
-            artifact: release.artifactSha256,
-            ...(app.catalogAccount ? {catalogAccount:app.catalogAccount} : {}),
-            storeName,
-            placeholder: release.placeholderSha256,
-            ...(session ? { intent: session.intent } : {}),
-          }),
-          { mode: 0o600, flag: "wx", flush: true },
-        );
+        const recoverable = center && session?.reservation?.confirmedOpening && session.intent.privateOwner &&
+          typeof host.readCredentialReceipt === "function";
+        const journal = {
+          ...(recoverable ? { requireCustodyReceipt: true } : {}),
+          target: app.target, digest, version: release.version, artifact: release.artifactSha256,
+          ...(app.catalogAccount ? { catalogAccount: app.catalogAccount } : {}),
+          storeName, placeholder: release.placeholderSha256,
+          ...(session ? { intent: session.intent } : {}),
+        };
+        const bytes = JSON.stringify(journal);
+        const target = session?.intent.privateOwner
+          ? ownerTarget(app, opening, digest)
+          : { appId: app.app_id, origin: app.origin, owner: opening.runtime_owner };
+        const writeOptions = { mode: 0o600, flag: "wx", flush: true };
+        // A pending file disallows another attempt. It cannot authorize submission.
+        // The vault stores the correlation value alongside the original credential.
+        if (recoverable) {
+          await session.check();
+          const metadata = Object.freeze({ preparationRef: custodyReference(app, hash(bytes)) });
+          writeFileSync(join(dir, pendingCustody), bytes, writeOptions);
+          let stored;
+          try { stored = await host.storeCredential(target, password, metadata); }
+          catch { throw new Hold("OWNER_CUSTODY_REQUIRED"); }
+          password.fill(0);
+          requireMatch(stored === true, "OWNER_CUSTODY_REQUIRED");
+          finishCustody(app, dir, session.desktop, journal);
+        } else {
+          requireMatch(await host.storeCredential(target, password) === true, "OWNER_CUSTODY_REQUIRED");
+          writeFileSync(record, bytes, writeOptions);
+        }
         return {
           status: "prepared",
           directory: out,
@@ -1082,19 +1097,42 @@ export function createOpeningHost(host) {
       if (error.errcode !== 5) throw error;
     }
   }
-  function verifyUnsubmitted(app, dir, desktop, record) {
+  function verifyUnsubmitted(app, dir, desktop, record, pending = false) {
     requireMatch(
       record.target === app.target &&
         record.intent?.desktop === hash(desktop) &&
         record.intent.privateOwner === true &&
         validHash(record.digest) &&
         !lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false }) &&
-        hash(read(join(dir, "prepared.json"))) === hash(JSON.stringify(record)) &&
+        hash(read(join(dir, pending ? pendingCustody : "prepared.json"))) === hash(JSON.stringify(record)) &&
         tree(join(dir, "deployment")) === record.digest &&
         tree(app.local_dir) === record.placeholder,
       "INSTALLATION_MISMATCH",
     );
     return preparedConfig(join(dir, "deployment"), app, record.storeName);
+  }
+  function finishCustody(app, dir, desktop, record) {
+    verifyUnsubmitted(app, dir, desktop, record, true);
+    const ready = join(dir, "prepared.json");
+    requireMatch(!lstatSync(ready, { throwIfNoEntry: false }), "CHECK_ORIGINAL_OPENING");
+    renameSync(join(dir, pendingCustody), ready);
+  }
+  async function recoverCustody(app, dir, session, record) {
+    const expected = custodyReference(app, session.reservation.prior.digest);
+    let receipt;
+    try { receipt = await host.readCredentialReceipt(); }
+    catch { throw new Hold("OWNER_CUSTODY_REQUIRED"); }
+    requireMatch(receipt?.status === "stored" && receipt.preparationRef === expected &&
+      Object.keys(receipt).sort().join() === "preparationRef,status", "OWNER_CUSTODY_REQUIRED");
+    // Reading the vault may involve an owner interaction. Recheck the same
+    // consent, host workspace, private selection and deployment under the lease.
+    const latest = await current();
+    matchReservation(session.reservation, latest.app);
+    requireMatch(latest.app.target === app.target && latest.dir === dir &&
+      desktopLocation(latest.app, dir) === session.desktop, "INSTALLATION_MISMATCH");
+    await session.check();
+    if (session.reservation.prior.pending) finishCustody(latest.app, dir, session.desktop, record);
+    else verifyUnsubmitted(latest.app, dir, session.desktop, record);
   }
   function replaceIntent(app, dir, desktop, record, intent) {
     verifyUnsubmitted(app, dir, desktop, record);
@@ -1227,7 +1265,8 @@ export function createOpeningHost(host) {
         const prior = lstatSync(dir, { throwIfNoEntry: false });
         if (reservation) requireMatch(Boolean(prior) === Boolean(reservation.prior), "CHECK_ORIGINAL_OPENING");
         if (prior) requireMatch(prior.isDirectory() && !(prior.mode & 0o077));
-        const saved = prior ? document(join(dir, "prepared.json")) : null;
+        const pending = reservation?.prior?.pending === true;
+        const saved = prior ? document(join(dir, pending ? pendingCustody : "prepared.json")) : null;
         const submitted = !!lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
         if (reservation?.prior) {
           requireMatch(center && reservation.prior.dir === dir && !submitted &&
@@ -1235,7 +1274,7 @@ export function createOpeningHost(host) {
             saved.catalogAccount === app.catalogAccount && saved.artifact === reservation.artifact &&
             saved.version === reservation.version && saved.placeholder === reservation.placeholder,
             "CHECK_ORIGINAL_OPENING");
-          verifyUnsubmitted(app, dir, desktop, saved);
+          verifyUnsubmitted(app, dir, desktop, saved, pending);
         }
         if (resume && !submitted) return { status: "blocked", code: "NO_SUBMITTED_OPENING" };
         const source = !input?.workbook
@@ -1359,6 +1398,10 @@ export function createOpeningHost(host) {
             replaceIntent(latest.app, dir, desktop, saved, session.intent);
           }
           session.catalogAccount = fresh.app.catalogAccount;
+          if (saved?.requireCustodyReceipt) {
+            requireMatch(reservation?.prior, "OWNER_CUSTODY_REQUIRED");
+            await recoverCustody(fresh.app, dir, session, saved);
+          }
           if (!reservation?.prior) {
             const prepared = await prepare(session.storeName, session);
             if (prepared.status !== "prepared") return prepared;
