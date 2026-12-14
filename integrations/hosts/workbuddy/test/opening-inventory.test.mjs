@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { test } from "node:test";
+import { chmodSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { createControlLossCapture, deliverControlLoss } from "../kiwi-merchant-buddy/platform/control-loss-delivery.mjs";
 import { canonicalize, contentDigest } from "../../../../dist/negotiation/jcs.js";
 import { createOpeningHost, createPlatformInventory } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
 import { createInstallationAttestor, createControlLossAttestor } from "../kiwi-merchant-buddy/platform/installation-receipt.mjs";
@@ -277,4 +282,120 @@ test("a change while the host signs discards the loss notification",async()=>{
     await assert.rejects(createControlLossAttestor(f.source)(),/CONTROL_LOSS_NOT_VERIFIED/);
     assert.equal(f.calls.sign,1);
   }
+});
+
+async function queuedLoss(t) {
+  const f = await lostControl();
+  const directory = realpathSync(mkdtempSync(join(tmpdir(),"control-queue-")));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const options={directory,publicKey:f.keys.publicKey,audience:f.source.audience};
+  const capture=createControlLossCapture({...f.source,directory});
+  const file=join(directory,"opening-control.sqlite");
+  const run=send=>deliverControlLoss({...options,send});
+  const later=seconds=>{clock+=seconds*1000;};
+  const ack=(input,status="held")=>({delivery_digest:contentDigest(JSON.parse(input)),status});
+  const inspect=callback=>{
+    const db=new DatabaseSync(file);
+    try{return callback(db);}finally{db.close();}
+  };
+  await assert.rejects(capture({appId}));
+  assert.deepEqual(await capture(),{status:"queued"});
+  return {f,options,capture,run,later,ack,file,inspect};
+}
+
+test("private queue persists the same observation over lost replies and deduplicates delivery",async t=>{
+  const {capture,run,later,ack,file,inspect} = await queuedLoss(t);
+  assert.equal(statSync(file).mode & 0o777,0o600);
+  let original;
+  assert.equal(run(input=>{original=input;throw Error("reply lost");}).queued,1);
+  assert.equal(run(()=>{}).attempts,0);
+  later(1);
+  assert.deepEqual(await capture(),{status:"queued"});
+  const delivered=run(input=>{
+    assert.equal(input,original);
+    assert.equal(run(()=>{}).attempts,0);
+    return ack(input);
+  });
+  assert.equal(delivered.held,1);
+  assert.equal(delivered.queued,0);
+  assert.equal(run(()=>{}).attempts,0);
+  assert.equal(inspect(db=>db.prepare("select body from deliveries").get().body),null);
+  assert.doesNotMatch(JSON.stringify(delivered),/https|sha256|merchant|opening_ref|signature/);
+});
+
+test("wrong, stale, incomplete or unrelated acknowledgements never settle a queued notice",async t=>{
+  const {run,later,ack}=await queuedLoss(t);
+  for(const reply of [
+    ()=>undefined,()=>({status:"held"}),input=>({...ack(input),delivery_digest:hash("other")}),
+    input=>ack(input,"recorded"),input=>({...ack(input),other:"unrelated"}),
+  ]){
+    const result=run(reply);
+    assert.equal(result.queued,1);
+    assert.equal(result.attempts,1);
+    assert.equal(result.held,0);
+    later(30);
+  }
+  assert.equal(run(input=>ack(input,"owner_canceled")).owner_canceled,1);
+});
+
+test("expired without acceptance requires fresh evidence and cannot be extended by delivery",async t=>{
+  const {f,capture,run,later,ack}=await queuedLoss(t);
+  const signed=f.calls.sign;
+  later(125);
+  assert.equal(run(input=>ack(input,"recheck_required")).recheck_required,1);
+  assert.equal(f.calls.sign,signed);
+  assert.equal(run(()=>{}).attempts,0);
+  f.row.canManage=true;
+  await assert.rejects(capture(),/CONTROL_LOSS_NOT_VERIFIED/);
+  assert.equal(run(()=>{}).recheck_required,1);
+  f.row.canManage=false;
+  assert.equal((await capture()).status,"queued");
+  assert.equal(f.calls.sign,signed+1);
+  assert.equal(run(input=>ack(input,"already_held")).already_held,1);
+});
+
+test("a changed identity, unsafe permissions and altered persisted bytes stop delivery",async t=>{
+  const {options,run,file,inspect}=await queuedLoss(t);
+  const send=()=>assert.fail("not sent");
+  assert.throws(()=>deliverControlLoss({...options,publicKey:generateKeyPairSync("ed25519").publicKey,send}));
+  assert.throws(()=>deliverControlLoss({...options,audience:"https://other.example",send}));
+  chmodSync(file,0o644);
+  assert.throws(()=>run(send));
+  chmodSync(file,0o600);
+  chmodSync(options.directory,0o755);
+  assert.throws(()=>run(send));
+  chmodSync(options.directory,0o700);
+  inspect(db=>db.prepare("update deliveries set body=?").run("{}"));
+  let calls=0;
+  assert.equal(run(()=>{calls++;}).invalid,1);
+  assert.equal(calls,0);
+});
+
+test("a worker cannot confirm a replacement after its own lease was reclaimed",async t=>{
+  const {run,later,ack}=await queuedLoss(t);
+  let reclaimed;
+  const result=run(input=>{
+    later(31);
+    reclaimed=run(newInput=>ack(newInput,"published"));
+    return ack(input);
+  });
+  assert.equal(reclaimed.published,1);
+  assert.equal(result.held,0);
+  assert.equal(result.published,1);
+  assert.equal(result.queued,0);
+});
+
+test("the empty queue can be watched before capture and a missing store cannot be silently replaced",async t=>{
+  const f=await lostControl();
+  const directory=realpathSync(mkdtempSync(join(tmpdir(),"control-store-")));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const capture=createControlLossCapture({...f.source,directory});
+  const options={directory,audience:f.source.audience,publicKey:f.keys.publicKey,send:()=>assert.fail("not sent")};
+  assert.equal(deliverControlLoss(options).attempts,0);
+  const file=join(directory,"opening-control.sqlite");
+  renameSync(file,file+".stopped");
+  await assert.rejects(capture(),{code:"ENOENT"});
+  assert.throws(()=>deliverControlLoss(options),{code:"ENOENT"});
 });
