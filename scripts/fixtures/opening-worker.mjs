@@ -1,7 +1,8 @@
 /** Disposable local signer for the production worker protocol. The worker
  * receives public verification settings and a private socket path, never a seed. */
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {spawn, spawnSync} from "node:child_process";
 import {sign} from "node:crypto";
 import {once} from "node:events";
 import {mkdtempSync,realpathSync,rmSync} from "node:fs";
@@ -12,7 +13,7 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {canonicalize} from "../../dist/negotiation/jcs.js";
 
-export function testOpeningWorker({python, catalogRepo, db, issuer, host, release, key, loseSignature = false}) {
+export function testOpeningWorker({python, catalogRepo, db, issuer, host, release, key, loseSignature = false, restartSigner = false}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kw-")));
   const socket = join(home, "issuer.sock");
   const env = {
@@ -103,6 +104,27 @@ export function testOpeningWorker({python, catalogRepo, db, issuer, host, releas
       assert.equal(signatures,0);
       await checkOwnerState();
       await stop();
+      if (restartSigner) {
+        const fixture = fileURLToPath(new URL("./restarted-signer.py", import.meta.url));
+        const data = Buffer.from(key.export({ format:"jwk" }).d,"base64url");
+        let report;
+        try {
+          const child = spawnSync(python, [fixture, db], { cwd:catalogRepo, env, input:data,
+            encoding:"utf8", maxBuffer:4096, timeout:45000 });
+          assert.equal(child.status,0,"isolated signer recovery failed");
+          report = JSON.parse(child.stdout);
+        } finally {
+          data.fill(0);
+        }
+        assert.equal(report.signer_restarted,true);
+        assert.equal(report.original_signature_recovered,true);
+        assert.equal(report.external_signatures,1);
+        await start();
+        await delay(750);
+        await stop();
+        assert.ok(!records.some(record => record.event === "signer_unavailable" || record.issued));
+        return { ...report, worker_starts:starts + 2, outage_recovered:true };
+      }
       await start();
       await waitFor(data => data.event === "signer_unavailable");
       records.length = 0;
