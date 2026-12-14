@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 const roots: string[] = [];
 const prepareSource = path.resolve("packages/merchant-cloud/prepare.mjs");
 
-function fixture(managed = false): { root: string; out: string } {
+function fixture(managed = false, opening = "legacy"): { root: string; out: string } {
   const root = mkdtempSync(path.join(os.tmpdir(), "kiwi-cloud-package-"));
   roots.push(root);
   const pkg = path.join(root, "package");
@@ -43,6 +43,29 @@ function fixture(managed = false): { root: string; out: string } {
     mkdirSync(path.join(directory, "verifier"), { recursive: true });
     for (const file of [path.join(directory, "supervisor.js"), path.join(directory, "verifier", "published-provenance.mjs")]) {
       writeFileSync(file, "export {};\n");
+      tracked.push(file);
+    }
+  }
+  if (opening !== "legacy") {
+    const meta = path.join(pkg, "package.json");
+    const info = JSON.parse(readFileSync(meta, "utf8"));
+    info.kiwiStoreOpeningProtocol = "kiwi-store-opening/1";
+    if (opening === "device") info.kiwiDeviceAuthorityProtocol = "kiwi.owner-device-decision.v1";
+    if (opening === "managed") {
+      info.kiwiManagedUpgradeProtocol = "kiwi-managed-upgrade/1";
+      info.kiwiManagedUpgradeStorageEpoch = 1;
+    }
+    writeFileSync(meta, JSON.stringify(info));
+    const check = path.join(pkg, "scripts/merchant-opening-package.mjs");
+    mkdirSync(path.dirname(check), { recursive: true });
+    if (opening !== "missing-check") {
+      cpSync(path.resolve("scripts/lib/merchant-opening-package.mjs"), check);
+      tracked.push(check);
+    }
+    for (const module of ["bootstrap", "conversation-install", "opening-artifact", "opening-request", "store-opening", "merchant-excel"]) {
+      if (opening === "partial" && module === "store-opening") continue;
+      const file = path.join(app, module + ".js");
+      writeFileSync(file, opening === "empty" && module === "merchant-excel" ? "" : "export {};\n");
       tracked.push(file);
     }
   }
@@ -223,8 +246,24 @@ afterEach(() => {
 });
 
 describe("merchant cloud package prepare", () => {
+  it.each(["legacy", "missing-check", "partial", "empty", "device", "managed"])(
+    "rejects an internally consistent but incompatible %s opening package before creating output",
+    (fault) => {
+      const { root, out } = fixture(false, fault);
+      const result = spawnSync(process.execPath, [
+        path.join(root,"prepare.mjs"), "--origin", "https://shop-test.app.workbuddy.host",
+        "--out", out, "--open-store", "app-test-1", "--merchant-name", "临时演练店", "--admin-bootstrap",
+      ], { encoding: "utf8", stdio: ["ignore","pipe","pipe","pipe"],
+        env: { KIWI_PRIVATE_BOOTSTRAP_FD: "3", KIWI_CLOUD_PLATFORM_WORKSPACE: "/nonexistent-test-root" } });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("未包含完整的会话开店能力");
+      expect(result.stdout).toBe("");
+      expect(result.output[3]).toBe("");
+      expect(existsSync(out)).toBe(false);
+    },
+  );
   it("一键开店只写非敏感安装请求，管理员初始化走专用通道，标准输出无凭据",()=>{
-    const {root,out}=fixture();
+    const {root,out}=fixture(false, "supported");
     const origin="https://shop-test.app.workbuddy.host";
     const args=["--origin",origin,"--open-store","app-test-1","--merchant-name","五金测试店","--admin-bootstrap",
       "--data-dir","/workspace/.kiwi-runtime"];
@@ -258,7 +297,7 @@ describe("merchant cloud package prepare", () => {
   });
 
   it("本机为 WorkBuddy 准备新店不会把桌面临时目录上传或覆盖共享包的凭据文件",()=>{
-    const {root,out}=fixture();
+    const {root,out}=fixture(false, "supported");
     const prior=path.join(root,"admin-bootstrap.json");
     writeFileSync(prior,"unrelated-bootstrap",{mode:0o600});
     const run=(origin:string)=>spawnSync(process.execPath,[path.join(root,"prepare.mjs"),"--out",out,

@@ -56,6 +56,7 @@ export function developmentProgram(source, { rehearsalVersion } = {}) {
   cpSync(join(repo, "dist"), join(source, "app"), { recursive: true });
   cpSync(join(repo, "contracts"), join(source, "contracts"), { recursive: true });
   copyManagedUpgradeVerifier(repo, source);
+  cpSync(join(repo, "scripts/lib/merchant-opening-package.mjs"), join(source, "scripts/merchant-opening-package.mjs"));
   cpSync(
     join(repo, "scripts/check-install-toolchain.mjs"),
     join(source, "scripts/check-install-toolchain.mjs"),
