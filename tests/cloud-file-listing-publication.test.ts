@@ -1199,7 +1199,7 @@ describe("file listing publication core", () => {
     expect(Object.keys(listing).sort()).toEqual(["attributes", "category", "listing_type", "merchant_id", "owner_agent_id", "source_product_ref", "source_revision", "title"]);
     expect(listing).toMatchObject({ title: "Widget Alpha", category: "工具", attributes: { trade_platform: "jd", status: "active", listed: true } });
     expect(Object.keys(listing.attributes as object).sort()).toEqual(["listed", "status", "trade_platform"]);
-    expect(JSON.stringify(listing)).not.toMatch(/stock|price|450 mL|本机介绍|100057430155|item.jd.com|supply_note/);
+    expect(JSON.stringify(listing)).not.toMatch(/stock|price|450 mL|本机介绍|100057430155|item\.jd\.com|supply_note/);
     await expect(service.commit(preview.draft_id, preview.digest)).resolves.toMatchObject({ status: "succeeded" });
     expect(fixture.stub.publishCalls[0]!.body).toEqual(listing);
     expect(readFileSync(fixture.productsFile,"utf8")).toBe(bytes);
