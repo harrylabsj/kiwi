@@ -540,3 +540,56 @@ describe("adding a backup approval credential", () => {
     }
   });
 });
+
+describe("原店设备申请逐笔回执",()=>{
+  const ctx = {merchantId:MERCHANT,actorId:"owner-a",origin:ORIGIN,
+    login:"session",current:()=>true,binding:"bound_"+"b".repeat(64)};
+  it.each(["backup","recovery"] as const)("%s 与凭据同事务，不能误查其他绑定、其他人或失效凭据",async kind=>{
+    const {db,actors}=fixture();
+    try {
+      const pair=generateKeyPairSync("ec",{namedCurve:"P-256"});
+      const store=new WorkbenchConfirmationStore({db,now:()=>NOW,registrationVerifier:async()=>testRegistration(pair)});
+      const recovering=kind==="recovery";
+      const {request_id:id}=await (recovering?store.beginRecovery(ctx):store.beginBackup(ctx));
+      const staging={} as RegistrationResponseJSON;
+      const next=await (recovering?store.stageRecovery(ctx,id,staging):store.stageBackup(ctx,id,staging));
+      const ref=next.request_ref;
+      const descriptor={confirmationId:"",requestRef:"",challenge:next.challenge,expiresAt:next.expires_at};
+      const signed=assertion(descriptor,recovering?
+        {actorId:ctx.actorId,privateKey:pair.privateKey,credentialId:"registered-credential"}:actors[0]!);
+      const grant={grantId:"d".repeat(64),issuedAt:NOW,expiresAt:EXPIRES};
+      const complete=()=>recovering?store.confirmRecovery(ctx,id,1,signed,r=>r===ref?grant:undefined):
+        store.confirmBackup(ctx,id,signed);
+      const snapshot=()=>db.prepare("SELECT credential_id,sign_count,revoked_at FROM workbench_webauthn_credentials ORDER BY credential_id").all();
+      const original=snapshot();
+      expect(store.deviceReceipt(ctx,kind,ref)).toEqual({status:"unverified"});
+      db.exec("CREATE TRIGGER fail_receipt BEFORE UPDATE OF completed_at ON workbench_device_operations BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+      expect(complete).toThrow();
+      expect(snapshot()).toEqual(original);
+      expect(store.deviceReceipt(ctx,kind,ref)).toEqual({status:"unverified"});
+      expect(db.prepare("SELECT 1 FROM workbench_webauthn_registrations").get()).toBeUndefined();
+      db.exec("DROP TRIGGER fail_receipt");
+      complete();
+      const history=JSON.stringify(db.prepare("SELECT * FROM workbench_device_operations").all());
+      expect(history).not.toContain(ref);
+      expect(history).not.toContain(id);
+      expect(history).not.toContain("registered-credential");
+      expect(()=>complete()).toThrow();
+      const after=snapshot();
+      const reloaded=new WorkbenchConfirmationStore({db,now:()=>EXPIRES});
+      const receipt={status:"completed",completed_at:NOW,retired:recovering?1:0,credential_state:"registered"};
+      expect(reloaded.deviceReceipt({...ctx,login:"another-owner-login"},kind,ref)).toEqual(receipt);
+      for(const change of [{actorId:"operator-b"},{merchantId:"another"},
+          {binding:"bound_"+"c".repeat(64)},{origin:"https://another.example"}])
+        expect(reloaded.deviceReceipt({...ctx,...change},kind,ref)).toEqual({status:"unverified"});
+      expect(()=>reloaded.deviceReceipt({...ctx,current:()=>false},kind,ref)).toThrow();
+      expect(()=>reloaded.deviceReceipt(ctx,recovering?"backup":"recovery",ref)).toThrow();
+      expect(snapshot()).toEqual(after);
+      expect(db.prepare("SELECT 1 FROM workbench_approval_decisions").get()).toBeUndefined();
+      reloaded.revokeCredential("registered-credential",MERCHANT,ctx.actorId);
+      expect(reloaded.deviceReceipt(ctx,kind,ref)).toEqual({...receipt,credential_state:"revoked"});
+      db.exec("UPDATE workbench_webauthn_credentials SET public_key_pem='changed' WHERE credential_id='registered-credential'");
+      expect(reloaded.deviceReceipt(ctx,kind,ref)).toEqual({status:"unverified"});
+    }finally{db.close();}
+  });
+});

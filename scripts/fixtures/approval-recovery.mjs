@@ -69,6 +69,16 @@ export async function verifyApprovalRecovery(c) {
     });
   };
   const run = (action, ...args) => api("webauthn/recovery/" + action, ...args);
+  const receiptFor = async (reference,kind="recovery") => {
+    const snapshot = counts();
+    const reply = await api("webauthn/"+kind+"/receipt",{request_ref:reference});
+    assert.equal(reply.status,200);
+    assert.match(reply.headers.get("cache-control"),/no-store/);
+    const body=await reply.json();
+    assert.deepEqual(counts(),snapshot);
+    assert.doesNotMatch(JSON.stringify(body),/credential_id|request_ref|recover_|backup_|public_key|secret|binding_ref/);
+    return body;
+  };
   const path = "/merchant/trusted/recover";
   assert.equal((await request(path)).status, 404);
   const before = counts();
@@ -160,9 +170,11 @@ export async function verifyApprovalRecovery(c) {
       });
     const attempt = (values = {}, secret = code, who = cookie) =>
       run("confirm", { ...body, ...values }, secret, who);
-    return { next, write, attempt };
+    return { next, write, attempt, reference:proof.request_ref };
   }
   const abandoned = await stage();
+  assert.equal((await receiptFor(c.backupReceipt,"backup")).credential_state,"registered");
+  assert.deepEqual(await receiptFor(abandoned.reference),{status:"unverified"});
   abandoned.write();
   await boot();
   assert.ok((await abandoned.attempt()).status >= 400);
@@ -186,9 +198,22 @@ export async function verifyApprovalRecovery(c) {
   assert.ok((await first.attempt({}, undefined, another)).status >= 400);
   assert.ok((await first.attempt({}, randomBytes(32).toString("base64url"))).status >= 400);
   assert.deepEqual(counts(), before);
+  // Lose the response after commit. Only a read of that exact operation
+  // may establish success, even after a process restart.
   const saved = await first.attempt();
   assert.equal(saved.status, 201, "first recovery");
-  assert.deepEqual(await saved.json(), { status: "recovered", credential_count: 1, retired: 2 });
+  await saved.body.cancel();
+  await boot();
+  const exact = await receiptFor(first.reference);
+  assert.deepEqual(exact,{status:"completed",retired:2,credential_state:"registered",completed_at:exact.completed_at});
+  assert.ok(Number.isFinite(Date.parse(exact.completed_at)));
+  assert.deepEqual(await receiptFor(abandoned.reference),{status:"unverified"});
+  assert.equal((await receiptFor(c.backupReceipt,"backup")).credential_state,"revoked");
+  assert.ok((await run("receipt",{request_ref:first.reference,replace_all:true})).status>=400);
+  assert.ok((await run("receipt",{request_ref:first.reference},undefined,cookie,"https://other.app.workbuddy.host")).status>=400);
+  assert.ok((await run("receipt",{request_ref:c.backupReceipt})).status>=400);
+  assert.deepEqual(await receiptFor("recover_"+"0".repeat(64)),{status:"unverified"});
+  assert.deepEqual(await receiptFor(first.reference),exact);
   assert.deepEqual(counts(), {
     active: 1,
     history: before.history + 1,
@@ -246,6 +271,9 @@ export async function verifyApprovalRecovery(c) {
   assert.equal(done.status, 201, "all revoked recovery");
   assert.deepEqual(await done.json(), { status: "recovered", credential_count: 1, retired: 0 });
   const secondAt=(await device()).last_recovery_at;
+  const replacement = await receiptFor(second.reference);
+  assert.deepEqual(replacement,{status:"completed",retired:0,credential_state:"registered",completed_at:secondAt});
+  assert.deepEqual(await receiptFor(first.reference),{...exact,credential_state:"revoked"});
   assert.ok(Date.parse(secondAt)>Date.parse(restored.last_recovery_at));
   const after = counts();
   assert.deepEqual(after, {
@@ -265,6 +293,9 @@ export async function verifyApprovalRecovery(c) {
   assert.equal((await mode()).entry_mode, "conversation");
   assert.deepEqual(counts(), after);
   assert.deepEqual(await read(), receipt);
+  assert.deepEqual(await receiptFor(first.reference),{...exact,credential_state:"revoked"});
+  assert.deepEqual(await receiptFor(second.reference),replacement);
+  assert.equal((await receiptFor(c.backupReceipt,"backup")).credential_state,"revoked");
   assert.deepEqual(await device(),{status:"verified",device_state:"registered",credential_count:1,last_recovery_at:secondAt});
   await check();
   console.log(
@@ -272,6 +303,11 @@ export async function verifyApprovalRecovery(c) {
   );
   return {
     replacement_of_lost: 2,
+    lost_response_recovered_after_restart:true,
+    unknown_reference_held:true,
+    historical_receipt_distinguishes_revocation:true,
+    backup_receipt_after_rollback:true,
+    lookup_without_resubmission:true,
     recovery_without_active: true,
     active_after: 1,
     history_retained: true,

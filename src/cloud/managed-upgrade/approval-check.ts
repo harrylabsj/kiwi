@@ -29,6 +29,11 @@ export function checkApprovalRollback(dir: string, now = Date.now()) {
       return "in_flight";
     if (check("SELECT 1 FROM action_candidates WHERE status='approved' LIMIT 1"))
       return "in_flight";
+    // Older installations have no operation table. If present, all owners
+    // must finish or let their pending backup/recovery window expire.
+    const devices = check("SELECT 1 FROM sqlite_master WHERE name='workbench_device_operations'")
+      ? db.prepare("SELECT expires_at FROM workbench_device_operations WHERE completed_at IS NULL").all()
+      : [];
     const pages = db
       .prepare(
         `SELECT expires_at FROM action_candidates WHERE status='pending_approval'
@@ -38,7 +43,7 @@ export function checkApprovalRollback(dir: string, now = Date.now()) {
          AND d.candidate_id=r.candidate_id AND d.approval_generation=r.approval_generation)`,
       )
       .all();
-    for (const page of pages) {
+    for (const page of [...pages, ...devices]) {
       const deadline = Date.parse(String(page.expires_at));
       if (!Number.isFinite(deadline)) return "unverified";
       if (deadline > now) return "unsigned";
