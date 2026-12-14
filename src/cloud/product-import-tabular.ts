@@ -703,7 +703,7 @@ export function parseXlsx(bytes: Uint8Array): string[][] {
 
 /** Resolve a visible tab by its actual workbook relationship. Publication must
  * never fall back to sheet1, nor infer the target from headers or tab order. */
-function publicationWorksheet(reader: ZipReader, requested?: string): string {
+function publicationWorksheet(reader: ZipReader, requested?: string): { path: string; visibleSheet: number } {
   const reject = (): never => {
     throw new TabularImportError("WORKSHEET_SELECTION", "请指定一个可见的商品工作表。");
   };
@@ -746,7 +746,8 @@ function publicationWorksheet(reader: ZipReader, requested?: string): string {
   }
   if (links.size !== relations.match(/<Relationship\b/g)?.length) return reject();
   const names = new Set<string>(), paths = new Set<string>();
-  const choices: string[] = [];
+  const choices: { path: string; visibleSheet: number }[] = [];
+  let visibleSheet = 0;
   for (const sheet of sheets) {
     const attrs = attributes(sheet[1]!);
     const name = attrs.get("name");
@@ -763,7 +764,10 @@ function publicationWorksheet(reader: ZipReader, requested?: string): string {
     if (names.has(key) || paths.has(path)) return reject();
     names.add(key);
     paths.add(path);
-    if (state === "visible" && (requested === undefined || requested === name)) choices.push(path);
+    if (state === "visible") {
+      visibleSheet++;
+      if (requested === undefined || requested === name) choices.push({ path, visibleSheet });
+    }
   }
   if (choices.length > 1 && requested === undefined)
     throw new TabularImportError("WORKSHEET_REQUIRED", "请说出要使用的工作表名称。");
@@ -772,13 +776,15 @@ function publicationWorksheet(reader: ZipReader, requested?: string): string {
 }
 
 function parseXlsxGrid(bytes: Uint8Array, forPublication = false, worksheet?: string): {
+  visibleSheet?: number;
   rows: string[][]; nonTextCells: ReadonlySet<string>; rowNumbers: number[];
 } {
   if (bytes.length > TABULAR_IMPORT_MAX_BYTES) {
     throw new TabularImportError("LIMIT_BYTES", `文件超过上限 ${TABULAR_IMPORT_MAX_BYTES} 字节`);
   }
   const reader = createZipReader(bytes);
-  const sheetPath = forPublication ? publicationWorksheet(reader, worksheet) : resolveFirstSheetPath(reader);
+  const selection = forPublication ? publicationWorksheet(reader, worksheet) : undefined;
+  const sheetPath = selection?.path ?? resolveFirstSheetPath(reader);
   const sheetXml = reader.read(sheetPath);
   if (sheetXml === undefined) {
     throw new TabularImportError("PARSE_ERROR", `xlsx 里找不到工作表：${sheetPath}`);
@@ -842,7 +848,13 @@ function parseXlsxGrid(bytes: Uint8Array, forPublication = false, worksheet?: st
       rows.push(normalized.slice(0, TABULAR_IMPORT_MAX_COLUMNS));
     }
   }
-  return { rows, nonTextCells, rowNumbers };
+  return { rows, nonTextCells, rowNumbers, visibleSheet: selection?.visibleSheet };
+}
+
+/** One-based visible tab position for an explicit selection. Never expose workbook tab names. */
+export function readOpeningSheet(bytes: Uint8Array, worksheet: string) {
+  const grid = parseXlsxGrid(bytes, true, worksheet);
+  return { sheet: mapPublicationSheet(grid), visibleSheet: grid.visibleSheet! };
 }
 
 /** Only mapped product columns cross the device boundary. Omit workbook bytes,
