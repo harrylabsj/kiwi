@@ -23,7 +23,7 @@ export function channelPage(nonce: string, page: keyof ChannelPages, options: Ch
     ? "请核对店铺和目标版本。确认升级后，接待服务会短暂重启。请勿把口令或授权码发到对话中。"
     : payments
       ? "仅在这里填写收款资料，预览后再确认。"
-      : "请用店主自己的微信扫码。请勿把二维码、验证码或密钥发到对话中。";
+      : "仅在配对时使用店主本人的微信。请勿把二维码、配对码或密钥发到对话中。";
   const view = upgrade
     ? `upgrade:async function(){return ${JSON.stringify(managedUpgradePanel)}}`
     : payments

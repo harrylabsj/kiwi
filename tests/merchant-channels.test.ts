@@ -139,6 +139,8 @@ it("serves one owner action at a time, with nonce enforcement, no redirects or t
       expect(html).not.toContain(name === "collection" ? "weixin-panel" : "alipay-form");
       if(name==="weixin"){
         expect(html).toContain("用原微信重连");
+        expect(html).toContain("仅在配对时使用店主本人的微信");
+        expect(html).not.toContain("请用店主自己的微信扫码。");
         expect(html).toContain("/reconnect");
         expect(html).not.toContain("请断开后重新扫码");
       }
