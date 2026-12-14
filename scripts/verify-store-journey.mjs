@@ -80,6 +80,8 @@ if (loseSignature) assert.ok(managed);
 const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
+const lostReservation = process.argv.includes("--lost-reservation");
+if (lostReservation) assert.ok(managed && !resumePreparation && !resumeReview);
 if (browserReview || resumeReview) assert.ok(managed);
 let confirmed, reviewCount = 0;
 const installedRuntime = process.argv.includes("--installed-runtime");
@@ -304,6 +306,38 @@ async function interruptPreparation(providers, request, digest) {
     }
     assert.deepEqual(await closed, [73, null]);
     assert.ok(queries > 1);
+  } finally {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill();
+  }
+}
+
+async function interruptReservation(providers, request) {
+  const { ownerFetch, presentReview, origin, accountScope, merchantId, requestId } = providers.catalogOpening;
+  let next = { release: await providers.verifiedRelease(), settings: { origin, accountScope, merchantId, requestId }, request };
+  const worker = fork(join(repo, "scripts/fixtures/interrupted-reservation.mjs"), [], {
+    execArgv: [], timeout: 260000, stdio: ["ignore", "ignore", "inherit", "ipc"],
+    env: { PATH: process.env.PATH, HOME: root, KIWI_TEST_OPENING_HOST: process.env.KIWI_TEST_OPENING_HOST },
+  });
+  const closed = once(worker, "exit");
+  try {
+    for (let i = 0; i < 32; i++) {
+      const message = once(worker, "message");
+      worker.send(next);
+      const [call] = await Promise.race([message, closed]);
+      if (call?.type === "account") next = await providers.verifiedAccountStores();
+      else if (call?.type === "catalog") next = await (await ownerFetch(call.url, call)).json();
+      else if (call?.type === "review") {
+        await presentReview(call.url);
+        next = {};
+      } else {
+        assert.equal(call?.type, "reserve");
+        assert.equal(await providers.reserveOriginalApplication(call.request), true);
+        worker.send({ exitWithoutReply: true });
+        assert.deepEqual(await closed, [74, null]);
+        return;
+      }
+    }
+    assert.fail("unexpected number of pre-allocation requests");
   } finally {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill();
   }
@@ -1389,7 +1423,7 @@ async function run() {
   const useForm = direct || process.argv.includes("--excel-form");
   let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
   const providers = {};
-  let openingPosts = 0;
+  let openingPosts = 0, reservations = 0;
   if (managed) {
     assert.ok(process.argv.includes("--preflight"));
     providers.catalogOpening = {
@@ -1482,6 +1516,7 @@ async function run() {
     };
     if (managed) {
       providers.reserveOriginalApplication = async request => {
+        assert.equal(++reservations, 1);
         assert.deepEqual(Object.keys(request).sort(), ["accountScope", "openingRef"]);
         assert.equal(request.accountScope, fixtureScope);
         assert.equal(request.openingRef, contentDigest(["kiwi.opening-resume.v1",
@@ -1523,7 +1558,7 @@ async function run() {
         assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
         writeFileSync(workbook, original);
         const resumed = (await openingFactory())(providers);
-        managedLaunch = resumed.openCatalogStore(requestedStore);
+        managedLaunch = lostReservation ? interruptReservation(providers, requestedStore) : resumed.openCatalogStore(requestedStore);
         console.log("PASS changed price after confirmation held before reserving the original application");
       } else if (resumeReview) {
         await interruptReview(providers, requestedStore);
@@ -1534,7 +1569,7 @@ async function run() {
         // Explicitly resume the same operation in a fresh host, with no in-memory consent.
         const resumed = (await openingFactory())(providers);
         managedLaunch = resumed.openCatalogStore(requestedStore);
-      } else managedLaunch = host.openCatalogStore(requestedStore);
+      } else managedLaunch = lostReservation ? interruptReservation(providers, requestedStore) : host.openCatalogStore(requestedStore);
       reservation = await Promise.race([managedLaunch, allocated.promise]);
       if (changeBeforeReservation) {
         assert.equal(openingPosts, 1);
@@ -1855,7 +1890,21 @@ async function run() {
   }
   // The trusted host owns stdout in this mode. The simulated person uses
   // the protected consent UI while one openStore call remains outstanding.
-  if (resumePreparation) {
+  if (lostReservation) {
+    // The platform has already allocated and recorded the application. Lose
+    // its reply before the original host can write a preparation journal.
+    prepared.resolve(true);
+    await managedLaunch;
+    console.log("PASS original reservation host exited before receiving any application reply");
+    assert.equal(reservations, 1);
+    assert.equal(existsSync(join(host.privateDir, "opening")), false);
+    assert.equal(credentialStores, 0);
+    assert.equal(host.publications.length, 0);
+    assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
+    delete providers.reserveOriginalApplication;
+    managedLaunch = host.open().openCatalogStore(requestedStore);
+    console.log("PASS lost reservation reply before preparation, new host has no allocation callback");
+  } else if (resumePreparation) {
     const authorize = providers.authorizePublication;
     providers.authorizePublication = async ({ digest }) => {
       approvals.push(digest);
@@ -1895,6 +1944,14 @@ async function run() {
     assert.equal(returned, false);
     assert.equal(output, undefined);
   } else opened = await launch;
+  if (lostReservation) {
+    assert.equal(reservations, 1);
+    assert.equal(openingPosts, 1);
+    assert.equal(reviewCount, 1);
+    assert.equal(credentialStores, 1);
+    assert.equal(host.publications.length, 1);
+    console.log("PASS verified original allocation recovered with one reservation, consent, preparation and submission");
+  }
   if (resumePreparation) {
     assert.equal(credentialStores, 1);
     assert.equal(reviewCount, 1);
@@ -3189,7 +3246,9 @@ async function run() {
       ...(redeployAtReturn ? {receipt_held_for_replacement:true, fresh_host_held:true,
         original_receipt_recovered:true, unchanged_application_bytes:true, additional_listings:0} : {}),
       ...(changeBeforeReservation ? { changed_price_held_before_reservation: true, opening_posts: openingPosts } : {}),
-      one_call: !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(lostReservation ? { reservation_reply_lost: true, reservation_host_exited: true, reservations, opening_posts: openingPosts,
+        recovered_without_allocator: true, credential_stores: credentialStores } : {}),
+      one_call: !lostReservation && !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),

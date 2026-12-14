@@ -43,7 +43,11 @@ export function openingPlatform({accountScope, merchantId, origin, lookupCatalog
         kind:installation ? "merchant" : "reserved", openingRef:reservation.openingRef,
       }};
     },
-    originalApplication: async () => ({...host.app,openingRef:reservation.openingRef}),
+    originalApplication: async () => {
+      if (!reservation) return null;
+      assert.ok(host);
+      return { ...host.app, openingRef: reservation.openingRef };
+    },
     reserve(openingRef, expiresAt, profile) {
       assert.equal(reservation,undefined);
       reservation = Object.freeze({accountScope,merchantId,origin,openingRef,expiresAt,profile:structuredClone(profile),

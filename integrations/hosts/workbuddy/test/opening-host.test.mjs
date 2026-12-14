@@ -12,7 +12,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { PassThrough } from "node:stream";
-import { createOpeningHost } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
+import { createOpeningHost, createPlatformInventory } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
 import { readAdapterReceipt } from "../kiwi-merchant-instance-stdio/opening-result.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1474,6 +1474,117 @@ test("only the private host accepts a scoped Catalog operation and serializes th
   assert.deepEqual(await host.openCatalogStore(input),{status:"opening_in_progress"});
   assert.equal((await first).code,"CHECK_ORIGINAL_OPENING");
   assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
+});
+
+async function reservationFixture() {
+  const sample = await catalogReviewFixture();
+  const { f, catalog, stats } = sample;
+  const { accountScope, appId, origin } = f.app;
+  const platform = { row: undefined };
+  const provider = {
+    currentAccount: async () => accountScope,
+    lookupCatalog: async () => catalog,
+    originalApplication: async () => f.app.openingRef ? { ...f.app, canManage: true } : null,
+    readPage: async () => ({
+      scope: "account", accountScope, snapshot: "one", next: null,
+      total: platform.row ? 1 : 0, items: platform.row ? [platform.row] : [],
+    }),
+  };
+  Object.assign(f.providers, createPlatformInventory(provider));
+  f.providers.reserveOriginalApplication = async ({ openingRef }) => {
+    stats.reservations++;
+    assert.equal(openingRef, catalog.opening_ref);
+    platform.row = { accountScope, appId, origin, openingRef, kind: "reserved", canManage: true };
+    f.app.openingRef = openingRef;
+    return true;
+  };
+  f.providers.authorizePublication = async () => false;
+  return { ...sample, platform, provider };
+}
+
+async function loseReservationReply() {
+  const sample = await reservationFixture();
+  const { f, input, stats } = sample;
+  const reserve = f.providers.reserveOriginalApplication;
+  f.providers.reserveOriginalApplication = async request => {
+    await reserve(request);
+    throw Error("provider lost reply after allocation");
+  };
+  assert.deepEqual(await f.open().openCatalogStore(input), { status: "blocked", code: "CHECK_ORIGINAL_OPENING" });
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  assert.equal(f.custody.length, 0);
+  assert.equal(existsSync(join(f.privateDir, "opening")), false);
+  return sample;
+}
+
+test("the first verified placeholder remains pinned even without a lost reservation reply", async () => {
+  const { f, input, stats, platform } = await reservationFixture();
+  const verify = f.providers.verifiedRelease;
+  f.providers.verifiedRelease = async () => {
+    if (platform.row) platform.row.origin = f.app.origin = "https://switched.app.workbuddy.host";
+    return verify();
+  };
+  const result = await f.open().openCatalogStore(input);
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  assert.equal(f.custody.length + f.publications.length, 0);
+  assert.deepEqual(result, { status: "blocked", code: "CHECK_ORIGINAL_OPENING" });
+});
+
+for (const callback of [true, false]) {
+  test("lost reservation reply resumes the verified placeholder without a second reservation, allocator " + callback, async () => {
+    const { f, input, stats, provider } = await loseReservationReply();
+    if (!callback) delete f.providers.reserveOriginalApplication;
+    Object.assign(f.providers, createPlatformInventory(provider));
+    const result = await f.open().openCatalogStore(input);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+    assert.deepEqual(result, { status: "blocked", code: "PUBLICATION_NOT_AUTHORIZED" });
+    assert.equal(f.custody.length, 1);
+    assert.equal(f.publications.length, 0);
+  });
+}
+
+for (const change of ["missing", "switched", "unmanaged", "withdrawn"]) {
+  test("lost reservation reply stops if original allocation changes before preparation: " + change, async () => {
+    const { f, input, stats, platform, read } = await loseReservationReply();
+    const verify = f.providers.verifiedRelease;
+    f.providers.verifiedRelease = async () => {
+      if (change === "missing") platform.row = undefined;
+      if (change === "switched") platform.row.appId = f.app.appId = "another_app";
+      if (change === "unmanaged") platform.row.canManage = false;
+      if (change === "withdrawn") read().status = "canceled";
+      return verify();
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(result.status, "blocked");
+    assert.doesNotMatch(JSON.stringify(result), /opn_|sha256|wbapp_|https:|another_app|xlsx/);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+    assert.equal(f.custody.length + f.publications.length, 0);
+    assert.equal(existsSync(join(f.privateDir, "opening")), false);
+  });
+}
+
+for (const evidence of ["allocated", "unknown"]) {
+  test("lost reservation reply cannot be retried using an empty list with " + evidence + " original status", async () => {
+    const { f, input, stats, provider, platform } = await loseReservationReply();
+    platform.row = undefined;
+    if (evidence === "unknown") provider.originalApplication = async () => undefined;
+    Object.assign(f.providers, createPlatformInventory(provider));
+    assert.deepEqual(await f.open().openCatalogStore(input), { status: "blocked", code: "ACCOUNT_STORES_UNVERIFIED" });
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+    assert.equal(f.custody.length + f.publications.length, 0);
+  });
+}
+
+test("lost reservation reply rejects a different verified application at preparation", async () => {
+  const { f, input, stats } = await loseReservationReply();
+  const verify = f.providers.verifiedApplication;
+  f.providers.verifiedApplication = async () => ({
+    ...await verify(), origin: "https://switched.app.workbuddy.host",
+  });
+  const result = await f.open().openCatalogStore(input);
+  assert.equal(result.status, "blocked");
+  assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  assert.equal(f.custody.length + f.publications.length, 0);
 });
 
 async function interruptedPreparation(withBatch = true) {

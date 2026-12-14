@@ -1,5 +1,15 @@
 /** Private bridge for authenticated platform providers. These are normalized
  * provider records, not a public WorkBuddy endpoint or model input. */
+import { createHash } from "node:crypto";
+
+// A private continuity check only. No app address or identifier is returned
+// to the conversation, and a digest alone cannot establish management rights.
+export function reservedApplicationDigest(app) {
+  return "sha256:" + createHash("sha256").update(JSON.stringify([
+    "kiwi.reserved-application.v1", app.accountScope, app.openingRef, app.appId, app.origin,
+  ])).digest("hex");
+}
+
 const digest = value => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 const id = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const cursor = value => typeof value === "string" && value.length > 0 && value.length <= 1024 &&
@@ -70,21 +80,27 @@ export function createPlatformInventory({currentAccount, readPage, lookupCatalog
     const catalog = !app || app.newStore ? structuredClone(await lookupCatalog()) : undefined;
     if (catalog) check(catalog.accountScope === accountScope);
     if (!app || app.newStore) check(catalog?.account?.email_verified === true && id(catalog.account.merchant_id));
-    let exclude = false;
+    let reservedApplication;
     if (catalog?.catalog_store_state === "pending" && digest(catalog.opening_ref) &&
         stores.some(item => item.kind === "reserved" && item.openingRef === catalog.opening_ref)) {
       const original = app ?? structuredClone(await originalApplication());
       check(original?.accountScope === accountScope && original.newStore === true &&
         original.openingRef === catalog.opening_ref && managedApplication(stores, original).kind === "reserved");
-      exclude = true;
+      reservedApplication = reservedApplicationDigest(original);
     }
-    if (app?.newStore) check(exclude);
+    if (!app && stores.length === 0 && catalog?.catalog_store_state === "pending" && digest(catalog.opening_ref)) {
+      // The allocation journal can lead the paginated list. Only an explicit
+      // absence permits a first reservation. A missing reply is not absence.
+      check(await originalApplication() === null);
+    }
+    if (app?.newStore) check(reservedApplication);
     check(await currentAccount() === accountScope);
     return {
       accountScope,
       ...(app ? {appId:app.appId,origin:app.origin,openingRef:app.openingRef,
         newStore:app.newStore,persistentStorage:app.persistentStorage,a2a:app.a2a} : {}),
-      storeInventory: {scope:"account",complete:true,accountScope,existingStores:stores.length-Number(exclude),
+      storeInventory: {scope:"account",complete:true,accountScope,existingStores:stores.length-Number(!!reservedApplication),
+        ...(reservedApplication ? {reservedApplication} : {}),
         ...(catalog ? {catalog} : {})},
     };
   }
