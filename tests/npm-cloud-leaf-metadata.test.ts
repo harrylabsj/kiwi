@@ -7,8 +7,8 @@ import {createRequire} from "node:module";
 import {beforeAll,afterAll,it,expect} from "vitest";
 // The frozen 0.12.32 checkpoint stays in published history. Exercise the helper
 // with that checkout's matching guard/contract so a version bump does not need
-// to pin a pre-rebase commit. Check that the production helper and guard logic
-// still match the fixture; this is not a release proof for the current source.
+// to pin a pre-rebase commit. Only the version and the pinned file-probe
+// change below may differ. This is not release proof for the current source.
 const VERIFIED_SOURCE = "8ce4e0e2531d63bfd7bdd6afd8e2157e309ff00d";
 const VERIFIED_CONTRACT_SHA = "8e49bb10d0cfa160620ce2a09680004ecf0404474386b80365eaa79c438505bc";
 const VERIFIED_GUARD_CLOSURE = {
@@ -35,7 +35,19 @@ beforeAll(()=>{
  const guard = "scripts/lib/npm-shipping.mjs";
  const withoutRelease = (root:string) => readFileSync(path.join(root,guard), "utf8")
    .replace(/^export const VERSION = "\d+\.\d+\.\d+";$/m, "export const VERSION = <release>;");
- expect(withoutRelease(process.cwd())).toBe(withoutRelease(authority));
+ // The old guard forwards inline Node programs to a file probe. Keep the
+ // frozen checkout intact and verify the exact replacement from 33084640.
+ const current = withoutRelease(process.cwd());
+ const toolchain = "export function toolchain(root) {";
+ const probe = current.slice(current.indexOf("// File probes must not inherit"), current.indexOf(toolchain));
+ expect(createHash("sha256").update(probe).digest("hex")).toBe(
+   "229e6cc70469399deae1d7494e41327fbee17d751e02738fa7dcfbc4cae6fae4",
+ );
+ const expected = withoutRelease(authority)
+   .replace(toolchain, () => probe + toolchain)
+   .replace('[...process.execArgv, path.join(root, "scripts/check-install-toolchain.mjs")]',
+     '[...shippingFileArgs(), path.join(root, "scripts/check-install-toolchain.mjs")]');
+ expect(current).toBe(expected);
  ({assertBundledEdges} = createRequire(import.meta.url)(path.join(authority,helper)));
  mkdirSync(path.join(leaf,"node_modules"),{recursive:true});
  cpSync(path.join(process.cwd(),"node_modules/yaml"),path.join(leaf,"node_modules/alias-yaml"),{recursive:true});
