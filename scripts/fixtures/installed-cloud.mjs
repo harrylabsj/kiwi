@@ -25,11 +25,16 @@ const stage = join(repo, "build-inputs/release0124-stage");
 const save = (file, data) =>
   writeFileSync(file, JSON.stringify(data, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 
-export function developmentProgram(source) {
+export function developmentProgram(source, { rehearsalVersion } = {}) {
   const compiled = distInventory(repo);
   const runtime = json(join(stage, "package.json")),
     pkg = json(join(repo, "packages/merchant-cloud/package.json"));
   assert.equal(runtime.version, pkg.version);
+  if (rehearsalVersion !== undefined) {
+    // Synthetic versions in a disposable tree. The checkout and release inputs stay intact.
+    assert.match(rehearsalVersion, /^9\.1\.[12]$/);
+    pkg.version = rehearsalVersion;
+  }
   assert.deepEqual(runtime.dependencies, json(join(repo, "package.json")).dependencies);
   const lock = json(join(stage, "package-lock.json"));
   for (const key of ["dependencies", "engines", "packageManager", "devEngines", "allowScripts"])

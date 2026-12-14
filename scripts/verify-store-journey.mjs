@@ -2182,6 +2182,31 @@ async function run() {
   assert.equal(table.merchant_id, ownerAccount.merchantId);
   assert.equal(table.products.length, 1);
   assert.equal(table.products[0].price, 29.9);
+  if (process.argv.includes("--managed-failover")) {
+    assert.ok(managed && installedRuntime && installedReport && inline);
+    const {verifyManagedStore}=await import("./fixtures/managed-store.mjs");
+    await extendOwner("activity","merchant:activity-read",/merchant:activity-read/);
+    const desktopRead = async (command,body) => {
+      const child=spawn(process.execPath,[...args,...command],{env,stdio:["pipe","pipe","ignore"],timeout:30000});
+      const closed=once(child,"close");
+      child.stdin.end(body ? JSON.stringify(body) : "");
+      let text="";
+      child.stdout.on("data",chunk=>{text+=chunk;});
+      const [exit]=await closed;
+      assertPrivateValuesAbsent(text);
+      const reply=JSON.parse(text);
+      if(exit!==0)console.error("Managed desktop",command[0],String(reply.code??"unverified").slice(0,80));
+      assert.equal(exit,0);
+      return reply;
+    };
+    await stop();
+    const managedStore=await verifyManagedStore({base,port,artifact,state,ownerCookie,opening,origin,
+      ownerAccount,local,transport,assertConversationEntry,verifyOriginalEndpoint,verifyBuyer,
+      counts,desktopRead,sku:table.products[0].sku});
+    console.log(JSON.stringify({result:"PASS",managed_store:managedStore,installed_runtime:installedReport,
+      ...counts(),protected_reviews:reviewCount,entry_checks:entryChecks}));
+    return;
+  }
   if (process.argv.includes("--json-import")) {
     const { verifyOriginalJson } = await import("./fixtures/original-json.mjs");
     const evidence = await verifyOriginalJson({args,env,root,base,origin,local,ownerCookie,table,
