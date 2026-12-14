@@ -305,7 +305,7 @@ export function createOpeningHost(host) {
 
   // Before a placeholder exists: no workspace access, selection, credential
   // or platform mutation. Only the original host process can continue.
-  async function prepareRequest(request, withReview, extra) {
+  async function prepareRequest(request, withReview, extra, prior) {
     return guarded(async () => {
       requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
       const input = openingInput(request);
@@ -330,7 +330,7 @@ export function createOpeningHost(host) {
       if (center) {
         const hold = await center.review(raw, input.storeName, digest ? {
           digest: "sha256:" + digest, rows, ...(visibleSheet ? { visible_sheet: visibleSheet } : {}),
-        } : null);
+        } : null, Boolean(prior));
         if (hold) throw new Hold(hold);
         account = await accountSnapshot(true);
         // A long owner interaction may outlive the file that was checked.
@@ -349,6 +349,7 @@ export function createOpeningHost(host) {
       }
       const reservation = {
         ...account, digest, artifact: release.artifactSha256, version: release.version,
+        prior, placeholder: release.placeholderSha256,
         expires: Date.now() + ttl,
       };
       let used = false;
@@ -366,6 +367,35 @@ export function createOpeningHost(host) {
       return Object.freeze(result);
     });
   }
+  function privateRoot() {
+    const root = realpathSync(host.privateDir),
+      stat = lstatSync(root);
+    requireMatch(
+      isAbsolute(host.privateDir) &&
+        lstatSync(host.privateDir).isDirectory() &&
+        stat.isDirectory() &&
+        !(stat.mode & 0o077) &&
+        (process.getuid?.() === undefined || stat.uid === process.getuid()),
+      "PRIVATE_DIRECTORY_REQUIRED",
+    );
+    return root;
+  }
+  // A local journal can prohibit a second reservation, never authorize one.
+  // Pin the bytes before any async account checks and compare under the lease.
+  function priorPreparation() {
+    if (host.privateDir == null) return;
+    const dir = join(privateRoot(), "opening");
+    const prior = lstatSync(dir, { throwIfNoEntry: false });
+    if (!prior) return;
+    requireMatch(prior.isDirectory() && !(prior.mode & 0o077) &&
+      !lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false }),
+      "CHECK_ORIGINAL_OPENING");
+    const bytes = read(join(dir, "prepared.json"));
+    const record = JSON.parse(bytes.toString("utf8"));
+    requireMatch(validHash(record.catalogAccount) && record.intent?.privateOwner === true &&
+      record.intent.withdrawn !== true, "CHECK_ORIGINAL_OPENING");
+    return { dir, digest: hash(bytes) };
+  }
   async function current(receiptOnly = false, openingNew = !receiptOnly) {
     requireMatch(
       typeof host.verifiedApplication === "function" &&
@@ -382,15 +412,9 @@ export function createOpeningHost(host) {
       "CHECK_ORIGINAL_OPENING",
     );
     const app = inspectTarget(host.workspace, verified, receiptOnly, openingNew);
-    const root = realpathSync(host.privateDir),
-      stat = lstatSync(root);
+    const root = privateRoot();
     requireMatch(
-      isAbsolute(host.privateDir) &&
-        lstatSync(host.privateDir).isDirectory() &&
-        stat.isDirectory() &&
-        !(stat.mode & 0o077) &&
-        (process.getuid?.() === undefined || stat.uid === process.getuid()) &&
-        root !== app.workspace &&
+      root !== app.workspace &&
         !root.startsWith(app.workspace + sep) &&
         !app.workspace.startsWith(root + sep),
       "PRIVATE_DIRECTORY_REQUIRED",
@@ -554,6 +578,9 @@ export function createOpeningHost(host) {
       );
       requireMatch(!record.catalogAccount || record.catalogAccount===app.catalogAccount,
         "ACCOUNT_STORES_UNVERIFIED");
+      if (session?.reservation?.prior) requireMatch(
+        hash(JSON.stringify(record)) === session.reservation.prior.digest, "CHECK_ORIGINAL_OPENING",
+      );
       const claim = join(dir, "submitted.json"),
         directory = join(dir, "deployment");
       if (lstatSync(claim, { throwIfNoEntry: false })) {
@@ -1027,10 +1054,18 @@ export function createOpeningHost(host) {
         finished = false;
       try {
         const prior = lstatSync(dir, { throwIfNoEntry: false });
-        if (reservation && prior) throw new Hold("CHECK_ORIGINAL_OPENING");
+        if (reservation) requireMatch(Boolean(prior) === Boolean(reservation.prior), "CHECK_ORIGINAL_OPENING");
         if (prior) requireMatch(prior.isDirectory() && !(prior.mode & 0o077));
         const saved = prior ? document(join(dir, "prepared.json")) : null;
         const submitted = !!lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
+        if (reservation?.prior) {
+          requireMatch(center && reservation.prior.dir === dir && !submitted &&
+            reservation.prior.digest === hash(JSON.stringify(saved)) &&
+            saved.catalogAccount === app.catalogAccount && saved.artifact === reservation.artifact &&
+            saved.version === reservation.version && saved.placeholder === reservation.placeholder,
+            "CHECK_ORIGINAL_OPENING");
+          verifyUnsubmitted(app, dir, desktop, saved);
+        }
         if (resume && !submitted) return { status: "blocked", code: "NO_SUBMITTED_OPENING" };
         const source = !input?.workbook
           ? null
@@ -1153,8 +1188,10 @@ export function createOpeningHost(host) {
             replaceIntent(latest.app, dir, desktop, saved, session.intent);
           }
           session.catalogAccount = fresh.app.catalogAccount;
-          const prepared = await prepare(session.storeName, session);
-          if (prepared.status !== "prepared") return prepared;
+          if (!reservation?.prior) {
+            const prepared = await prepare(session.storeName, session);
+            if (prepared.status !== "prepared") return prepared;
+          }
           const submittedOnce = await submitOnce(session);
           if (
             submittedOnce.status !== "awaiting_deployment" &&
@@ -1188,11 +1225,14 @@ export function createOpeningHost(host) {
     reserving = true;
     try {
       return await guarded(async () => {
-        requireMatch(center && typeof host.reserveOriginalApplication === "function",
-          "HOST_VERIFICATION_REQUIRED");
+        requireMatch(center, "HOST_VERIFICATION_REQUIRED");
         requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
-        const checked = await prepareRequest(request, true, []);
+        const prior = priorPreparation();
+        requireMatch(prior || typeof host.reserveOriginalApplication === "function",
+          "HOST_VERIFICATION_REQUIRED");
+        const checked = await prepareRequest(request, true, [], prior);
         if (checked.status !== "ready_for_reservation") return checked;
+        if (prior) return checked.openReservedStore();
         const { accountScope, confirmedOpening: view } = await accountSnapshot(true);
         const openingRef = hash(JSON.stringify([
           "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,

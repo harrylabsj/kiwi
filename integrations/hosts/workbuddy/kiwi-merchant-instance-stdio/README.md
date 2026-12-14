@@ -4,6 +4,8 @@
 
 ## 技能入口
 
+0.2.89 支持从 Catalog 已确认、原应用已准备、平台尚未提交的状态恢复。必须明确继续原单并重新获得平台授权。只读查店、查表和查回执不会触发提交。
+
 0.2.88 增加设备核验配置不一致时的切换提示。已固定独立核验方的店铺在核验配置恢复后，需要重新核对桌面读取结果。不能让商家重新登记或改用旧授权文件来完成切换。
 
 0.2.87 补充备用审批凭据登记与全部替换的原单核对。支持本次回执的商家云在签名提交后先核实同一笔申请，连接中断时只重查，不再次登记或替换。历史回执与当前可用状态分别判断。进行中的登记和恢复会暂时阻止切换或受管回退。商家会话无需接收申请编号或恢复码。
@@ -193,6 +195,13 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 3. 平台须实现 `reserveOriginalApplication({accountScope, openingRef})`。按此组合幂等地保留或找回唯一原应用，先核实用户权限和费用。回执不明时仅核对原应用。已独立查证后返回 true，补齐同一组宿主回调。在 `verifiedApplication()` 的可信证明中返回原分配记录的 `openingRef`，不可复制调用参数充当凭证。错单、账号变化、缺少证据或失效时停止。尚未对接真实 WorkBuddy 分配接口。
 4. 该调用等待设备接入、原店 OAuth 与首批结果。保留 `authorizePublication` 的平台范围核对。开店许可不授予经营或支付权限。原站待处理状态可恢复，提交后的核对走 `resumeStore()`，不能再建应用或重发首批商品。仅开店授权中心的私有宿主库含此接口，技能不导出该接口。
 
+#### 已准备但尚未提交时继续原单
+
+平台授权中断或本人未批准时，保持未提交。仅在本人明确要求继续时，宿主先按原操作恢复私有目录、应用工作区、桌面目录、凭据保管和原账号会话，再调用相同的 `openCatalogStore`。不要新建目录替代原记录。宿主从原分配记录独立取回应用，提供实时 `verifiedApplication`，此时无需提供分配回调。
+
+- 仅有完整的 `prepared.json` 且没有 `submitted.json` 时才可续办。查验 Catalog 原单与仍有效的本人同意，核对原账号、应用、占位目录、程序版本和摘要、私有目录、店名及原工作表。文件选单已撤回、失效或丢失时停止。不会再次提交开店申请、保留应用或生成管理凭据。
+- 原应用提交仍需重新核对费用和平台授权。授权过程中撤回或发生变化时停止。看到提交记录后只走 `resumeStore()` 查原回执，即使平台响应丢失也不得重发。仅有准备目录且缺失完整记录时须另行核对，不能据此重建。
+
 ### 宿主在分配应用前核对开店请求
 
 对明确要求新开店的请求，可信宿主首先调用 `createOpeningHost(providers).preflightStore({storeName, workbook, worksheet})`。只开店省略表格参数。此时提供下述 `verifiedAccountStores` 和 `verifiedRelease`，不需要应用、工作区、私有目录或店主凭据。先查原店，确认无店后才在本机检查指定文件。工作表不明确、文件有误或发现原店均停止，不能分配占位应用。仅查表继续使用 `check-excel`。
@@ -305,7 +314,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 ## 在会话里发布商品
 
-构建候选会生成本机适配器和独立的 `kiwi-store-0.2.88.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
+构建候选会生成本机适配器和独立的 `kiwi-store-0.2.89.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
 
 店主通过本机授权页选择 Excel 发布后，技能用 `kiwi-workbuddy-adapter publish-excel --file /绝对路径/商品.xlsx` 处理商家指定的单个工作簿。更新现有编号需明确要求并传 `--update-existing`。店铺来自原有绑定，命令不接受店铺地址、令牌或其他数据目录。云端只接收映射后的商品列。新店缺少已验证绑定会停止，不能当成空店发布。已接入本机开店交接流程，线上部署渠道仍待核实。
 
@@ -345,7 +354,7 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 从 Kiwi 源码执行 `node integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/package-candidate.mjs --out-dir /path/to/output` 可构建离线 npm 包。
 推荐将 TGZ 安装到专用工具目录，避免桌面登录 shell 重置 PATH。执行
-`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.88.tgz`。
+`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.89.tgz`。
 开发者也可将经过验证的专家插件目录用作安装前缀。随包技能先识别插件目录内独立安装的配套命令，
 再识别用户的专用工具目录，最后尝试 PATH 中的常规适配器。技能只定位可执行文件。
 适配器沿用自己的既有固定商家授权，运行需要 Node.js 22.19 或更新版本。
