@@ -72,3 +72,19 @@ node scripts/check-approval-rollback.mjs --data-dir /absolute/isolated/store \
 ```
 
 默认仅检查审批。启用 `--include-publications` 后同时检查商品发布和设备授权兼容性。目标参数指向已经过来源核验的程序目录及其实际版本。对有签名授权记录的店铺，未传目标返回 `target_required`。程序缺少能力返回 `unsupported`，记录不完整或与受管记录冲突返回 `unverified`。这三种结果均暂停办理。只有 `compatible` 或从未启用的 `not_required` 才能通过设备检查。离线结果不能替代运行时加载验证、店主确认、平台授权、数据备份与渠道恢复。
+
+### 受管恢复记录和完整安装包演练
+
+设备核验店的同版恢复次数由管理进程保存在 `managed-upgrade/state.sqlite` 的 `protected_restart` 表中。记录绑定当前程序选择的完整摘要。先记录同版恢复尝试，再启动对应程序。管理进程自身的重启、重复查状态和下一次升级准备都不会重置它。新版本成功激活或选择兼容备用版本后才清除记录。若已用完同版恢复机会且审批或商品发布仍在办，保留原记录并停止自动降级。
+
+隔离复现需先构建 Kiwi，提供本地 Catalog 代码及其测试环境，并确保本机已有锁定的依赖。以下命令只使用临时数据和本机回环。
+
+```sh
+node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet \
+  --inline-receipt --recovery-proof --restart --lost-deployment \
+  --installed-runtime --managed-failover
+```
+
+演练在同一间会话新店上完成开店、指定商品上架、设备登记和备用登记、测试店主签名拒绝一笔通知草稿、程序换版与回退。审批只读权限通过单独的模拟本人授权取得。核对原批次、原决定及原应用绑定，回退后再验证备用凭据和买家询价。会话店的旧工作台页面在测试期间禁止加载。
+
+本机基础包和备用包来自本次开发源码，安装目录、版本标签、程序摘要和依赖安装彼此独立。基础包沿用开发版本号，9.1.1 和 9.1.2 仅为临时测试标签。9.1.2 的设备接收模块在隔离目录中故意改动，以验证它不能接手。WorkBuddy 账号交换和候选程序来源为模拟服务。演练不验证正式发行签名、官方更新服务、实体设备或真实托管平台。

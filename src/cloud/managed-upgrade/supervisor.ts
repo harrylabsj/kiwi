@@ -2,7 +2,7 @@ import { checkPublicationRollback } from "../publication-review.js";
 import { readDevicePin, supportsDeviceAuthority } from "../device-continuity.js";
 import { checkApprovalRollback } from "./approval-check.js";
 import { fork, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -117,6 +117,9 @@ export async function runManagedSupervisor(options: ManagedSupervisorOptions): P
         CREATE TABLE IF NOT EXISTS previous_selected (
           id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS protected_restart (
+          id INTEGER PRIMARY KEY CHECK (id = 1), selection_digest TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS device_authority (
           id INTEGER PRIMARY KEY CHECK (id = 1), fingerprint TEXT NOT NULL
         );
@@ -183,7 +186,11 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
   // A fresh instance may not have created its merchant database yet. Once
   // observed, a missing or unreadable store is never a clean rollback point.
   let sawMerchantState = false;
-  let lastProtectedRestart: string | undefined;
+  // A supervisor restart must not reset the one retry allowed for the
+  // selected installation. Never key it by the public version alone.
+  const retryUsed = (digest: string) =>
+    !!database.prepare("SELECT 1 FROM protected_restart WHERE id=1 AND selection_digest=?").get(digest);
+  const clearRetry = () => database.exec("DELETE FROM protected_restart WHERE id=1");
   const rollbackHold = () => {
     const state = checkApprovalRollback(config.dataDir);
     if (state !== "missing") sawMerchantState = true;
@@ -402,19 +409,17 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       if (stopping) return;
       if (encoded !== undefined && encoded === original && skipSelected) {
         await stop(current);
-        const protectedReason = rollbackHold() ??
-          (deviceFingerprint !== undefined && lastProtectedRestart !== encoded
-            ? "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED" : undefined);
-        if (!protectedReason) {
-          lastProtectedRestart = undefined;
+        const hold = rollbackHold();
+        const digest = createHash("sha256").update(encoded).digest("hex");
+        const repeated = retryUsed(digest);
+        if (!hold && (deviceFingerprint === undefined || repeated)) {
           failed.push(encoded);
           continue;
         }
-        // Do not start an older program on unfinished approvals or publications. Reopen the
-        // selected runtime so it can drain or reconcile its own work.
-        // A second crash with work still held must not cause a restart loop.
-        if (lastProtectedRestart === encoded) throw new ManagedUpgradeError(protectedReason);
-        lastProtectedRestart = encoded;
+        // Pending work rules out an older version even when the retry
+        // is spent. Persist before boot to survive an interrupted retry.
+        if (repeated) throw new ManagedUpgradeError(hold ?? "UPGRADE_RESTART_EXHAUSTED");
+        database.prepare("INSERT OR REPLACE INTO protected_restart(id,selection_digest) VALUES(1,?)").run(digest);
       }
       const fellBack = encoded !== original;
       try {
@@ -427,6 +432,7 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
         if (encoded !== selected) {
           transaction(() => {
             saveSelection(encoded, undefined);
+            clearRetry();
             for (const rejected of failed) {
               let handle: string | undefined;
               try { handle = artifactFrom(rejected)?.handle; } catch { /* No intact receipt ID to match. */ }
@@ -455,8 +461,11 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       if (interrupted?.state === "applying") {
         const committed = interrupted.artifact !== undefined &&
           selected !== undefined && interrupted.artifact.handle === artifactFrom(selected).handle;
-        saveOperation(interrupted, committed ? { state: "succeeded" } : {
-          state: "rolled_back", code: fellBack ? "UPGRADE_SELECTED_RUNTIME_UNAVAILABLE" : "UPGRADE_APPLICATION_INTERRUPTED",
+        transaction(() => {
+          if (committed) clearRetry();
+          saveOperation(interrupted, committed ? { state: "succeeded" } : {
+            state: "rolled_back", code: fellBack ? "UPGRADE_SELECTED_RUNTIME_UNAVAILABLE" : "UPGRADE_APPLICATION_INTERRUPTED",
+          });
         });
       } else if (interrupted?.state === "preparing" || (fellBack && interrupted?.state === "prepared")) {
         saveOperation(interrupted, { state: "failed", code: "UPGRADE_PREPARATION_INTERRUPTED" });
@@ -519,7 +528,10 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
         runtimeVersion = artifact.version;
         await openIngress();
         if (!stopping) {
-          saveOperation(operation, { state: "succeeded" });
+          transaction(() => {
+            saveOperation(operation, { state: "succeeded" });
+            clearRetry();
+          });
           discardKnown(oldPrevious);
         }
       } catch (error) {
