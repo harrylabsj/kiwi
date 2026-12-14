@@ -23,6 +23,7 @@ function parse(argv) {
   if (args.includes("--publish-dir")) throw new Error("OPEN_BOUND_WORKSPACE");
   const values = {};
   const fields = ["--workspace", "--app-id", "--origin", ...ACTIONS[action]];
+  if (action === "reconcile") fields.push("--staged", "--installed");
   while (args.length) {
     const key = args.shift();
     if (action === "prepare" && key === "--dry-run" && !values[key]) { values[key] = true; continue; }
@@ -32,6 +33,10 @@ function parse(argv) {
     values[key] = args.shift();
   }
   if (["--app-id", "--origin", ...ACTIONS[action]].some(key => !values[key])) throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+  if (action === "reconcile" && (Object.hasOwn(values, "--staged") || Object.hasOwn(values, "--installed")) &&
+      (!values["--staged"] || !values["--installed"])) {
+    throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+  }
   return { action, values, workspace: values["--workspace"] ?? process.cwd(), appId: values["--app-id"], origin: values["--origin"] };
 }
 
@@ -157,7 +162,27 @@ function prepare(request) {
   });
 }
 
-function observationState(row, file) {
+// A version string is not a program identity. A trusted platform may
+// report a running digest, or an operator can compare an independent copy.
+// Neither path authenticates where the operator obtained the observation.
+function programCheck(row, item, values) {
+  const reported = Object.hasOwn(item, "running_digest");
+  if (reported && item.running_digest !== row.digest) throw new Error("PLATFORM_PROGRAM_MISMATCH");
+  if (!values["--installed"]) return reported ? "observed_digest" : "missing";
+  const staged = stageDirectory(values["--staged"], { local_dir: row.directory });
+  const installed = stageDirectory(values["--installed"], { local_dir: row.directory });
+  for (const dir of [staged, row.backup]) {
+    if (installed === dir || installed.startsWith(dir + path.sep) || dir.startsWith(installed + path.sep)) {
+      throw new Error("DIRECTORY_OVERLAP");
+    }
+  }
+  const plan = deploymentPlan(staged, installed, row.target_version, row.digest);
+  verifyPrepared(plan, { ...row, directory: installed });
+  return "installed_copy";
+}
+
+function observationState(row, values) {
+  const file = values["--observation"];
   const st = lstatSync(file);
   if (!st.isFile() || st.size > 8192) throw new Error("PLATFORM_OBSERVATION_INVALID");
   const item = JSON.parse(readFileSync(file, "utf8"));
@@ -168,7 +193,9 @@ function observationState(row, file) {
   if (item.outcome === "not_accepted" && row.state === "submission_reserved") return ["submission_reserved", item.receipt_ref];
   if (item.outcome !== "published" || item.runtime_version !== row.target_version ||
       typeof item.ready !== "boolean" || typeof item.data_verified !== "boolean") throw new Error("PLATFORM_OBSERVATION_INCOMPLETE");
-  return [item.ready && item.data_verified ? "observed_complete" : "validation_pending", item.receipt_ref];
+  const program = programCheck(row, item, values);
+  const complete = item.ready && item.data_verified && program !== "missing";
+  return [complete ? "observed_complete" : "validation_pending", item.receipt_ref, program];
 }
 
 function operation(request) {
@@ -204,9 +231,9 @@ function operation(request) {
       }
       case "reconcile": {
         if (!["submission_reserved", "validation_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
-        const [next, ref] = observationState(row, v["--observation"]);
+        const [next, ref, program] = observationState(row, v);
         setState(db, row, next, ref);
-        break;
+        return { ...summary(lastOperation(db, target)), ...(program ? { program_check: program } : {}) };
       }
     }
     return summary(lastOperation(db, target));

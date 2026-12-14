@@ -157,8 +157,77 @@ test("concurrent preparation joins one operation, and a lost publication respons
   write(f.dir, "observation.json", observed);
   assert.equal(run(reconcile).status, "validation_pending");
   assert.equal(run(claim, false).code, "RECONCILE_BEFORE_PUBLISH");
-  write(f.dir, "observation.json", { ...observed, ready: true, data_verified: true });
+  write(f.dir, "observation.json", { ...observed, running_digest: f.digest, ready: true, data_verified: true });
   assert.equal(run(reconcile).status, "observed_complete");
+});
+
+function submittedUpgrade() {
+  const f = fixture();
+  const row = run(f.prep);
+  const op = [...f.target, "--operation", row.operation_id];
+  const claim = ["claim-publish", ...op, "--staged", f.stage];
+  assert.equal(run(claim).status, "submission_reserved");
+  const file = path.join(f.dir, "observed.json");
+  const receipt = { operation_id: row.operation_id, app_id: id, origin, receipt_ref: "deploy-unique",
+    outcome: "published", runtime_version: row.version.to, ready: true, data_verified: true };
+  const reconcile = (fields = {}, pass = true, options = []) => {
+    write(f.dir, "observed.json", { ...receipt, ...fields });
+    return run(["reconcile", ...op, "--observation", file, ...options], pass);
+  };
+  const status = () => run(["status", ...f.target]);
+  return { ...f, claim, reconcile, status };
+}
+
+test("upgrade receipts cannot finish from version and readiness alone or reuse a different release", () => {
+  const f = submittedUpgrade();
+  const pending = f.reconcile();
+  assert.equal(pending.status, "validation_pending");
+  assert.equal(pending.program_check, "missing");
+  assert.equal(f.reconcile({ running_digest: hash("different build, same version") }, false).code,
+    "PLATFORM_PROGRAM_MISMATCH");
+  assert.equal(f.reconcile({ receipt_ref: "other-deploy", running_digest: f.digest }, false).code,
+    "PLATFORM_OBSERVATION_MISMATCH");
+  assert.equal(f.status().status, "validation_pending");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  assert.equal(f.reconcile({ running_digest: f.digest, data_verified: false }).status, "validation_pending");
+  assert.equal(f.reconcile({ running_digest: f.digest, ready: false }).status, "validation_pending");
+  const verified = f.reconcile({ running_digest: f.digest });
+  assert.equal(verified.status, "observed_complete");
+  assert.equal(verified.program_check, "observed_digest");
+});
+
+test("upgrade receipts compare the independent program copy and original shop identity without modifying them", () => {
+  const f = submittedUpgrade();
+  const installed = path.join(f.dir, "observed");
+  cpSync(f.live, installed, { recursive: true });
+  const source = inventory(f.live);
+  const staged = inventory(f.stage);
+  const observed = inventory(installed);
+  const options = ["--staged", f.stage, "--installed", installed];
+  for (const [file, code] of [["app/main.js", "DEPLOYMENT_FILES_CHANGED"], ["package-lock.json", "DEPLOYMENT_FILES_CHANGED"],
+    ["pilot/merchant.yaml", "PRESERVED_IDENTITY_CHANGED"], ["cloud.config.json", "PRESERVED_IDENTITY_CHANGED"]]) {
+    const prior = readFileSync(path.join(installed, file));
+    write(installed, file, "different at the same runtime version");
+    const changed = inventory(installed);
+    assert.equal(f.reconcile({ running_digest: f.digest }, false, options).code, code);
+    assert.equal(f.status().status, "submission_reserved");
+    assert.deepEqual(inventory(installed), changed);
+    write(installed, file, prior.toString());
+  }
+  assert.equal(f.reconcile({ running_digest: hash("unrelated") }, false, options).code, "PLATFORM_PROGRAM_MISMATCH");
+  for (const other of [f.live, f.stage, f.workspace]) {
+    assert.equal(f.reconcile({}, false, ["--staged", f.stage, "--installed", other]).code, "DIRECTORY_OVERLAP");
+  }
+  for (const partial of [["--installed", installed], ["--staged", f.stage], ["--staged", "", "--installed", ""]]) {
+    assert.equal(f.reconcile({ running_digest: f.digest }, false, partial).code, "UPGRADE_ARGUMENT_REQUIRED");
+  }
+  assert.equal(f.reconcile({ ready: false }, true, options).status, "validation_pending");
+  const verified = f.reconcile({}, true, options);
+  assert.equal(verified.status, "observed_complete");
+  assert.equal(verified.program_check, "installed_copy");
+  assert.deepEqual(inventory(f.live), source);
+  assert.deepEqual(inventory(installed), observed);
+  assert.deepEqual(inventory(f.stage), staged);
 });
 
 test("uses a restored local binding in a different workspace and rejects changed identity before submission", () => {
@@ -249,7 +318,7 @@ test("a later conflicting binding cannot prevent reconciliation of a submission 
   write(f.workspace, ".wbapp_other.genie", "appId: wbapp_other\nlocalDir: publish\n");
   const file = path.join(f.dir, "observation.json");
   write(f.dir, "observation.json", { operation_id: row.operation_id, app_id: id, origin,
-    receipt_ref: "fixture-deploy-003", outcome: "published", runtime_version: "0.12.43",
+    receipt_ref: "fixture-deploy-003", outcome: "published", runtime_version: "0.12.43", running_digest: f.digest,
     ready: true, data_verified: true });
   assert.equal(run(["reconcile", ...op, "--observation", file]).status, "observed_complete");
   assert.equal(run(["status", ...f.target]).status, "observed_complete");
