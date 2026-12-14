@@ -9,10 +9,13 @@ import { join, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { assertLockedPiPackages, writeCloudEntrypoint } from "../build-npm-shipping.mjs";
+import { packRecord } from "../lib/npm-pack-record.mjs";
 import { copyManagedUpgradeVerifier } from "../copy-managed-upgrade-verifier.mjs";
 import {
   aggregate,
   assertBudget,
+  assertFiles,
+  verifyTarball,
   distInventory,
   inventory,
   json,
@@ -78,6 +81,42 @@ export function developmentProgram(source, { rehearsalVersion } = {}) {
   };
   save(join(source, "build-manifest.json"), manifest);
   return manifest;
+}
+
+// Exercise the npm pack boundary without freezing or publishing a release.
+// Never accept an arbitrary archive: only the files built for this test run.
+export function packDevelopmentProgram(root, python) {
+  const source = join(root, "local-build");
+  const directory = join(root, "package");
+  const home = join(root, "pack-home");
+  assert.equal(existsSync(directory), false);
+  mkdirSync(source, {mode:0o700});
+  mkdirSync(home, {mode:0o700});
+  const manifest = developmentProgram(source);
+  const env = { PATH: process.env.PATH, HOME: home, PYTHONDONTWRITEBYTECODE:"1",
+    npm_config_userconfig:"/dev/null", npm_config_globalconfig:join(home,"empty-npmrc"),
+    npm_config_cache:join(home,"cache") };
+  const options = { cwd:source, env, timeout:60000, maxBuffer:8 * 1024 * 1024 };
+  const packed = packRecord(JSON.parse(execFileSync("npm",
+    ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", root],
+    {...options, encoding:"utf8"})), {name:"@harrylabsj/kiwi-merchant-cloud", version:manifest.runtime_version});
+  const file = join(root, packed.filename);
+  const bytes = readFileSync(file);
+  const archive = verifyTarball(bytes, inventory(source));
+  assert.equal(archive.integrity, packed.integrity);
+  assert.equal(archive.file_count, manifest.file_count + 1);
+  execFileSync("tar", ["-xzf", "-", "-C", root], {...options, input:bytes});
+  const extracted = json(join(directory,"build-manifest.json"));
+  assert.deepEqual(extracted, manifest);
+  assertFiles(directory, manifest);
+  const inspector = join(repo,"integrations/hosts/workbuddy/kiwi-merchant-buddy/experts",
+    "kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/inspect_cloud_cli.py");
+  const checked = JSON.parse(execFileSync(python,[inspector,file,manifest.runtime_version,directory],
+    {...options, encoding:"utf8"}));
+  assert.equal(checked.aggregate, manifest.artifact_sha256);
+  assert.equal(checked.installed.files, manifest.file_count);
+  assert.equal(checked.sourceCommit, null);
+  return {manifest:extracted, archive:{...archive,local_test_only:true,installed_files:checked.installed.files}};
 }
 
 // Reuse only lock-addressed npm blobs. Do not inherit credentials, proxy,
