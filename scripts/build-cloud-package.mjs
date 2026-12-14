@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Package only the approved current-source full shipping stage; historical artifacts are refused. */
+import { cloudModuleGraph } from "./lib/cloud-module-graph.mjs";
 import { copyManagedUpgradeVerifier } from "./copy-managed-upgrade-verifier.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -165,6 +166,7 @@ const files = plan.files
   })
   .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 const total = assertBudget(files);
+cloudModuleGraph(out, files, pkg.dependencies);
 const manifest = {
   schema_version: "0.1.2",
   artifact_kind: "kiwi-merchant-cloud-package",
