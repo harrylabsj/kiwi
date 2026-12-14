@@ -1,5 +1,6 @@
 // Local integration, no real browser, merchant, hosting service or credentials.
 import assert from "node:assert/strict";
+import { browserEntry } from "./owner-browser.mjs";
 import { execFile, spawn } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +47,7 @@ export async function verifyOpeningAuthorization({
       [...args, ...(payload ? ["finish-opening"] : ["authorize", ...feature])],
       {
         env: { ...env, KIWI_OPENING_LINK_FD: "3" },
-        stdio: ["ignore", "pipe", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"],
         timeout: 60000,
       },
     );
@@ -66,7 +67,7 @@ export async function verifyOpeningAuthorization({
       assert.equal(done, false, "No handoff response");
       assert.doesNotMatch(
         value,
-        /isolated-share-access|refresh_token|access_token|code_verifier|app.workbuddy.host/,
+        /authorization_url|127\.0\.0\.1|isolated-share-access|refresh_token|access_token|code_verifier|app.workbuddy.host/,
       );
       return JSON.parse(value);
     };
@@ -83,7 +84,7 @@ export async function verifyOpeningAuthorization({
   const declined = await run("prepare-opening-excel", "--file", workbook);
   const declinedLaunch = await launch({ ...handoff, excel_selection: declined.selection });
   try {
-    const entry = (await declinedLaunch.next()).authorization_url;
+    const entry = await browserEntry(declinedLaunch.child,await declinedLaunch.next());
     const redirect = await fetch(entry, { redirect: "manual" });
     const auth = new URL(redirect.headers.get("location"));
     const ownerSession = { principal_id: actor, merchant_id: opening.runtime_owner, role: "owner" };
@@ -116,7 +117,7 @@ export async function verifyOpeningAuthorization({
   try {
     const ticket = await session.next();
     assert.equal(ticket.status, "awaiting_owner");
-    const entry = new URL(ticket.authorization_url);
+    const entry = new URL(await browserEntry(session.child,ticket));
     assert.equal(entry.hostname, "127.0.0.1");
     assert.equal((await fetch(entry.origin + "/")).status, 404);
     const redirect = await fetch(entry, { redirect: "manual" });
@@ -205,7 +206,7 @@ export async function verifyOpeningAuthorization({
       try {
         const next = await additional.next();
         assert.equal(next.status, "awaiting_owner");
-        const link = new URL(next.authorization_url);
+        const link = new URL(await browserEntry(additional.child,next));
         const redirected = await fetch(link, { redirect: "manual" });
         const request = new URL(redirected.headers.get("location"));
         assert.equal(request.origin, opening.origin);
@@ -259,7 +260,7 @@ export async function verifyOpeningAuthorization({
     ]) {
       const extra = await launch(undefined, feature);
       try {
-        const entry = new URL((await extra.next()).authorization_url);
+        const entry = new URL(await browserEntry(extra.child,await extra.next()));
         const request = new URL(
           (await fetch(entry, { redirect: "manual" })).headers.get("location"),
         );

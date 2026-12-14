@@ -1,11 +1,24 @@
 // Isolated fixture only. Keep real OAuth and MCP payloads, route the simulated host to loopback.
 import assert from "node:assert/strict";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, fstatSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 let proofs = 0;
 const trace = process.env.KIWI_FIXTURE_PROOF_TRACE;
 const base = new URL(process.env.KIWI_FIXTURE_TARGET);
 assert.equal(base.hostname, "127.0.0.1");
 assert.equal(base.protocol, "http:");
+// The test process never launches a desktop application or opens a real URL.
+childProcess.execFile = (program, args, options, callback) => {
+  assert.ok(["/usr/bin/open","/usr/bin/xdg-open"].includes(program));
+  assert.equal(args.length,1);
+  assert.match(args[0],/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/open\/[a-zA-Z0-9_-]{43}$/);
+  const endpoint = fstatSync(4);
+  assert.ok(endpoint.isFIFO() || endpoint.isSocket());
+  writeFileSync(4, args[0] + "\n");
+  callback(null);
+};
+syncBuiltinESMExports();
 const send = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = new URL(input);
