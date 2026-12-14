@@ -209,6 +209,84 @@ test("a previously prepared deployment cannot lose release metadata before claim
   assert.equal(run(["status", ...f.target]).status, "prepared");
 });
 
+test("a shared publication directory holds discovery and upgrade before any file or journal changes", () => {
+  const f = fixture();
+  const before = inventory(f.live);
+  symlinkSync(f.live, path.join(f.workspace, "alias"));
+  for (const other of ["publish", "old/../publish", f.live, "alias", "publish/app", ".", "alias/future/subdir"]) {
+    write(f.workspace, ".wbapp_other.genie", "appId: wbapp_other\nlocalDir: " + other + "\n");
+    const result = run([f.workspace, id, origin], false, "discover-target");
+    assert.equal(result.code, "TARGET_DIRECTORY_CONFLICT");
+    assert.ok(!JSON.stringify(result).includes(f.workspace));
+    assert.equal(run(f.prep, false).code, "TARGET_DIRECTORY_CONFLICT");
+    assert.equal(existsSync(path.join(f.workspace, ".kiwi-upgrades")), false);
+    assert.deepEqual(inventory(f.live), before);
+  }
+});
+
+test("an app added after preparation cannot reserve publication or replace files, but status survives", () => {
+  const f = fixture();
+  const original = inventory(f.live);
+  const row = run(f.prep);
+  const prepared = inventory(f.live);
+  const conflict = ".wbapp_unrelated.genie";
+  write(f.workspace, conflict, "appId: wbapp_unrelated\nlocalDir: ./publish/\n");
+  const op = [...f.target, "--operation", row.operation_id];
+  assert.equal(run(["claim-publish", ...op, "--staged", f.stage], false).code, "TARGET_DIRECTORY_CONFLICT");
+  assert.equal(run(["restore-local", ...op], false).code, "TARGET_DIRECTORY_CONFLICT");
+  assert.equal(run(["status", ...f.target]).status, "prepared");
+  assert.deepEqual(inventory(f.live), prepared);
+  renameSync(path.join(f.workspace, conflict), path.join(f.dir, "fixture-marker"));
+  assert.equal(run(["restore-local", ...op]).status, "restored");
+  assert.deepEqual(inventory(f.live), original);
+});
+
+test("a later conflicting binding cannot prevent reconciliation of a submission already made", () => {
+  const f = fixture();
+  const row = run(f.prep);
+  const op = [...f.target, "--operation", row.operation_id];
+  assert.equal(run(["claim-publish", ...op, "--staged", f.stage]).status, "submission_reserved");
+  write(f.workspace, ".wbapp_other.genie", "appId: wbapp_other\nlocalDir: publish\n");
+  const file = path.join(f.dir, "observation.json");
+  write(f.dir, "observation.json", { operation_id: row.operation_id, app_id: id, origin,
+    receipt_ref: "fixture-deploy-003", outcome: "published", runtime_version: "0.12.43",
+    ready: true, data_verified: true });
+  assert.equal(run(["reconcile", ...op, "--observation", file]).status, "observed_complete");
+  assert.equal(run(["status", ...f.target]).status, "observed_complete");
+});
+
+test("a shared publication directory cannot receive a restored source tree on a new device", () => {
+  const f = fixture();
+  const backup = path.join(f.dir, "backup");
+  const saved = run(["save", f.workspace, id, origin, backup], true, "recover-source");
+  const other = path.join(f.dir, "other");
+  const pub = path.join(other, "publish");
+  mkdirSync(pub, { recursive: true });
+  cpSync(path.join(f.workspace, "." + id + ".genie"), path.join(other, "." + id + ".genie"));
+  write(other, ".wbapp_other.genie", "appId: wbapp_other\nlocalDir: publish\n");
+  const restore = ["restore", other, id, origin, backup, saved.digest];
+  assert.equal(run(restore, false, "recover-source").code, "TARGET_DIRECTORY_CONFLICT");
+  assert.deepEqual(readdirSync(pub), []);
+  assert.deepEqual(inventory(path.join(backup, "source")), inventory(f.live));
+});
+
+test("a shared publication directory check distinguishes incomplete markers from independent work", () => {
+  const f = fixture();
+  const another = ".wbapp_other.genie";
+  for (const body of ["appId: wbapp_other\n", "localDir: publish\nlocalDir: second\n", "localDir: publish\u007f\n"]) {
+    write(f.workspace, another, body);
+    const held = run(f.prep, false);
+    assert.equal(held.code, "TARGET_BINDINGS_UNVERIFIED");
+    assert.ok(!JSON.stringify(held).includes(f.workspace));
+  }
+  write(f.workspace, another, "appId: wbapp_other\nlocalDir: publish-other/future\n");
+  assert.equal(run([f.workspace, id, origin], true, "discover-target").status, "local_binding_matched");
+  renameSync(path.join(f.workspace, another), path.join(f.dir, "saved-marker"));
+  symlinkSync(path.join(f.dir, "saved-marker"), path.join(f.workspace, another));
+  assert.equal(run(f.prep, false).code, "TARGET_BINDINGS_UNVERIFIED");
+  assert.equal(existsSync(path.join(f.workspace, ".kiwi-upgrades")), false);
+});
+
 test("disambiguates stores with identical display names using the selected platform id and origin", () => {
   const f = fixture();
   const other = path.join(f.workspace, "second-source");

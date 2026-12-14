@@ -1503,6 +1503,23 @@ async function reservationFixture() {
   return { ...sample, platform, provider };
 }
 
+for (const phase of ["before", "during"]) {
+  test("shared WorkBuddy directory stops opening " + phase + " publication review", async () => {
+    const { f, input } = await reservationFixture();
+    const conflict = () => writeFileSync(join(f.workspace, ".wbapp_second.genie"),
+      "appId: wbapp_second\nlocalDir: ./publish\n");
+    let reviews = 0;
+    if (phase === "before") conflict();
+    f.providers.authorizePublication = async () => { reviews++; conflict(); return true; };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(f.publications.length, 0);
+    assert.equal(existsSync(join(f.privateDir, "opening", "submitted.json")), false);
+    assert.equal(f.custody.length, phase === "before" ? 0 : 1);
+    assert.equal(reviews, phase === "before" ? 0 : 1);
+    assert.deepEqual(result, { status: "blocked", code: "TARGET_DIRECTORY_CONFLICT" });
+  });
+}
+
 async function loseReservationReply() {
   const sample = await reservationFixture();
   const { f, input, stats } = sample;
@@ -2109,6 +2126,8 @@ test("read a withdrawn or pending original without desktop grants, allocation or
   assert.equal(reads,0);
   assert.equal((await f.open().checkOriginalOpening({id:original.opening_id})).code,"INVALID_OPENING_REQUEST");
   settings.readOriginalOpeningId=async()=>original.opening_id;
+  // Ambiguity precludes a new upload, not observing an already submitted operation.
+  writeFileSync(join(f.workspace, ".wbapp_second.genie"), "appId: wbapp_second\nlocalDir: publish\n");
   for(const [status,flag] of [["awaiting_device","signing_pending"],["needs_review","control_review_required"],
     ["canceled"],["expired"],["bound"]]){
     Object.assign(view,original,{status});

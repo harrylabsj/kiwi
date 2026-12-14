@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 function workBuddyOrigin(value) {
@@ -31,9 +31,53 @@ function isInside(parent, directory) {
   return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
 }
 
+function markerField(marker, key) {
+  const matches = [...marker.matchAll(new RegExp(`^${key}:[ \\t]*([^\\r\\n]+)`, "gm"))];
+  return matches.length === 1 ? matches[0][1].trim() : undefined;
+}
+
+// Resolve existing ancestors even when a second app targets a directory
+// which has not been created yet. An unresolved link is not evidence of absence.
+function canonicalDestination(candidate) {
+  let ancestor = candidate;
+  while (!lstatSync(ancestor, { throwIfNoEntry: false })) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw new Error("TARGET_BINDINGS_UNVERIFIED");
+    ancestor = parent;
+  }
+  return path.resolve(realpathSync(ancestor), path.relative(ancestor, candidate));
+}
+
+// A WorkBuddy web upload is routed by directory. A matching app marker alone
+// cannot distinguish two applications that share an upload tree.
+function checkPublicationDirectory(root, markerName, deployment) {
+  const overlaps = other => other === deployment || isInside(other, deployment) || isInside(deployment, other);
+  let conflict = false;
+  try {
+    for (const name of readdirSync(root)) {
+      if (name === markerName || !/^\.wbapp_.*\.genie$/i.test(name)) continue;
+      const file = path.join(root, name);
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.size > 65536) throw new Error();
+      const other = markerField(readFileSync(file, "utf8"), "localDir");
+      if (!other || /^["']|\p{Cc}/u.test(other)) throw new Error();
+      const candidate = path.resolve(root, other);
+      // Compare the written path too: an inactive app may point at a
+      // not-yet-created subdirectory or at a link inside the upload tree.
+      if (overlaps(candidate) || overlaps(canonicalDestination(candidate))) {
+        conflict = true;
+        break;
+      }
+    }
+  } catch {
+    throw new Error("TARGET_BINDINGS_UNVERIFIED");
+  }
+  if (conflict) throw new Error("TARGET_DIRECTORY_CONFLICT");
+}
+
 // The caller supplies the app ID and origin verified in the current WorkBuddy
 // account. This check matches that app to one local deployment, before any mutation.
-export function resolveBoundDirectory({ workspace, appId, origin }) {
+export function resolveBoundDirectory({ workspace, appId, origin }, { observationOnly = false } = {}) {
   const expectedOrigin = workBuddyOrigin(origin);
   if (typeof workspace !== "string" || !path.isAbsolute(workspace) ||
       typeof appId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(appId) || !expectedOrigin) {
@@ -43,12 +87,8 @@ export function resolveBoundDirectory({ workspace, appId, origin }) {
   const root = resolveDirectory(workspace, "WORKSPACE_UNAVAILABLE");
   const markerId = appId.startsWith("wbapp_") ? appId : `wbapp_${appId}`;
   const marker = readRegularFile(path.join(root, `.${markerId}.genie`), "TARGET_MARKER_UNAVAILABLE");
-  const field = (key) => {
-    const matches = [...marker.matchAll(new RegExp(`^${key}:[ \\t]*([^\\r\\n]+)`, "gm"))];
-    return matches.length === 1 ? matches[0][1].trim() : undefined;
-  };
-  const localDir = field("localDir");
-  if (field("appId") !== appId || !localDir) throw new Error("TARGET_MARKER_MISMATCH");
+  const localDir = markerField(marker, "localDir");
+  if (markerField(marker, "appId") !== appId || !localDir) throw new Error("TARGET_MARKER_MISMATCH");
 
   const candidate = path.resolve(workspace, localDir);
   if (!isInside(path.resolve(workspace), candidate) && !isInside(root, candidate)) {
@@ -56,11 +96,12 @@ export function resolveBoundDirectory({ workspace, appId, origin }) {
   }
   const deployment = resolveDirectory(candidate, "TARGET_DIRECTORY_UNAVAILABLE");
   if (!isInside(root, deployment)) throw new Error("TARGET_PATH_OUTSIDE_WORKSPACE");
+  if (!observationOnly) checkPublicationDirectory(root, `.${markerId}.genie`, deployment);
   return { app_id: appId, origin: expectedOrigin, workspace: root, local_dir: deployment };
 }
 
-export function locateUpgradeTarget(options) {
-  const target = resolveBoundDirectory(options);
+export function locateUpgradeTarget(options, mode) {
+  const target = resolveBoundDirectory(options, mode);
   let config;
   try {
     config = JSON.parse(readRegularFile(path.join(target.local_dir, "cloud.config.json"), "TARGET_CONFIG_UNAVAILABLE"));
@@ -86,6 +127,9 @@ export function resolveUpgradeTarget(options) {
 }
 
 export function targetGuidance(code) {
+  if (code === "TARGET_DIRECTORY_CONFLICT" || code === "TARGET_BINDINGS_UNVERIFIED") {
+    return "请从 WorkBuddy 应用管理核对原应用的独立发布目录。不要删除或改写绑定标记，不要另建应用。";
+  }
   if (code === "TARGET_CONFIG_UNAVAILABLE" || code === "TARGET_VERSION_UNAVAILABLE") {
     return "在官方应用管理核对本次源工作区。如果平台绑定仍在且发布目录为空，可用本店的受控源文件备份及独立保存的摘要执行 recover-source.mjs restore，再重新核对。";
   }
