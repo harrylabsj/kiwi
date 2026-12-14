@@ -57,6 +57,12 @@ const receiptAfterDevice = process.argv.includes("--device-first");
 // Control only the test transport's delivery order. A fast installed Runtime
 // can start enrolling while the host is still checking its public card.
 const firstReceipt = managed && !receiptAfterDevice ? Promise.withResolvers() : undefined;
+const virtualDevices = process.argv.includes("--virtual-devices");
+const testVerifier = virtualDevices ? generateKeyPairSync("ed25519") : undefined;
+const testDevicePublicKey = testVerifier
+  ? Buffer.from(testVerifier.publicKey.export({format:"jwk"}).x,"base64url").toString("hex") : undefined;
+if (virtualDevices) assert.ok(managed && process.argv.includes("--packed-program") &&
+  process.argv.includes("--installed-runtime") && process.argv.includes("--inline-receipt"));
 const browserReview = process.argv.includes("--browser-review");
 const browserOwner = process.argv.includes("--browser-owner");
 let browserOwnerDecision;
@@ -676,7 +682,7 @@ async function assertConversationEntry(cookie) {
 }
 async function start() {
   if (installedRuntime) {
-    instance = await startCloud({ artifact, state, port, transport, report: installedReport });
+    instance = await startCloud({ artifact, state, port, transport, report: installedReport, testDevicePublicKey });
     await assertConversationEntry();
     return;
   }
@@ -2656,6 +2662,20 @@ async function run() {
   assert.equal(table.merchant_id, ownerAccount.merchantId);
   assert.equal(table.products.length, 1);
   assert.equal(table.products[0].price, 29.9);
+  if (virtualDevices) {
+    const {verifyDeviceBrowser}=await import("./fixtures/virtual-devices.mjs");
+    await extendOwner("activity","merchant:activity-read",/merchant:activity-read/);
+    const devices=await verifyDeviceBrowser({origin,base,local,ownerCookie,root,state,artifact,opening,
+      ownerAccount,args,env,testVerifier,stop,start,assertConversationEntry});
+    assert.deepEqual(table,read(join(state,"products.json")));
+    assert.deepEqual(counts(), {device:1,binding:1,card:1,listing:1});
+    await verifyBuyer(table.products[0].sku);
+    await stop();
+    assert.equal(installedReport.starts,installedReport.shutdowns);
+    console.log(JSON.stringify({result:"PASS",devices,entry_checks:entryChecks,
+      buyer_verified:true,receipt_retained:true,installed_runtime:installedReport,...counts()}));
+    return;
+  }
   if (process.argv.includes("--managed-failover")) {
     assert.ok(managed && installedRuntime && installedReport && inline);
     const {verifyManagedStore}=await import("./fixtures/managed-store.mjs");
