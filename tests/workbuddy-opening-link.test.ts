@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from "no
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { publishSelectedWorkbook } from "../src/workbuddy-adapter/publish-excel.js";
 import { createAuthorizationRequest } from "../src/workbuddy-adapter/oauth.js";
 import { openingId } from "../src/cloud/opening-request.js";
@@ -237,9 +237,15 @@ it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
       const back = await fetch(
         callback + "?state=" + state + (mode === "deny" ? "&error=access_denied" : "&code=once"),
       );
-      expect(back.status).toBe(400);
+      expect(back.status).toBe(mode === "deny" ? 200 : 400);
+      if (mode === "deny") {
+        expect(back.headers.get("content-type")).toContain("text/html");
+        expect(back.headers.get("cache-control")).toBe("no-store");
+        expect(await back.text()).toContain("不会撤回开店申请");
+      }
       expect(await server.completion).toMatchObject({
         status: "blocked",
+        ...(mode === "deny" ? { code: "AUTHORIZATION_DENIED" } : {}),
         ...(mode === "lost_private_owner" ? { code: "OWNER_CONTEXT_UNVERIFIED" } : {}),
       });
       expect(existsSync(join(dir, "token.enc"))).toBe(false);
@@ -431,4 +437,28 @@ it("版本相同时仍逐次核对准备的制品，缺失或内容不同都在�
   expect(result.status).toBe("ready_for_excel");
   expect(JSON.stringify(result)).not.toContain(digest);
   expect(onPublished).toHaveBeenCalledTimes(1);
+});
+
+describe("开店时的浏览器决定与实际进度", () => {
+  it("拒绝本次桌面连接不会把 Catalog 原申请显示成已撤回", async () => {
+    const { openingDecisionPage } = await import("../src/workbuddy-adapter/owner-browser.js");
+    const html = openingDecisionPage("declined", true);
+    expect(html).toContain("本次未授权连接店铺");
+    expect(html).toContain("不会撤回开店申请");
+    expect(html).toContain("不会通过这次请求上传首批商品");
+    expect(html).not.toMatch(/开店许可已撤销|已删除|上架成功/);
+  });
+  it("尚未就绪、已连接与开店撤销给出不同提示，未选文件时不提示首批上架", async () => {
+    const { openingDecisionPage } = await import("../src/workbuddy-adapter/owner-browser.js");
+    expect(openingDecisionPage("pending", true)).toContain("正在等待新店就绪");
+    expect(openingDecisionPage("connected", true)).toContain("以逐行回执为准");
+    expect(openingDecisionPage("canceled", true)).toContain("开店许可已撤销");
+    expect(openingDecisionPage("unverified", true)).toContain("开店进度待核实");
+    for (const state of ["pending","declined","connected","canceled","unverified"] as const) {
+      const html = openingDecisionPage(state, false);
+      expect(html).toContain('name="viewport"');
+      expect(html).toContain("WorkBuddy");
+      expect(html).not.toMatch(/首批商品|商品表|<form|<script|href=|商家工作台|access_token|redirect_uri|localhost/);
+    }
+  });
 });
