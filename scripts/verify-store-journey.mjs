@@ -32,7 +32,7 @@ import {
   newNegotiationId,
 } from "../dist/negotiation/domain/identifiers.js";
 import { tmpdir } from "node:os";
-import { developmentProgram, installCloud, startCloud } from "./fixtures/installed-cloud.mjs";
+import { developmentProgram, installCloud, packDevelopmentProgram, startCloud } from "./fixtures/installed-cloud.mjs";
 import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
 import { fixtureScope, hostFixture, openingFactory } from "./fixtures/opening-host.mjs";
 import { aggregate, sha256 } from "./lib/npm-shipping.mjs";
@@ -62,7 +62,9 @@ const resumeReview = process.argv.includes("--lost-catalog-review");
 if (browserReview || resumeReview) assert.ok(managed);
 let confirmed, reviewCount = 0;
 const installedRuntime = process.argv.includes("--installed-runtime");
-let installedReport;
+const packedProgram = process.argv.includes("--packed-program");
+if (packedProgram) assert.ok(managed && installedRuntime && process.argv.includes("--preflight"));
+let installedReport, archiveReport;
 const state = join(root, "state"),
   desktop = join(root, "desktop"),
   artifact = installedRuntime
@@ -1274,8 +1276,15 @@ async function run() {
   const prepared = Promise.withResolvers();
   if (process.argv.includes("--preflight")) {
     const directory = join(root, "package");
-    mkdirSync(directory, { mode: 0o700 });
-    stagedProgram = developmentProgram(directory);
+    if (packedProgram) {
+      const packed = packDevelopmentProgram(root, python);
+      stagedProgram = packed.manifest;
+      archiveReport = packed.archive;
+      console.log("PASS offline npm archive and extracted opening program verified", archiveReport.file_count);
+    } else {
+      mkdirSync(directory, { mode: 0o700 });
+      stagedProgram = developmentProgram(directory);
+    }
     providers.verifiedRelease = async () => ({
       directory, version: stagedProgram.runtime_version, artifactSha256: stagedProgram.artifact_sha256,
     });
@@ -1433,6 +1442,10 @@ async function run() {
       cpSync(host.target, artifact, { recursive: true });
       if (installedRuntime) {
         installedReport = installCloud({ artifact, root });
+        if (archiveReport) {
+          assert.equal(installedReport.program_digest, stagedProgram.artifact_sha256);
+          installedReport.archive = archiveReport;
+        }
         console.log(
           "PASS installed locked dependencies outside the repository",
           installedReport.installed,
@@ -1875,6 +1888,7 @@ async function run() {
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
     console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
+      ...(archiveReport ? {installed_runtime:installedReport} : {}),
       ...(managed ? {worker:workerReport, independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
       published:false, restarted:true, store_products:0, decision_lost:decisionLost,

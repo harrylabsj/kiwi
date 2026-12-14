@@ -4,6 +4,8 @@
 
 ## 技能入口
 
+0.2.90 私有宿主支持复核已有的正式商家云安装会话。核验通过仍须单独核对账号、原应用、平台费用和本人授权。
+
 0.2.89 支持从 Catalog 已确认、原应用已准备、平台尚未提交的状态恢复。必须明确继续原单并重新获得平台授权。只读查店、查表和查回执不会触发提交。
 
 0.2.88 增加设备核验配置不一致时的切换提示。已固定独立核验方的店铺在核验配置恢复后，需要重新核对桌面读取结果。不能让商家重新登记或改用旧授权文件来完成切换。
@@ -202,9 +204,25 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 - 仅有完整的 `prepared.json` 且没有 `submitted.json` 时才可续办。查验 Catalog 原单与仍有效的本人同意，核对原账号、应用、占位目录、程序版本和摘要、私有目录、店名及原工作表。文件选单已撤回、失效或丢失时停止。不会再次提交开店申请、保留应用或生成管理凭据。
 - 原应用提交仍需重新核对费用和平台授权。授权过程中撤回或发生变化时停止。看到提交记录后只走 `resumeStore()` 查原回执，即使平台响应丢失也不得重发。仅有准备目录且缺失完整记录时须另行核对，不能据此重建。
 
+### 私有宿主核对已安装的正式商家云程序
+
+0.2.90 新增 `cloudSession`，与原有 `verifiedRelease()` 二选一。使用前者时必须接入 Catalog 本人确认。该对象只来自可信启动器，在创建宿主时固定。模型工具和普通技能没有权限设置此对象。
+
+| 字段 | 来源和约束 |
+|---|---|
+| `sessionDirectory` | 已完成原有商家云安装核验的私有会话目录。真实绝对路径，保留原交易锁、下载包、依赖锁和安装目录。不能使用商家应用工作区或共享目录 |
+| `version`、`integrity`、`sourceCommit`、`artifactSha256` | 从独立审核的同一份发布记录分别取得稳定版本号、npm SHA-512 完整性、40 位来源提交、带 sha256 前缀的程序摘要。程序摘要须与 Catalog 允许的程序一致。不能从待查目录自行批准 |
+| `pythonBinary`、可选的 `npmBinary` | 可信工具绝对路径，Node 使用当前宿主。复用部署工具原有 npm 版本和来源策略 |
+
+宿主调用既有 `verifyCloudSession`，核对公开来源证明、npm 签名、下载包与安装文件、来源提交及开店协议。会话缺失或不匹配时不补锁、不重新安装、不切换来源。复核可能读取公开注册表、更新临时工具与审计缓存。宿主不会从此入口创建或发布平台应用。
+
+查表和查店不需要来源复核。开店预检不授予执行权。复核结束后重读账号清单，确认原单前不得准备程序。仅在已取得 Catalog 原单同意的续办中，才继续核验执行所需条件。准备前再核对应用、同意及文件。平台费用、提交授权和实际部署分别办理。已经提交的申请只查原回执。
+
+正式程序缺少会话开店协议或必要模块时返回 `OPENING_RELEASE_UNSUPPORTED`。来源、安装结果、校验文件、交易锁等不符时返回 `RELEASE_NOT_VERIFIED`。两种情况均停止。开发演练的 `local_test_only` 包不能用于此路径。适配器 npm 包带有原部署工具的四个 Python 检查文件，独立的技能压缩包不携带私有宿主和检查器。
+
 ### 宿主在分配应用前核对开店请求
 
-对明确要求新开店的请求，可信宿主首先调用 `createOpeningHost(providers).preflightStore({storeName, workbook, worksheet})`。只开店省略表格参数。此时提供下述 `verifiedAccountStores` 和 `verifiedRelease`，不需要应用、工作区、私有目录或店主凭据。先查原店，确认无店后才在本机检查指定文件。工作表不明确、文件有误或发现原店均停止，不能分配占位应用。仅查表继续使用 `check-excel`。
+对明确要求新开店的请求，可信宿主首先调用 `createOpeningHost(providers).preflightStore({storeName, workbook, worksheet})`。只开店省略表格参数。此时提供下述 `verifiedAccountStores` 及一种程序核验方式，不需要应用、工作区、私有目录或店主凭据。先查原店，确认无店后才在本机检查指定文件。工作表不明确、文件有误或发现原店均停止，不能分配占位应用。仅查表继续使用 `check-excel`。
 
 - 返回 `ready_for_reservation` 仅表示本次检查通过。宿主仍须独立取得本人要求的权限、核对费用和资源、确认没有其他开店申请，再通过平台保留唯一的首次应用。库不会分配应用。
 - 在原进程补齐同一组 providers，调用检查结果的 `openReservedStore()` 一次，不接受新参数。原请求、账号范围和文件摘要只保留在进程内。继续方法不随 JSON 传输。开店前再次查账号、比对原目录账号与应用归属，并核实同一文件及工作表。超过 30 分钟或重复调用均停止。未提交前仍要经过独立的应用发布授权和本人确认。
@@ -314,7 +332,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 ## 在会话里发布商品
 
-构建候选会生成本机适配器和独立的 `kiwi-store-0.2.89.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
+构建候选会生成本机适配器和独立的 `kiwi-store-0.2.90.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
 
 店主通过本机授权页选择 Excel 发布后，技能用 `kiwi-workbuddy-adapter publish-excel --file /绝对路径/商品.xlsx` 处理商家指定的单个工作簿。更新现有编号需明确要求并传 `--update-existing`。店铺来自原有绑定，命令不接受店铺地址、令牌或其他数据目录。云端只接收映射后的商品列。新店缺少已验证绑定会停止，不能当成空店发布。已接入本机开店交接流程，线上部署渠道仍待核实。
 
@@ -354,7 +372,7 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 从 Kiwi 源码执行 `node integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/package-candidate.mjs --out-dir /path/to/output` 可构建离线 npm 包。
 推荐将 TGZ 安装到专用工具目录，避免桌面登录 shell 重置 PATH。执行
-`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.89.tgz`。
+`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.90.tgz`。
 开发者也可将经过验证的专家插件目录用作安装前缀。随包技能先识别插件目录内独立安装的配套命令，
 再识别用户的专用工具目录，最后尝试 PATH 中的常规适配器。技能只定位可执行文件。
 适配器沿用自己的既有固定商家授权，运行需要 Node.js 22.19 或更新版本。
