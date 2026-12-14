@@ -44,11 +44,14 @@ import { FixedInstanceMcpClient } from "../dist/workbuddy-adapter/mcp-client.js"
 const baseline = "ae38aa2871980b955c83e5db2776773dc143c0dd";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
+const browserChannels = args[0] === "--browser-channels";
+if (browserChannels) args.shift();
 const signedDevices = args[0] === "--signed-devices";
 if (signedDevices) args.shift();
 if (args.length && !(args.length === 2 && ["--history", "--cloud-tgz"].includes(args[0])))
-  throw Error("Optional: [--signed-devices] --history original-git-repo OR --cloud-tgz <0.12.43 or 0.12.48 npm archive>");
+  throw Error("Optional: [--browser-channels] [--signed-devices] --history original-git-repo OR --cloud-tgz <0.12.43 or 0.12.48 npm archive>");
 const published = args[0] === "--cloud-tgz";
+if (browserChannels) assert.ok(published, "channel browser requires a pinned historical package");
 // Keep disposable store data on a persistent volume, as required by the cloud
 // runtime. Isolate the published program from the checkout's node_modules.
 const scratch = mkdtempSync(join(root, ".kiwi-upgrade-rehearsal-"));
@@ -1678,7 +1681,7 @@ async function rehearse() {
     "PASS pinned collection retained, protected login and original data survived cutover and rollback",
   );
   const weixinCutover = await verifyWeixinCutover({
-    old, root, data, scratch, load, owner, actor, origin, boot, stop, pinned, mode, granted,
+    old, root, data, scratch, load, owner, actor, origin, boot, stop, pinned, mode, granted, browserChannels,
     request, cookie, unchangedCollection, checkDesktop: () => verifyDesktop(desktopAuth, untested.binding_ref),
     readChannel: (channel,action="status") => verifyDesktop(desktopAuth, untested.binding_ref, {action,channel}, ["channels"]),
   });
