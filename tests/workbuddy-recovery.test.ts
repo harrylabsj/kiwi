@@ -978,3 +978,72 @@ it("浏览器入口不接受远端目标、工作区文件、错误用途、非�
     await expect(ownerBrowser.openLocalPage(link,"open")).rejects.toThrow("LOCAL_BROWSER_REQUIRED");
   }
 });
+
+it.each(["server_error","missing_code","conflict","duplicate_error","deny"])(
+  "目录回调只把明确拒绝认作未授权，不照抄网关消息 %s",async mode=>{
+    const f=fixture();
+    let message="";
+    const result=await findStore(async link=>{
+      const first=await fetch(link,{redirect:"manual"});
+      const callback=await f.consent(new URL(first.headers.get("location")!),false);
+      const params=callback.searchParams;
+      params.set("error_description","private-gateway-message");
+      if(mode==="server_error")params.set("error","server_error");
+      if(mode==="missing_code")params.delete("error");
+      if(mode==="conflict")params.set("code","other");
+      if(mode==="duplicate_error")params.append("error","access_denied");
+      const res=await fetch(callback,{redirect:"manual"});
+      message=await res.text();
+    });
+    expect(result).toMatchObject({status:"unverified",code:mode==="deny"?"AUTHORIZATION_DENIED":"ORIGINAL_STORE_UNVERIFIED"});
+    expect(message).not.toContain("private-gateway-message");
+    if(mode==="deny")expect(message).toContain("未授权");
+    else expect(message).not.toContain("拒绝");
+    expect(f.calls).not.toContain(gateway+"/mcp");
+  },
+);
+
+it("本机浏览器已访问后启动器迟报失败，仍以目录的实际结果为准",async()=>{
+  const f=fixture();
+  let proceed!:()=>void;
+  const ready=new Promise<void>(resolve=>{proceed=resolve;});
+  let back:URL|undefined;
+  const result=findStore(async link=>{
+    const first=await fetch(link,{redirect:"manual"});
+    back=await f.consent(new URL(first.headers.get("location")!));
+    proceed();
+    throw Error("launcher returned late");
+  });
+  await ready;
+  await new Promise(resolve=>setImmediate(resolve));
+  const reply=await fetch(back!,{redirect:"manual"});
+  expect(reply.status).toBe(200);
+  expect(await reply.text()).toContain("待核验");
+  expect(await result).toMatchObject({status:"checked",catalog_store_state:"recoverable",temporary_access_revoked:true});
+});
+
+it.each(["history","multiple","pending","no_catalog_record"])("原店浏览器按目录状态解释停止原因 %s",async state=>{
+  const f=fixture();
+  f.flags.state=state;
+  vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR",dir);
+  let text="";
+  vi.spyOn(ownerBrowser,"openLocalPage").mockImplementation(async link=>{
+    const first=await fetch(link,{redirect:"manual"});
+    const back=await f.consent(new URL(first.headers.get("location")!));
+    const result=await fetch(back,{redirect:"manual"});
+    text=await result.text();
+    throw Error("launcher exited late");
+  });
+  const {body,code}=await invoke("recover-store");
+  expect(code).toBe(2);
+  const reasons:Record<string,[string,string]>={
+    history:["ORIGINAL_STORE_HISTORY","历史"],multiple:["CHOOSE_ORIGINAL_STORE","多家"],
+    pending:["CHECK_ORIGINAL_OPENING","原申请"],no_catalog_record:["STORE_NOT_ACTIVE","未核实"],
+  };
+  expect(body.code).toBe(reasons[state]![0]);
+  expect(text).toContain(reasons[state]![1]);
+  expect(text).not.toMatch(/mkt_|cagt_|https?:|binding|token|secret/);
+  expect(f.sends).toHaveLength(0);
+  expect(f.storeToken()).toBe("");
+  expect(existsSync(join(dir,"binding.json"))).toBe(false);
+});

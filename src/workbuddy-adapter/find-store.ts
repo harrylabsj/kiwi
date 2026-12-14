@@ -1,5 +1,5 @@
 /** A directory check stops before store discovery, owner authorization or deployment. */
-import { openLocalPage } from "./owner-browser.js";
+import { openLocalPage, ownerOutcome } from "./owner-browser.js";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -14,6 +14,15 @@ const actions = {
   intent_only: "check_original_application",
   no_catalog_record: "verify_workbuddy_inventory",
 } as const;
+
+const findings: Record<keyof typeof actions, string> = {
+  recoverable: "目录中有一处待核验的原店。如需找回，请返回 WorkBuddy 明确要求恢复原店。",
+  multiple: "目录中有多家店铺。请返回 WorkBuddy 选择要核对的原店。",
+  pending: "目录中有正在办理的申请。请返回 WorkBuddy 查询原申请。",
+  history: "目录中保留了原店历史。请返回 WorkBuddy 核对原店和授权。",
+  intent_only: "查到开店意向，尚未核实开通结果。请返回 WorkBuddy 核对原应用。",
+  no_catalog_record: "当前目录没有查到店铺记录。仍需核对 WorkBuddy 账号中的原应用。",
+};
 
 function blocked(code: string) {
   return {
@@ -74,7 +83,7 @@ export function catalogFinding(value: Status) {
   return {
     status: "checked" as const,
     scope: "catalog" as const,
-    catalog_store_state: state,
+    catalog_store_state: state as keyof typeof actions,
     next_action: actions[state as keyof typeof actions],
     can_create_store: false as const,
   };
@@ -130,13 +139,13 @@ export async function findStore(
       response.once("finish", () => finish(finding));
       response.end(
         finding.status === "checked"
-          ? "已查询目录，请返回 WorkBuddy 查看结果。未连接店铺或创建应用。"
+          ? findings[finding.catalog_store_state] + " 本次只查目录，未连接店铺或创建应用。"
           : "暂时无法核对原店，请返回 WorkBuddy。",
       );
     } catch (error) {
       const code = error instanceof RecoveryError ? error.code : "ORIGINAL_STORE_UNVERIFIED";
       response.once("finish", () => finish(blocked(code)));
-      response.writeHead(400).end("未完成目录查店。没有更改店铺。");
+      response.writeHead(400).end(ownerOutcome(code));
     }
   });
   const timer = setTimeout(
@@ -150,7 +159,13 @@ export async function findStore(
     const address = server.address();
     if (!address || typeof address === "string") throw Error("No local callback");
     origin = "http://127.0.0.1:" + address.port;
-    await present(origin + path);
+    try {
+      await present(origin + path);
+    } catch (error) {
+      // The OS launcher can report an error after the browser has already
+      // redeemed the entry. Keep this same flow until a decision or expiry.
+      if (!started) throw error;
+    }
     await result;
   } catch {
     finish(blocked("LOCAL_BROWSER_REQUIRED"));
