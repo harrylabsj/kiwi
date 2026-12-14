@@ -25,7 +25,7 @@ export function channelPage(nonce: string, page: keyof ChannelPages, options: Ch
       ? "仅在这里填写收款资料，预览后再确认。"
       : "仅在配对时使用店主本人的微信。请勿把二维码、配对码或密钥发到对话中。";
   const view = upgrade
-    ? `upgrade:async function(){return ${JSON.stringify(managedUpgradePanel)}}`
+    ? 'upgrade:async function(){return $("upgrade-template").innerHTML}'
     : payments
       ? collectionView
       : weixinView(true);
@@ -53,6 +53,7 @@ img,canvas{max-width:100%;height:auto}pre{white-space:pre-wrap}
 </style></head><body><main>
 <header><span class="brand-name">kiwi</span><span id="who"></span></header>
 <h1>${title}</h1><p${upgrade ? ' id="upgrade-hint"' : ""}>${hint}</p><div id="bar" role="status"></div>
+${upgrade ? `<template id="upgrade-template">${managedUpgradePanel}</template>` : ""}
 <div id="view" aria-live="polite">正在核对店主身份…</div>
 <footer>完成后可关闭此页，回到 WorkBuddy 查询当前状态。</footer>
 </main><script nonce="${nonce}">"use strict";

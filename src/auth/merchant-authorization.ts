@@ -80,10 +80,11 @@ export class MerchantOAuthVerifier implements MerchantMcpAuthVerifier {
     if (match === null) {
       return { ok: false, reason: "Authorization header is not a bearer token" };
     }
-    const token = this.store.getAccessToken(match[1] ?? "");
-    if (token === undefined) {
+    const grant = this.store.getAccessGrant(match[1] ?? "");
+    if (grant === undefined) {
       return { ok: false, reason: "invalid or expired access token" };
     }
+    const { token, reference } = grant;
     // 租户校验（前置决策 3）：token 签发给哪个商家就只能访问哪个商家。
     if (this.expectedMerchantId !== undefined && token.merchant_id !== this.expectedMerchantId) {
       return { ok: false, reason: "token merchant 不属于本实例（租户越权拒绝）" };
@@ -91,7 +92,7 @@ export class MerchantOAuthVerifier implements MerchantMcpAuthVerifier {
     const authorization:MerchantAuthorization={
       principal_id:token.principal_id,merchant_id:token.merchant_id,scopes:token.scope,
     };
-    requestGrants.set(authorization,grantReference(createHash("sha256").update(match[1]!).digest("hex")));
+    requestGrants.set(authorization, reference);
     return {ok:true,authorization};
   }
 }

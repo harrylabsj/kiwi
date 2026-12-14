@@ -74,6 +74,10 @@ function fixture(collection?: () => string | undefined, weixin?: () => string | 
     });
     if (!verdict.ok || !verdict.authorization) throw Error("fixture authorization failed");
     const grant = requestGrant(verdict.authorization)!;
+    expect(store.getAccessGrant(pair.access_token)?.reference).toBe(grant);
+    const publicToken = store.getAccessToken(pair.access_token);
+    expect(publicToken).not.toHaveProperty("access_digest");
+    expect(publicToken).not.toHaveProperty("reference");
     expect(JSON.stringify(verdict)).not.toContain(grant);
     expect(requestGrant({ ...verdict.authorization })).toBeUndefined();
     return { pair, grant, clientId: app.client_id };

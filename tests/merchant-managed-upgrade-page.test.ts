@@ -5,6 +5,7 @@
 
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { channelPage } from "../src/http/merchant-management/channel-page.js";
 import { renderMerchantManagementPage } from "../src/http/merchant-management/page.js";
 
 const SESSION = "/merchant/api/session";
@@ -281,4 +282,14 @@ describe("工作台运行时升级入口", () => {
     expect(pane.calls.at(-1)).toMatchObject({ method: "GET", path: STATUS });
     expect(pane.storage.has(TRACKED)).toBe(false);
   });
+});
+
+
+it("升级控件使用独立 HTML 模板，脚本不嵌入控件标记", () => {
+  const html = channelPage("fixture", "upgrade", { upgrade: true });
+  const [markup, code] = html.split('<script nonce="fixture">');
+  expect(markup).toContain('<template id="upgrade-template"><section class="card" id="runtime-upgrade">');
+  expect(code).toContain('$("upgrade-template").innerHTML');
+  expect(code).not.toContain('<section class="card" id="runtime-upgrade">');
+  expect(channelPage("fixture", "weixin", { weixin: true })).not.toContain("upgrade-template");
 });
