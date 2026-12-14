@@ -1,6 +1,7 @@
 /** Private host library. No CLI entry point, account lookup, deployment or
  * permission issuance. The platform integration owns all of those decisions.
  * A workspace marker alone has no authority, even if every local hash matches. */
+import { reservedApplicationDigest } from "./opening-inventory.mjs";
 export { createPlatformInventory } from "./opening-inventory.mjs";
 import { publishedRelease } from "./opening-release.mjs";
 import { catalogSession } from "./opening-catalog.mjs";
@@ -124,6 +125,10 @@ function requireNewStore(verified, reviewing = false) {
     inventory.existingStores === 1 ? "EXISTING_STORE" : "CHOOSE_ORIGINAL_STORE");
   // An authenticated Catalog lookup can veto creation. It can never replace
   // the independent, complete WorkBuddy account inventory above.
+  if (Object.hasOwn(inventory, "reservedApplication")) {
+    requireMatch(validHash(inventory.reservedApplication) && inventory.catalog?.catalog_store_state === "pending" &&
+      validHash(inventory.catalog.opening_ref), "CHECK_ORIGINAL_OPENING");
+  }
   const original = verified.confirmedOpening;
   if (!Object.hasOwn(inventory,"catalog")) {
     requireMatch(original === undefined, "CHECK_ORIGINAL_OPENING");
@@ -183,6 +188,7 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
     JSON.stringify([verified.accountScope, app.app_id, app.origin, app.workspace, app.local_dir]),
   );
   return { ...app, target, accountScope: verified.accountScope, catalogAccount, openingRef:verified.openingRef,
+    reservedApplication: openingNew && verified.newStore ? reservedApplicationDigest(verified) : undefined,
     confirmedOpening: openingNew ? verified.confirmedOpening : undefined };
 }
 // A URL or identical application bytes can survive a second deployment.
@@ -276,7 +282,12 @@ function openingInput(input) {
   return Object.freeze({ ...input });
 }
 
+function matchPlaceholder(previous, current) {
+  requireMatch(previous === undefined || previous === current, "CHECK_ORIGINAL_OPENING");
+}
+
 function matchReservation(expected, actual) {
+  matchPlaceholder(expected.reservedApplication, actual.reservedApplication);
   requireMatch(expected.accountScope === actual.accountScope &&
     expected.catalogAccount === actual.catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
   requireMatch(Date.now() < expected.expires, "OPENING_EXPIRED");
@@ -301,7 +312,8 @@ export function createOpeningHost(host) {
     const raw = await accountEvidence();
     const evidence = center && continuation ? await center.verified(raw) : raw;
     const catalogAccount = requireNewStore(evidence);
-    return { accountScope: evidence.accountScope, catalogAccount, confirmedOpening: evidence.confirmedOpening };
+    return { accountScope: evidence.accountScope, catalogAccount, confirmedOpening: evidence.confirmedOpening,
+      reservedApplication: evidence.storeInventory.reservedApplication };
   }
   async function openingRelease(reservation) {
     let release;
@@ -336,6 +348,10 @@ export function createOpeningHost(host) {
       const input = openingInput(request);
       let raw = await accountEvidence();
       const catalogAccount = requireNewStore(raw, Boolean(center && withReview));
+      if (center && withReview && !prior) {
+        requireMatch(raw.storeInventory.reservedApplication || typeof host.reserveOriginalApplication === "function",
+          "HOST_VERIFICATION_REQUIRED");
+      }
       let account = { accountScope: raw.accountScope, catalogAccount, confirmedOpening: raw.confirmedOpening };
       let digest, rows, visibleSheet, recheckWorkbook;
       if (input.workbook) {
@@ -363,6 +379,7 @@ export function createOpeningHost(host) {
         const fresh = await accountEvidence();
         requireMatch(fresh.accountScope === account.accountScope &&
           requireNewStore(fresh, withReview) === catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
+        matchPlaceholder(raw.storeInventory.reservedApplication, fresh.storeInventory.reservedApplication);
         raw = fresh;
         recheckWorkbook?.();
       }
@@ -373,6 +390,7 @@ export function createOpeningHost(host) {
         } : null, Boolean(prior));
         if (hold) throw new Hold(hold);
         account = await accountSnapshot(true);
+        matchPlaceholder(raw.storeInventory.reservedApplication, account.reservedApplication);
         // Resuming a prepared directory does not call the reservation provider.
         if (prior) recheckWorkbook?.();
       }
@@ -404,11 +422,18 @@ export function createOpeningHost(host) {
             recheckWorkbook?.();
             const { accountScope, confirmedOpening: view } = latest;
             requireMatch(view.consent_expires_at * 1000 > Date.now(), "CHECK_ORIGINAL_OPENING");
-            const openingRef = hash(JSON.stringify([
-              "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
-            ]));
-            const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
-            requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
+            if (latest.reservedApplication) {
+              // The platform already allocated the original placeholder. Never
+              // invoke the allocator to recover a lost reply. drive() checks the
+              // live account, management rights and workspace before any write.
+              reservation.reservedApplication = latest.reservedApplication;
+            } else {
+              const openingRef = hash(JSON.stringify([
+                "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
+              ]));
+              const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
+              requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
+            }
           }
           return drive(input, false, reservation);
         },
@@ -1182,7 +1207,11 @@ export function createOpeningHost(host) {
       if (!resume) input = openingInput(input);
       if (reservation) {
         requireMatch(Date.now() < reservation.expires, "OPENING_EXPIRED");
-        matchReservation(reservation, await accountSnapshot(true));
+        const snapshot = await accountSnapshot(true);
+        matchReservation(reservation, snapshot);
+        // A fresh allocation first appears in the account scan here. Keep
+        // its identity across release verification and workspace resolution.
+        reservation.reservedApplication ??= snapshot.reservedApplication;
         await openingRelease(reservation);
         requireMatch(typeof host.presentOwnerAuthorization === "function", "PRIVATE_OWNER_REQUIRED");
       }
@@ -1370,8 +1399,6 @@ export function createOpeningHost(host) {
         requireMatch(center, "HOST_VERIFICATION_REQUIRED");
         requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
         const prior = priorPreparation();
-        requireMatch(prior || typeof host.reserveOriginalApplication === "function",
-          "HOST_VERIFICATION_REQUIRED");
         const checked = await prepareRequest(request, true, [], prior);
         if (checked.status !== "ready_for_reservation") return checked;
         return checked.openReservedStore();
