@@ -49,6 +49,8 @@ const origin = "https://kiwi-fixture.app.workbuddy.host",
   catalog = "https://catalog.example";
 const managed = process.argv.includes("--catalog-center");
 const browserReview = process.argv.includes("--browser-review");
+const resumePreparation = process.argv.includes("--lost-preparation");
+if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
 if (browserReview || resumeReview) assert.ok(managed);
 let confirmed, reviewCount = 0;
@@ -209,6 +211,47 @@ async function account() {
     merchantId: JSON.parse(profile.text).merchant_id,
   };
 }
+async function interruptPreparation(providers, request, digest) {
+  const { ownerFetch, origin, accountScope, merchantId, requestId } = providers.catalogOpening;
+  const { workspace, desktopDir, privateDir } = providers;
+  const input = {
+    directories: { workspace, desktopDir, privateDir },
+    account: await providers.verifiedAccountStores(),
+    application: await providers.verifiedApplication(),
+    release: await providers.verifiedRelease(),
+    settings: { origin, accountScope, merchantId, requestId }, request, digest,
+  };
+  const worker = fork(join(repo, "scripts/fixtures/interrupted-preparation.mjs"), [], {
+    execArgv: [], timeout: 90000,
+    env: { PATH:process.env.PATH, HOME:root, KIWI_TEST_OPENING_HOST:process.env.KIWI_TEST_OPENING_HOST },
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+  });
+  const closed = once(worker, "exit");
+  try {
+    const events = [];
+    worker.on("message", call => events.push(call));
+    worker.send(input);
+    let queries = 0;
+    while (worker.exitCode === null && worker.signalCode === null) {
+      if (!events.length) {
+        await delay(10);
+        continue;
+      }
+      const call = events.shift();
+      assert.equal(call.type, "read");
+      assert.ok(++queries <= 40);
+      const path = origin + "/v1/accounts/store-openings/";
+      assert.ok(call.url === path + "current" || call.url === path + confirmed.opening_id);
+      const result = await ownerFetch(call.url, {method:"GET", redirect:"error"});
+      worker.send(await result.json());
+    }
+    assert.deepEqual(await closed, [73, null]);
+    assert.ok(queries > 1);
+  } finally {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill();
+  }
+}
+
 async function interruptReview(providers, request) {
   const {ownerFetch, presentReview, ...settings} = providers.catalogOpening;
   const account = await providers.verifiedAccountStores();
@@ -1216,7 +1259,7 @@ async function run() {
       },
     };
   }
-  let reservation, stagedProgram, managedLaunch, reservedRef;
+  let reservation, stagedProgram, managedLaunch, reservedRef, requestedStore;
   const allocated = Promise.withResolvers();
   const prepared = Promise.withResolvers();
   if (process.argv.includes("--preflight")) {
@@ -1240,7 +1283,7 @@ async function run() {
       assert.equal(ambiguous.code, "WORKSHEET_REQUIRED");
       assert.equal(ambiguous.openReservedStore, undefined);
     }
-    const requestedStore = {
+    requestedStore = {
       storeName:shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
     };
     if (managed) {
@@ -1542,7 +1585,34 @@ async function run() {
   }
   // The trusted host owns stdout in this mode. The simulated person uses
   // the protected consent UI while one openStore call remains outstanding.
-  if (managed) prepared.resolve(true);
+  if (resumePreparation) {
+    const authorize = providers.authorizePublication;
+    providers.authorizePublication = async ({ digest }) => {
+      approvals.push(digest);
+      return false;
+    };
+    prepared.resolve(true);
+    assert.deepEqual(await managedLaunch, {status:"blocked", code:"PUBLICATION_NOT_AUTHORIZED"});
+    assert.equal(approvals.length, 1);
+    const directory = join(host.privateDir,"opening");
+    const journal = join(directory,"prepared.json");
+    const saved = sha256(readFileSync(journal));
+    await interruptPreparation(providers, requestedStore, approvals[0]);
+    assert.equal(sha256(readFileSync(journal)), saved);
+    assert.equal(existsSync(join(directory,"submitted.json")), false);
+    assert.equal(host.publications.length, 0);
+    assert.equal(credentialStores, 1);
+    assert.equal(presentations, 0);
+    assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
+    providers.authorizePublication = async (request) => {
+      assert.equal(sha256(readFileSync(journal)), saved);
+      approvals.push(request.digest);
+      return authorize(request);
+    };
+    delete providers.reserveOriginalApplication;
+    managedLaunch = host.open().openCatalogStore(requestedStore);
+    console.log("PASS prepared host exited under lease without submission; rechecking original application");
+  } else if (managed) prepared.resolve(true);
   const launch = managedLaunch ?? (reservation ? reservation.openReservedStore() : host.open().openStore({
     storeName: shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
   }));
@@ -1554,6 +1624,13 @@ async function run() {
     assert.equal(returned, false);
     assert.equal(output, undefined);
   } else opened = await launch;
+  if (resumePreparation) {
+    assert.equal(credentialStores, 1);
+    assert.equal(reviewCount, 1);
+    assert.equal(host.publications.length, 1);
+    assert.deepEqual(approvals, [host.publications[0], host.publications[0]]);
+    console.log("PASS original preparation resumed with fresh platform approval and a single submission");
+  }
   if (correctBeforeDeployment) {
     assert.equal(credentialStores, 1);
     assert.deepEqual(approvals, [host.publications[0], host.publications[0]]);
@@ -2637,7 +2714,9 @@ async function run() {
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
       ...(managed ? {catalog_center:true, worker:workerReport, independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
-      one_call: !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(resumePreparation ? { prepared_host_exited:true, original_preparation_recovered:true,
+        credential_stores:credentialStores, same_deployment_digest:true, reservations:1 } : {}),
+      one_call: !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
