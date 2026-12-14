@@ -1,0 +1,87 @@
+/** Trusted provisioner only. Keep this module and the host signer's handle out
+ * of the desktop adapter, expert assets, site and public Catalog endpoints. */
+import { createPublicKey, verify } from "node:crypto";
+import { canonicalize, contentDigest } from "../../../../../dist/negotiation/jcs.js";
+import { publicKeyThumbprint } from "../../../../../dist/trust/binding/thumbprint.js";
+import { accountApplications, managedApplication } from "../../kiwi-merchant-instance-stdio/opening-inventory.mjs";
+
+const digest = value => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+const id = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const check = ok => { if (!ok) throw Error("INSTALLATION_NOT_VERIFIED"); };
+const now = () => Math.floor(Date.now()/1000);
+
+// All reads use the provider's independent reservation and authenticated
+// account. No enrollment, browser session or applicant-supplied claims.
+export function createInstallationAttestor({audience, artifactDigest, publicKey, currentAccount,
+  readPage, originalReservation, currentDeployment, observeRuntime, sign}) {
+  check(typeof audience === "string" && audience.startsWith("https://") &&
+    new URL(audience).origin === audience && digest(artifactDigest) &&
+    publicKey?.type === "public" && publicKey.asymmetricKeyType === "ed25519");
+
+  async function collect() {
+    const scope = await currentAccount();
+    const original = structuredClone(await originalReservation());
+    check(digest(scope) && original?.accountScope === scope && original.active === true &&
+      id(original.merchantId) && digest(original.openingRef) && id(original.appId) &&
+      digest(original.submissionDigest) && original.artifactDigest === artifactDigest &&
+      positive(original.confirmedAt) && positive(original.expiresAt) && now() < original.expiresAt);
+    const profile = original.profile;
+    check(profile && ["name","description","organization","version"].every(field =>
+      typeof profile[field] === "string" && profile[field].trim() && profile[field].trim() === profile[field]));
+    const stores = await accountApplications(readPage, scope);
+    check(stores.length === 1);
+    const deployment = structuredClone(await currentDeployment());
+    check(deployment?.accountScope === scope && deployment.appId === original.appId &&
+      deployment.origin === original.origin && deployment.openingRef === original.openingRef &&
+      deployment.installState === "installed" && deployment.current === true &&
+      deployment.submissionDigest === original.submissionDigest && id(deployment.deploymentId) &&
+      deployment.artifactDigest === artifactDigest && positive(deployment.generation) &&
+      positive(deployment.serviceEpoch) && positive(deployment.verifiedAt) &&
+      deployment.verifiedAt >= original.confirmedAt && deployment.verifiedAt <= now() &&
+      managedApplication(stores, deployment).kind === "merchant");
+    const observed = structuredClone(await observeRuntime(Object.freeze({
+      appId:original.appId, origin:original.origin, deploymentId:deployment.deploymentId,
+    })));
+    const card = observed?.card;
+    const scheme = card?.securitySchemes?.["kiwi-signature"];
+    check(observed?.appId === original.appId && observed.deploymentId === deployment.deploymentId &&
+      observed.runningDigest === artifactDigest && card?.url === original.origin &&
+      card.name === profile.name && card.description === profile.description &&
+      card.version === profile.version && card.provider?.organization === profile.organization &&
+      Array.isArray(card.supportedInterfaces) && card.supportedInterfaces.length === 1 && card.supportedInterfaces[0]?.url === original.origin + "/a2a" &&
+      scheme?.type === "kiwi-http-message-signature" && scheme.algorithm === "ed25519" &&
+      typeof scheme.publicKeyPem === "string" && scheme.publicKeyPem.length <= 1024);
+    const key = createPublicKey(scheme.publicKeyPem);
+    check(key.asymmetricKeyType === "ed25519" && key.export({format:"pem",type:"spki"}) === scheme.publicKeyPem);
+    // A retry uses the original platform verification instant, never a new TTL.
+    const expires = Math.min(original.expiresAt, deployment.verifiedAt + 240);
+    check(await currentAccount() === scope && deployment.verifiedAt <= now() && now() < expires);
+    const receipt = {
+      purpose:"kiwi.workbuddy-installation.v1", audience, opening_ref:original.openingRef,
+      merchant_id:original.merchantId, app_id:original.appId, deployment_id:deployment.deploymentId,
+      runtime_origin:original.origin, key_thumbprint:publicKeyThumbprint(scheme.publicKeyPem),
+      card_digest:contentDigest(card), generation:deployment.generation, service_epoch:deployment.serviceEpoch,
+      inventory_scope:"account", inventory_complete:true, prior_stores:stores.length-1,
+      control_verified:deployment.canManage, installed:deployment.installState === "installed",
+      artifact_digest:artifactDigest, running_digest:observed.runningDigest,
+      issued_at:deployment.verifiedAt, expires_at:expires,
+    };
+    return {scope, submission:original.submissionDigest, receipt};
+  }
+
+  return async function attest(...args) {
+    try {
+      check(args.length === 0);
+      const first = await collect();
+      const payload = Buffer.from(canonicalize(first.receipt));
+      const seal = Buffer.from(await sign(Buffer.from(payload)));
+      check(seal.length === 64 && verify(null,payload,publicKey,seal));
+      const fresh = await collect();
+      check(canonicalize(first) === canonicalize(fresh));
+      return {receipt:first.receipt, signature:seal.toString("hex")};
+    } catch {
+      throw Error("INSTALLATION_NOT_VERIFIED");
+    }
+  };
+}
