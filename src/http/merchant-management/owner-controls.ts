@@ -71,7 +71,8 @@ function mountRuntimeUpgrade(sequence) {
   }
   function heldForStoreWork(code) {
     return ["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED",
-      "UPGRADE_APPROVAL_PENDING", "UPGRADE_APPROVAL_STATE_UNVERIFIED"].includes(code);
+      "UPGRADE_APPROVAL_PENDING", "UPGRADE_APPROVAL_STATE_UNVERIFIED",
+      "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED", "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED"].includes(code);
   }
   function errorText(error) {
     var messages = {
@@ -81,6 +82,8 @@ function mountRuntimeUpgrade(sequence) {
       binding_mismatch: "当前商家身份与已登记的升级授权不符。",
       UPGRADE_PUBLICATION_PENDING: "商品预览尚有效，或有未办结的发布、上下架操作。请核对原批次结果，勿重复提交。仅预览可等到过期后再升级。",
       UPGRADE_PUBLICATION_STATE_UNVERIFIED: "无法核对原店商品发布记录，请保留原程序和原始回执，暂缓换版。",
+      UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED: "目标程序不支持本店已启用的设备签名核验，请保留原程序。",
+      UPGRADE_DEVICE_AUTHORITY_UNVERIFIED: "本店设备核验配置与原记录不一致，请先恢复原核验配置，勿重新登记。",
       UPGRADE_APPROVAL_PENDING: "本店还有待签名或未核实的操作，请先核对原申请。不要重复提交或清空待办。",
       UPGRADE_APPROVAL_STATE_UNVERIFIED: "暂时无法核实本店审批状态，请保留原版本。",
       UPGRADE_BUSY: "本店已有升级在进行，请查询原操作。",

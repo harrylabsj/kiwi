@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { deviceAuthority } from "../src/cloud/device-authority.js";
+import { DEVICE_PROTOCOL } from "../src/cloud/device-continuity.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
@@ -38,12 +41,12 @@ beforeAll(async () => {
     import { unlink, writeFile } from "node:fs/promises";
     import { runManagedSupervisor } from "./supervisor.mjs";
     const root = process.env.TEST_ROOT;
-    const bundle = (version) => ({ version, directory: root, entrypoint: path.join(root, version + ".mjs") });
+    const bundle = (version) => ({ version, directory: path.join(root, version+"-program"), entrypoint: path.join(root, version + ".mjs") });
     const code = await runManagedSupervisor({
       config: {
         ownedRuntime: "off", dataDir: root, configFile: path.join(root, "persistent.config.json"),
         profilePath: path.join(root, "persistent.profile"), productsFile: path.join(root, "persistent.products"),
-        port: Number(process.env.TEST_PORT), bindHost: "127.0.0.1", publicOrigin: "https://example.test",
+        port: Number(process.env.TEST_PORT), bindHost: "127.0.0.1", publicOrigin: "https://upgrade.app.workbuddy.host",
       },
       base: bundle("1.0.0"),
       artifactProvider: {
@@ -86,7 +89,8 @@ async function createScenario() {
   const port = address.port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
 
-  async function addBundle(version: string, opts: { ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; loseFirstAck?: boolean; identity?: string; publishOnStop?: boolean } = {}) {
+  async function addBundle(version: string, opts: { changeReceiver?: boolean; deviceProof?: string | null; ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; loseFirstAck?: boolean; identity?: string; publishOnStop?: boolean } = {}) {
+    await mkdir(path.join(root,version+"-program"),{recursive:true});
     await writeFile(path.join(root, version + ".mjs"), `
       import { createServer } from "node:http";
       import { attachManagedRuntime, guardManagedRuntimeChild, isManagedRuntimeTrafficEnabled, managedUpgradeClient, whenManagedRuntimeActive } from "../ipc.mjs";
@@ -142,7 +146,11 @@ import { DatabaseSync } from "node:sqlite";
       attachManagedRuntime({
         version: ${JSON.stringify(opts.reportsVersion ?? version)},
         identity: ${JSON.stringify(opts.identity ?? "a".repeat(64))},
-        readiness: async () => ${opts.ready ?? true},
+        deviceProof: ${JSON.stringify(opts.deviceProof)},
+        readiness: async () => {
+          if (${Boolean(opts.changeReceiver)}) writeFileSync(path.join(process.env.KIWI_CLOUD_ARTIFACT_ROOT,"app/cloud/receive-device-decision.js"),"// changed during readiness");
+          return ${opts.ready ?? true};
+        },
         shutdown,
       });
     `);
@@ -564,3 +572,183 @@ it("候选已开放接待但启动确认丢失，保留新写入的商品申请�
   await expect(readFile(oldMarker)).rejects.toMatchObject({code:"ENOENT"});
   await stop(parent);
 },12_000);
+
+function protectStore(root:string) {
+  const db=new DatabaseSync(path.join(root,"state.sqlite"));
+  try {
+    db.exec(`CREATE TABLE action_candidates(status TEXT,expires_at TEXT);
+      CREATE TABLE workbench_webauthn_registrations(used_at TEXT,expires_at TEXT);
+      CREATE TABLE workbench_confirmation_requests(merchant_id TEXT,candidate_id TEXT,approval_generation INTEGER,consumed_at TEXT,expires_at TEXT);
+      CREATE TABLE workbench_approval_decisions(merchant_id TEXT,candidate_id TEXT,approval_generation INTEGER);
+      CREATE TABLE workbench_approval_outbox(status TEXT);
+      CREATE TABLE workbench_approval_operations(status TEXT);
+      CREATE TABLE merchant_management_operations(status TEXT);
+      CREATE TABLE workbench_reconciliation_jobs(status TEXT);`);
+    const verifier=deviceAuthority(db,{origin:"https://upgrade.app.workbuddy.host",merchantId:"shop",actorId:"owner"},"a".repeat(64));
+    return verifier!.proof()!;
+  }finally{db.close();}
+}
+
+async function devicePackage(root:string,version:string){
+  const dir=path.join(root,version+"-program");
+  await mkdir(path.join(dir,"app/cloud/managed-upgrade"),{recursive:true});
+  const digest=(s:string)=>"sha256:"+createHash("sha256").update(s).digest("hex");
+  const files=[];
+  for(const name of ["package.json","app/cloud/main.js","app/cloud/device-authority.js",
+    "app/cloud/bootstrap.js","app/cloud/first-device.js","app/cloud/receive-device-decision.js",
+    "app/cloud/device-continuity.js","app/cloud/managed-upgrade/ipc.js"]){
+    const text=name==="package.json"?JSON.stringify({version,kiwiDeviceAuthorityProtocol:DEVICE_PROTOCOL}):"// fixture "+name;
+    await writeFile(path.join(dir,name),text);
+    files.push({path:name,sha256:digest(text),size:Buffer.byteLength(text)});
+  }
+  await writeFile(path.join(dir,"build-manifest.json"),JSON.stringify({
+    artifact_kind:"kiwi-merchant-cloud-package",runtime_version:version,file_count:files.length,files,
+    artifact_sha256:digest(files.map(f=>f.path+"\0"+f.sha256).sort().join("\n")),
+  }));
+  return dir;
+}
+
+it.each(["legacy","missing","changed"] as const)("签名设备店换版前拒绝不兼容候选 %s，原进程不停止",async kind=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  await s.addBundle("1.0.0",{deviceProof:proof});
+  await devicePackage(s.root,"1.0.0");
+  await s.addBundle("2.0.0",{deviceProof:proof});
+  if(kind!=="legacy"){
+    const dir=await devicePackage(s.root,"2.0.0");
+    const file=path.join(dir,"app/cloud/receive-device-decision.js");
+    if(kind==="missing")await unlink(file);
+    else await writeFile(file,"// changed");
+  }
+  const parent=s.launch("2.0.0");
+  try {
+    const id=await s.prepare();
+    const original=await s.request("identity");
+    await s.request("apply",id);
+    const state=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="failed");
+    expect(state.operation?.code).toBe("UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED");
+    expect(await s.request("identity")).toEqual(original);
+    await expect(readFile(path.join(s.root,"2.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+  }finally{await stop(parent);}
+},12000);
+
+it.each([null,undefined,"b".repeat(64)])("核验方凭据未实载或不一致时拒绝激活 %s，回原程序",async deviceProof=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  await s.addBundle("1.0.0",{deviceProof:proof});
+  await s.addBundle("2.0.0",{deviceProof});
+  for(const version of ["1.0.0","2.0.0"])await devicePackage(s.root,version);
+  const parent=s.launch("2.0.0");
+  try{
+    const id=await s.prepare();
+    await s.request("apply",id);
+    const latest=await s.waitFor(()=>s.status(id),s=>s.operation?.state==="rolled_back");
+    expect(latest.runtimeVersion).toBe("1.0.0");
+    expect(latest.operation?.code).toBe("UPGRADE_DEVICE_AUTHORITY_UNVERIFIED");
+    await expect(readFile(path.join(s.root,"2.0.0.activated"))).rejects.toMatchObject({code:"ENOENT"});
+    expect(JSON.stringify(latest)).not.toContain(proof);
+  }finally{await stop(parent);}
+},12000);
+
+it("原程序核验配置丢失时允许原店保留服务，禁止换版",async()=>{
+  const s=await createScenario();
+  protectStore(s.root);
+  await s.addBundle("1.0.0",{deviceProof:null});
+  await devicePackage(s.root,"1.0.0");
+  await s.addBundle("2.0.0");
+  const parent=s.launch("2.0.0");
+  try{
+    const id=await s.prepare();
+    const before=await s.request("identity");
+    expect(await s.request("apply",id)).toEqual({code:"UPGRADE_DEVICE_AUTHORITY_UNVERIFIED"});
+    expect(await s.request("identity")).toEqual(before);
+  }finally{await stop(parent);}
+},12000);
+
+it("设备核验店首次异常同版重启，再次异常只回退到可核对原核验方的程序",async()=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  for(const version of ["1.0.0","2.0.0"]){
+    await s.addBundle(version,{deviceProof:proof});
+    await devicePackage(s.root,version);
+  }
+  const parent=s.launch("2.0.0");
+  try{
+    const id=await s.prepare();
+    await s.request("apply",id);
+    await s.waitFor(()=>s.status(id),v=>v.operation?.state==="succeeded");
+    const read=()=>s.request("identity") as Promise<{pid:number;version:string}>;
+    const before=await read();
+    await s.request("crash");
+    const after=await s.waitFor(read,v=>v.pid!==before.pid);
+    expect(after.version).toBe("2.0.0");
+    await s.request("crash");
+    const rolled=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="rolled_back");
+    expect(rolled.runtimeVersion).toBe("1.0.0");
+  }finally{await stop(parent);}
+},16000);
+
+it("候选进程自检时接收程序变化，不能提交版本或开放流量",async()=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  await s.addBundle("1.0.0",{deviceProof:proof});
+  await s.addBundle("2.0.0",{deviceProof:proof,changeReceiver:true});
+  for(const version of ["1.0.0","2.0.0"])await devicePackage(s.root,version);
+  const parent=s.launch("2.0.0");
+  try{
+    const id=await s.prepare();
+    await s.request("apply",id);
+    const state=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="rolled_back");
+    expect(state.operation?.code).toBe("UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED");
+    expect(state.runtimeVersion).toBe("1.0.0");
+    await expect(readFile(path.join(s.root,"2.0.0.activated"))).rejects.toMatchObject({code:"ENOENT"});
+  }finally{await stop(parent);}
+},12000);
+
+it("即使原商家库丢失核验记录，重启也不会把它当成未启用过的店",async()=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  await s.addBundle("1.0.0",{deviceProof:proof});
+  await devicePackage(s.root,"1.0.0");
+  const parent=s.launch("");
+  await s.waitFor(()=>s.status(),v=>v.runtimeVersion==="1.0.0");
+  await stop(parent);
+  const db=new DatabaseSync(path.join(s.root,"state.sqlite"));
+  try{db.exec("DROP TABLE owner_device_authorizations;DROP TABLE owner_device_authority");}finally{db.close();}
+  await unlink(path.join(s.root,"1.0.0.listening"));
+  const restarted=s.launch("");
+  expect((await once(restarted,"exit"))[0]).toBe(1);
+  await expect(readFile(path.join(s.root,"1.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+},12000);
+
+it.each([true,false])("主程序丢失，备用程序兼容性为 %s 时只启动可继续核验原店的版本",async compatible=>{
+  const s=await createScenario();
+  const proof=protectStore(s.root);
+  for(const version of ["1.0.0","2.0.0"]){
+    await s.addBundle(version,{deviceProof:proof});
+    await devicePackage(s.root,version);
+  }
+  const parent=s.launch("2.0.0");
+  const id=await s.prepare();
+  await s.request("apply",id);
+  await s.waitFor(()=>s.status(id),v=>v.operation?.state==="succeeded");
+  await stop(parent);
+  await unlink(path.join(s.root,"1.0.0.listening"));
+  await unlink(path.join(s.root,"2.0.0.mjs"));
+  if(!compatible)await unlink(path.join(s.root,"1.0.0-program/app/cloud/device-authority.js"));
+  const restart=s.launch("");
+  try {
+    if(compatible){
+      const state=await s.waitFor(()=>s.status(id),v=>v.operation?.state==="rolled_back");
+      expect(state.runtimeVersion).toBe("1.0.0");
+    }else{
+      expect((await once(restart,"exit"))[0]).toBe(1);
+      await expect(readFile(path.join(s.root,"1.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+      const journal=new DatabaseSync(path.join(s.root,"managed-upgrade","state.sqlite"),{readOnly:true});
+      try{
+        const row=journal.prepare("select body from selected where id=1").get();
+        expect(JSON.parse(String(row?.body)).version).toBe("2.0.0");
+      }finally{journal.close();}
+    }
+  }finally{await stop(restart);}
+},16000);

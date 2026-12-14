@@ -8,6 +8,7 @@
   "kiwiStoreOpeningProtocol": "kiwi-store-opening/1",
   "kiwiManagedUpgradeProtocol": "kiwi-managed-upgrade/1",
   "kiwiManagedUpgradeStorageEpoch": 1,
+  "kiwiDeviceAuthorityProtocol": "kiwi.owner-device-decision.v1",
   "files": [
     "app",
     "contracts",
