@@ -48,8 +48,13 @@ const root = mkdtempSync(join(repo, ".journey-"));
 const origin = "https://kiwi-fixture.app.workbuddy.host",
   catalog = "https://catalog.example";
 const managed = process.argv.includes("--catalog-center");
+const receiptAfterDevice = process.argv.includes("--device-first");
+// Control only the test transport's delivery order. A fast installed Runtime
+// can start enrolling while the host is still checking its public card.
+const firstReceipt = managed && !receiptAfterDevice ? Promise.withResolvers() : undefined;
 const browserReview = process.argv.includes("--browser-review");
-const loseSignature = process.argv.includes("--lost-signature");
+const restartSigner = process.argv.includes("--restart-signer");
+const loseSignature = restartSigner || process.argv.includes("--lost-signature");
 if (loseSignature) assert.ok(managed);
 const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
@@ -417,6 +422,9 @@ async function forward(input, init = {}) {
     return response;
   }
   assert.equal(url.origin, catalog);
+  if (firstReceipt && method === "POST" && url.pathname === "/v1/enrollments/device") {
+    if (!await firstReceipt.promise) throw Error("installation was not verified");
+  }
   // Public trial relays sign the exact HTTP body, so never parse and reserialize it.
   if (method === "POST" && url.pathname.endsWith("/public-inquiry")) {
     const result = await bridge(method, url.pathname, undefined,
@@ -1318,7 +1326,6 @@ async function run() {
     assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
     console.log("PASS preflight completed before simulated application reservation or desktop writes");
   }
-  const receiptAfterDevice = process.argv.includes("--device-first");
   const host = await hostFixture(root, origin,
     stagedProgram ? () => stagedProgram : developmentProgram, providers);
   if (managed) {
@@ -1326,7 +1333,7 @@ async function run() {
     scanner = testOpeningWorker({
       python, catalogRepo, db:config.db, issuer:config.openingPublicKey, key:authority.privateKey,
       host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
-      release:host.release.artifactSha256, loseSignature,
+      release:host.release.artifactSha256, loseSignature, restartSigner,
     });
     await scanner.start();
   }
@@ -1464,9 +1471,11 @@ async function run() {
         await scanner.waiting();
         assert.equal(counts().device,0);
         console.log("PASS no early authorization before signed device enrollment");
+        firstReceipt.resolve(true);
       }
       if (installedReport) installedReport.empty_store_before_first_listing = true;
     } catch (error) {
+      firstReceipt?.resolve(false);
       startupFailure = error;
       throw error;
     }
@@ -1622,7 +1631,8 @@ async function run() {
   if (inline) {
     let returned = false;
     launch.then(() => { returned = true; });
-    await later(() => returned || !!ownerRequest, 90000);
+    await later(() => returned || !!ownerRequest || !!startupFailure, 90000);
+    if (startupFailure) throw startupFailure;
     assert.equal(returned, false);
     assert.equal(output, undefined);
   } else opened = await launch;
@@ -1824,6 +1834,7 @@ async function run() {
       assert.equal(counts().binding,0);
       assert.equal(counts().listing,0);
     });
+    if (restartSigner) console.log("PASS independent signer replayed committed result after process replacement");
     if (loseSignature) console.log("PASS identical proposal after losing the signed reply and restarting the worker");
     console.log("PASS private worker resumed after signer outage and restart, exactly one external signature");
   } else grant();
@@ -2808,6 +2819,7 @@ try {
   );
   process.exitCode = 1;
 } finally {
+  firstReceipt?.resolve(false);
   await scanner?.close();
   ownerPassword?.fill(0);
   if (adapter && adapter.exitCode === null) adapter.kill();

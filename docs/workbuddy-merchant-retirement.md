@@ -167,10 +167,20 @@ Catalog 的本地安装包已提供 `kiwi-catalog-opening-receipt` 与 `kiwi-cat
 
 两组跨仓演练均在临时账号运行。每组扫描进程启动 4 次，签名器收到 2 次相同请求，实际签名 1 次。正常流程只上架一次并查回原回执，另一组设备先到且公开前撤回，零上架。Catalog 1,509 项及 350 项子测试、私有门户 172 项及 139 项子测试通过。复现使用 `node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet --inline-receipt --recovery-proof --restart --lost-deployment --installed-runtime --lost-signature --lost-preparation --lost-first-receipt`。将最后两个选项替换为 `--device-first --cancel-before-publish --lost-opening-decision` 可验撤回路径。
 
+### P1 独立签名器进程重启与原结果复用（2026 年 12 月 14 日）
+
+上一轮模拟签名器在内存中保留首份签名。本轮把签名和扫描拆为独立进程，使用单独的 SQLite 结果库。在测试签名器写入结果后终止它，丢弃响应并退出扫描进程。新进程从原结果库查回签名，签发前后均从当前 Catalog 独立核验原申请。工作进程只取得专用通道，不接收开店私钥。运行时继续按原账号同意、设备及安装证明决定是否授权。
+
+- 调用资格由可信启动器分配的匿名本机通道限定。仅能签署当前已固定的开店请求。错误用途、字段变化、撤回、过期、设备变化、签发身份不符或已损坏结果均阻止签名或复用。通道中断不自动改用其他签名器。
+- 结果持久化验证限于本机专用目录。停在签名落盘之前或丢失该目录时仍可能重新计算签名。正式签发服务的密钥托管、调用进程身份审查和权限隔离仍须实机验证。新进程没有配置为常驻服务。
+- 验收使用 `node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet --inline-receipt --recovery-proof --restart --lost-deployment --installed-runtime --restart-signer --lost-preparation --lost-first-receipt`。将最后两个参数换成 `--device-first --cancel-before-publish --lost-opening-decision` 验证撤回。两组均使用本机测试密钥、模拟 WorkBuddy 托管和临时账号。
+
+离线安装包验证通过。演练在测试传输层分别控制设备先到、安装回执先到，不依赖后台启动速度。每组启动两个签名进程，两次请求仅计算一次签名。正常路径只上架一次，重启后可查回原行回执，买家签名询价到达原店。撤回路径重启后保留原决定，商品及上架次数均为零。Catalog 全量 1,520 项与 350 项子测试通过，另用仓库外安装的命令复测 6 项进程用例。
+
 **接下来的优先顺序**
 
 1. 把原生 WorkBuddy 会话动作与私有宿主衔接，核实账号全量清单、原应用可找回性、会话恢复和平台费用确认。对无法独立核实的能力保留待办，禁止回退到模型自报或重建应用。
-2. 继续核对正式制品来源、独立签名服务的凭据托管和结果持久化。已发布的 0.12.48 缺少会话开店模块。本轮使用本地编译程序，0.2.89 适配器候选已离线打包，没有上线。
+2. 继续核对正式制品来源、独立签名服务的真实凭据托管、启动器身份与结果库隔离。已发布的 0.12.48 缺少会话开店模块。本轮使用本地编译程序，0.2.89 适配器候选已离线打包，没有上线。
 3. 验证独立核验方的真实身份审查、密钥托管与交付隔离，补齐原应用环境中的扫码、设备签名及换机恢复。托管店、真实本人设备、渠道与逐店切换均须另行取得授权。保留线上经营入口。
 
 ## 本轮开发进度
