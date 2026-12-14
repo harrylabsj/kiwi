@@ -69,11 +69,13 @@ export function openingPlatform({accountScope, merchantId, origin, lookupCatalog
       afterInstallation = scans;
       installation = Object.freeze({deploymentId:randomUUID(), generation:1, serviceEpoch:1,
         verifiedAt:Math.floor(Date.now()/1000)});
+      Object.assign(host.deployed, installation);
     },
     originalReservation: async () => submission,
     async currentDeployment() {
       const record = await host.providers.verifiedDeployment();
-      return {...installation,appId:record.appId,origin:record.origin,accountScope:record.accountScope,
+      return {...installation,deploymentId:record.deploymentId,generation:record.generation,
+        serviceEpoch:record.serviceEpoch,appId:record.appId,origin:record.origin,accountScope:record.accountScope,
         submissionDigest:record.digest,openingRef:reservation.openingRef,artifactDigest:host.release.artifactSha256,
         canManage:management && host.app.canManage,current:record.reused,installState:record.installState};
     },

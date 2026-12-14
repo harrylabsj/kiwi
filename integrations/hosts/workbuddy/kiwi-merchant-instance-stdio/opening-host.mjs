@@ -185,6 +185,16 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
   return { ...app, target, accountScope: verified.accountScope, catalogAccount, openingRef:verified.openingRef,
     confirmedOpening: openingNew ? verified.confirmedOpening : undefined };
 }
+// A URL or identical application bytes can survive a second deployment.
+// This comparison value never travels to a model, worksheet or desktop adapter.
+function deploymentReference(app, installed, artifact) {
+  requireMatch(validHash(app.openingRef) && validHash(artifact) &&
+    validApp(installed.deploymentId) && Number.isSafeInteger(installed.generation) &&
+    installed.generation > 0 && Number.isSafeInteger(installed.serviceEpoch) && installed.serviceEpoch > 0,
+    "DEPLOYMENT_NOT_VERIFIED");
+  return hash(JSON.stringify(["kiwi.opening-deployment.v1", app.openingRef, app.app_id,
+    app.origin, installed.deploymentId, installed.generation, installed.serviceEpoch, artifact]));
+}
 function preparedConfig(dir, app, name) {
   const config = document(join(dir, "cloud.config.json")),
     o = config.workbuddy_opening;
@@ -692,6 +702,7 @@ export function createOpeningHost(host) {
       );
       preparedConfig(directory, app, record.storeName);
       const evidence = session ? { prepared: hash(JSON.stringify(record)) } : {};
+      if (center && session?.intent.privateOwner) evidence.catalogDeployment = true;
       if (center && session?.intent.privateOwner && typeof host.verifiedSubmittedApplication === "function") {
         requireMatch(app.confirmedOpening && check.app.confirmedOpening, "CHECK_ORIGINAL_OPENING");
         evidence.applicationPin = applicationPin(check.app.openingRef, record, evidence.prepared);
@@ -759,6 +770,11 @@ export function createOpeningHost(host) {
         "DEPLOYMENT_NOT_VERIFIED",
       );
       if (phase === "pending") return { status: "awaiting_deployment" };
+      const managedDeployment = !!(submitted.catalogDeployment || submitted.applicationPin ||
+        (center && record.intent?.privateOwner));
+      if (managedDeployment)
+        requireMatch(center && session?.intent.privateOwner, "CHECK_ORIGINAL_OPENING");
+      const deploymentRef = managedDeployment ? deploymentReference(app,deployed,record.artifact) : undefined;
       const refreshed = await current(!!session, false);
       requireMatch(
         refreshed.app.target === record.target &&
@@ -824,6 +840,13 @@ export function createOpeningHost(host) {
         requireMatch(check === "ready" || check === "empty", "RUNTIME_NOT_VERIFIED");
         // Nothing in the readiness body is an ownership or deployment proof.
         const latest = await current(true);
+        if (managedDeployment) {
+          const live = await host.verifiedDeployment();
+          requireMatch(live?.appId === app.app_id && live.origin === app.origin &&
+            live.accountScope === app.accountScope && live.reused === true && live.digest === record.digest &&
+            installationState(live) === "installed" &&
+            deploymentReference(latest.app,live,record.artifact) === deploymentRef, "DEPLOYMENT_NOT_VERIFIED");
+        }
         requireMatch(
           latest.app.target === app.target &&
             latest.dir === dir &&
@@ -890,6 +913,10 @@ export function createOpeningHost(host) {
       if (ownerReady) {
         let ownerChecked = false;
         const verifyCurrent = async (stage) => {
+          // Ask Catalog for the authenticated original first, then sample
+          // the platform again after this asynchronous operation.
+          if (managedDeployment && (stage === "dispatch" || stage === "published"))
+            await center.verifyPublishedDeployment(app.accountScope, app.openingRef, deploymentRef);
           const evidence = await host.verifiedDeployment();
           const latest = await current(true);
           requireMatch(
@@ -902,6 +929,8 @@ export function createOpeningHost(host) {
               (!Object.hasOwn(evidence,"version") || evidence.version === record.version) &&
               evidence.reused === true &&
               installationState(evidence) === "installed" &&
+              (!managedDeployment ||
+                deploymentReference(latest.app,evidence,record.artifact) === deploymentRef) &&
               desktopLocation(latest.app, dir) === session.desktop &&
               tree(latest.app.local_dir) === record.digest &&
               hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
@@ -930,7 +959,7 @@ export function createOpeningHost(host) {
               line,
             );
             // Do not disclose even aggregate counts to a replacement account.
-            await verifyCurrent();
+            await verifyCurrent(observed.card_verified === true ? "published" : undefined);
             return observed;
           } catch {
             return { status: "unverified", code: "CHECK_ORIGINAL_OPENING" };

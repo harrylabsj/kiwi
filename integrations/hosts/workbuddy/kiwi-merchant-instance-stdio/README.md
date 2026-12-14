@@ -4,6 +4,8 @@
 
 ## 技能入口
 
+0.2.96 在首批商品发送前，将当前部署编号、运行代次与 Catalog 原申请中的已公开安装回执关联。应用地址和程序摘要相同也不能替代原部署。
+
 0.2.95 目录查询及原店授权在浏览器中明确显示未授权、原店历史、待办和多店等结果。即使系统启动器迟报失败，只要已访问原入口就继续等待该次决定。
 
 0.2.94 将原店找回、经营权限追加和单独的首次连接授权交给本机浏览器。等待回执不含一次性登录入口。已有的受保护宿主交接继续使用进程内私有通道。
@@ -381,7 +383,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 ## 在会话里发布商品
 
-构建候选会生成本机适配器和独立的 `kiwi-store-0.2.95.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
+构建候选会生成本机适配器和独立的 `kiwi-store-0.2.96.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
 
 店主通过本机授权页选择 Excel 发布后，技能用 `kiwi-workbuddy-adapter publish-excel --file /绝对路径/商品.xlsx` 处理商家指定的单个工作簿。更新现有编号需明确要求并传 `--update-existing`。店铺来自原有绑定，命令不接受店铺地址、令牌或其他数据目录。云端只接收映射后的商品列。新店缺少已验证绑定会停止，不能当成空店发布。已接入本机开店交接流程，线上部署渠道仍待核实。
 
@@ -421,7 +423,14 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 从 Kiwi 源码执行 `node integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/package-candidate.mjs --out-dir /path/to/output` 可构建离线 npm 包。
 推荐将 TGZ 安装到专用工具目录，避免桌面登录 shell 重置 PATH。执行
-`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.95.tgz`。
+`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.96.tgz`。
 开发者也可将经过验证的专家插件目录用作安装前缀。随包技能先识别插件目录内独立安装的配套命令，
 再识别用户的专用工具目录，最后尝试 PATH 中的常规适配器。技能只定位可执行文件。
 适配器沿用自己的既有固定商家授权，运行需要 Node.js 22.19 或更新版本。
+
+
+### 原部署复核（0.2.96）
+
+通过 Catalog 开店的私有宿主在安装完成后，须从受信平台独立读取 `verifiedDeployment()` 中的 `deploymentId`、`generation`、`serviceEpoch`。编号为 1 至 128 位字母、数字、下划线或连字符，两个代次为正安全整数。原应用、账号、来源、安装状态、程序和提交目录的既有检查继续适用。当前候选以本机合成记录实现该归一化约定，正式 WorkBuddy 数据源尚未核实。
+
+宿主在交接过程中核对部署连续性。在发送首批表格及返回已核实的经营结果前，以原商家会话只读查回原申请，对比 Catalog 的 `deployment_ref` 与当前部署，并重新核对平台。原申请未公开、名片暂停、查询失败、旧目录缺少比对值、同址换版或无法证明目标时保留原单。原资料、部署编号、店主会话和比对值均不得交给模型或写入表格。此值不能授予部署权或补发凭据。不得以任务记录、文件摘要或当前会话中的应用列表替代原安装记录。
