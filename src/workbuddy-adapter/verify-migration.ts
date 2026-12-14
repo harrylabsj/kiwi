@@ -1,4 +1,4 @@
-import { VERIFY_MIGRATION, migrationDigest } from "../mcp/migration-input.js";
+import { VERIFY_MIGRATION, isMigrationHold, migrationDigest } from "../mcp/migration-input.js";
 import type { FixedInstanceMcpClient } from "./mcp-client.js";
 
 type Client = Pick<FixedInstanceMcpClient, "callTool" | "listTools">;
@@ -136,6 +136,10 @@ export async function verifyMigration(client: Client, expected: string): Promise
       digest,
     });
     const result = reply.structuredContent;
+    if (!reply.isError && result && !result.truncated && result.status === "blocked" &&
+        result.code === "CUTOVER_HELD" && result.entry_mode === "legacy" && isMigrationHold(result.reason)) {
+      return { status: "blocked", code: "CUTOVER_HELD", entry_mode: "legacy", reason: result.reason };
+    }
     if(!reply.isError && result && !result.truncated &&
       ((result.status==="unverified" && result.code==="CHECK_PUBLIC_CARD") ||
        (result.status==="verified" && result.public_card_checked!==true)))
@@ -145,6 +149,7 @@ export async function verifyMigration(client: Client, expected: string): Promise
       !result ||
       result.truncated ||
       result.status !== "verified" ||
+      (result.cutover_check !== undefined && result.cutover_check !== "restart_required") ||
       result.count !== total ||
       result.entry_mode !== "legacy" ||
       result.digest !== digest ||
@@ -157,6 +162,7 @@ export async function verifyMigration(client: Client, expected: string): Promise
       status: "verified",
       entry_mode: "legacy",
       products_checked: total,
+      ...(result.cutover_check === "restart_required" ? { cutover_check: "restart_required" } : {}),
       public_card_checked: true,
       ...(collection ? { collection_checked: true } : {}),
       ...(weixin ? { weixin_checked: true } : {}),
