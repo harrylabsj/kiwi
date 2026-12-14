@@ -14,7 +14,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -81,6 +83,8 @@ const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
 const lostCustody = process.argv.includes("--lost-custody");
+const directoryConflict = process.argv.includes("--directory-conflict");
+if (directoryConflict) assert.ok(lostCustody);
 const interruptPublication = process.argv.includes("--interrupt-publication-review");
 if (interruptPublication) assert.ok(lostCustody && process.argv.includes("--named-worksheet"));
 if (lostCustody) assert.ok(managed && !resumePreparation && !resumeReview);
@@ -1969,6 +1973,33 @@ async function run() {
     assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
     assert.equal(credentialStores, 1);
     assert.equal(host.publications.length + presentations, 0);
+    if (directoryConflict) {
+      // Only the simulated platform adds and resolves the second marker.
+      const authorize = providers.authorizePublication;
+      const original = readFileSync(host.marker);
+      const other = join(host.workspace, ".wbapp_second.genie");
+      const marker = "appId: wbapp_second\nlocalDir: ./publish/\n";
+      const initialFiles = readdirSync(host.target).sort();
+      const before = initialFiles.map(name => sha256(readFileSync(join(host.target, name))));
+      providers.authorizePublication = async request => {
+        assert.equal(await authorize(request), true);
+        writeFileSync(other, marker, { flag: "wx", mode: 0o600 });
+        return true;
+      };
+      const held = await host.open().openCatalogStore(requestedStore);
+      assert.deepEqual(held, { status: "blocked", code: "TARGET_DIRECTORY_CONFLICT" });
+      assert.equal(existsSync(join(dir, "submitted.json")), false);
+      assert.equal(host.publications.length + presentations, 0);
+      assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+      assert.deepEqual(readFileSync(ready), journal);
+      assert.deepEqual(readFileSync(host.marker), original);
+      assert.equal(readFileSync(other, "utf8"), marker);
+      assert.deepEqual(readdirSync(host.target).sort(), initialFiles);
+      assert.deepEqual(initialFiles.map(name => sha256(readFileSync(join(host.target, name)))), before);
+      renameSync(other, join(root, "simulated-platform-removed-binding"));
+      providers.authorizePublication = authorize;
+      console.log("PASS conflicting directory after platform approval held submission, both markers and placeholder unchanged");
+    }
     if (interruptPublication) {
       const authorize = providers.authorizePublication;
       const verify = providers.verifiedApplication;
@@ -2020,7 +2051,7 @@ async function run() {
   } else opened = await launch;
   if (lostCustody) {
     assert.equal(credentialStores, 1);
-    assert.equal(vaultReads, interruptPublication ? 7 : 3);
+    assert.equal(vaultReads, (interruptPublication ? 7 : 3) + (directoryConflict ? 2 : 0));
     if (interruptPublication) assert.equal(platformReviews, 3);
     assert.equal(openingPosts, 1);
     assert.equal(reservations, 1);
@@ -3332,6 +3363,7 @@ async function run() {
       ...(changeBeforeReservation ? { changed_price_held_before_reservation: true, opening_posts: openingPosts } : {}),
       ...(lostReservation ? { reservation_reply_lost: true, reservation_host_exited: true, reservations, opening_posts: openingPosts,
         recovered_without_allocator: true, credential_stores: credentialStores } : {}),
+      ...(directoryConflict ? { directory_conflict_held: true, both_markers_preserved: true, placeholder_preserved: true } : {}),
       ...(interruptPublication ? { publication_reviews: platformReviews, unavailable_vault_held: true,
         changed_at_final_read_held: changedAtFinalRead, held_without_submission_claim: true } : {}),
       ...(lostCustody ? { custody_reply_lost: true, credential_stores: credentialStores, custody_receipt_reads: vaultReads,
