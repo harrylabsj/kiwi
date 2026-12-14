@@ -26,6 +26,7 @@ export async function verifyWeixinCutover({
   unchangedCollection,
   checkDesktop,
   readChannel,
+  browserChannels = false,
 }) {
   await stop();
   const dir = join(data, "weixin-workbench", createHash("sha256").update(owner).digest("hex"));
@@ -125,7 +126,7 @@ export async function verifyWeixinCutover({
     unexpected = 0,
     fail = false,
     busy = false;
-  let pairing="off",renewed=false;
+  let pairing="off",renewed=false, browserEvidence;
   const rotated="local-rotated-value";
   const pollPath = ILINK_DEFAULT_BASE_URL + "/ilink/bot/getupdates";
   globalThis.fetch = async (input, init) => {
@@ -134,9 +135,13 @@ export async function verifyWeixinCutover({
     if (pairing!=="off" && url.pathname==="/ilink/bot/get_bot_qrcode" && init?.method==="POST")
       return Response.json({qrcode:"local-only",qrcode_img_content:"https://weixin.qq.com/fixture-only"});
     if(pairing!=="off" && url.pathname==="/ilink/bot/get_qrcode_status" && init?.method==="GET" &&
-       url.searchParams.get("qrcode")==="local-only")
+       url.searchParams.get("qrcode")==="local-only") {
+      if (browserChannels && pairing==="same" && !url.searchParams.has("verify_code"))
+        return Response.json({status:"need_verifycode"});
+      if (browserChannels && pairing==="same") assert.equal(url.searchParams.get("verify_code"),"321654");
       return Response.json({status:"confirmed",ilink_user_id:pairing==="wrong"?"other":account,
         ilink_bot_id:credentials.ilink_bot_id,bot_token:rotated,baseurl:ILINK_DEFAULT_BASE_URL});
+    }
     if(pairing==="same" && url.href===pollPath && init?.headers.Authorization==="Bearer "+rotated){
       assert.equal(JSON.parse(init.body).get_updates_buf,cursor);
       pairing="off";renewed=true;
@@ -308,11 +313,23 @@ export async function verifyWeixinCutover({
       return post("poll",{attempt_id});
     };
     const beforeCursor=cursor;
-    assert.equal((await scan("wrong")).status,409);
-    assert.ok(original.equals(readFileSync(file)));
-    assert.deepEqual(snapshot(),binding);
-    assert.equal(loadSyncState(sync).get_updates_buf,beforeCursor);
-    assert.equal((await scan("same")).status,200);
+    const wrongHeld = () => {
+      assert.ok(original.equals(readFileSync(file)));
+      assert.deepEqual(snapshot(),binding);
+      assert.equal(loadSyncState(sync).get_updates_buf,beforeCursor);
+    };
+    if (browserChannels) {
+      const { verifyChannelBrowser } = await import("./channel-browser.mjs");
+      browserEvidence = await verifyChannelBrowser({
+        origin, cookie, request, draft, ownerLink,
+        collectionLink:await readChannel("alipay","manage"),
+        setPairing(value) { pairing=value; }, wrongHeld, unchangedCollection,
+      });
+    } else {
+      assert.equal((await scan("wrong")).status,409);
+      wrongHeld();
+      assert.equal((await scan("same")).status,200);
+    }
     assert.equal(renewed,true);
     const next=loadCredentials(file);
     assert.ok(next.bot_token===rotated&&next.ilink_user_id===account&&next.ilink_bot_id===credentials.ilink_bot_id);
@@ -354,6 +371,7 @@ export async function verifyWeixinCutover({
   renameSync(dir, join(scratch, "completed-weixin-fixture"));
   return {
     simultaneous_collection: true,
+    ...(browserEvidence ? { browser:browserEvidence } : {}),
     reconnect: {wrong_account_held:true,same_bot:true,cursor_preserved:true,old_draft_readback:true,
       before_turns:3,after_turns:4,replayed_messages_ignored:2,fresh_cutover_check:true,
       collection_unchanged:true,rollback_verified:true,no_outbound_messages:true},

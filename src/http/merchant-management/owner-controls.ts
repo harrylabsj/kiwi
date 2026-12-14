@@ -342,6 +342,8 @@ export const weixinControls = `function mountWeixin(sequence) {
   var endpoint = "/channels/weixin";
   var pairingNotice = '<p class="muted">在手机微信确认绑定，即授权 Kiwi 仅回复这个店主账号的私聊。不会调用模型或向买家发送消息。</p>';
   var qr = null;
+  var checkingScan = false;
+  var codeTimer;
   var expiryTimer;
   var statusTimer;
   var previousState = "";
@@ -703,6 +705,7 @@ export const weixinControls = `function mountWeixin(sequence) {
     }).catch(problem);
   }
   function reset() {
+    clearTimeout(codeTimer);
     clearTimeout(expiryTimer);
     clearTimeout(statusTimer);
     qr = null;
@@ -716,6 +719,19 @@ export const weixinControls = `function mountWeixin(sequence) {
     call("GET", endpoint).then(function (connection) {
       if (!active() || qr || busy) return;
       var state = connection.status;
+      // A missing poll reply is not a request to repeat a pairing. Only
+      // report the current channel state, not which scan made it active.
+      if (checkingScan) {
+        if (state === "connected") {
+          checkingScan = false;
+          bar("已核对当前微信连接，无需重复扫码。", false);
+        } else if (state === "checking" || state === "retrying") {
+          bar("正在核对微信连接，请勿重复扫码。", false);
+        } else {
+          checkingScan = false;
+          bar("本次扫码结果未确认，请先核对当前连接状态。", true);
+        }
+      }
       var conversation = connection.conversation;
       var displayState = state + ":" + Boolean(conversation && conversation.enabled) + ":" + Boolean(connection.can_reconnect);
       if (displayState !== previousState) {
@@ -769,7 +785,8 @@ export const weixinControls = `function mountWeixin(sequence) {
       if (!active()) return;
       panel.innerHTML = '<p role="status">无法读取连接状态。</p><button type="button" class="act" id="weixin-refresh">刷新</button>';
       $("weixin-refresh").onclick = reset;
-      problem(e);
+      if (checkingScan) bar("暂时无法核实微信连接，请刷新状态，勿重复扫码。", true);
+      else problem(e);
     });
   }
   function disconnect() {
@@ -794,10 +811,13 @@ export const weixinControls = `function mountWeixin(sequence) {
     if (busy) return;
     busy = true;
     clearTimeout(statusTimer);
+    checkingScan = false;
+    bar("正在准备微信扫码…", false);
     $(reconnect ? "weixin-reconnect" : "weixin-begin").disabled = true;
     call("POST", endpoint + (reconnect ? "/reconnect" : "/begin"), {}).then(function (attempt) {
       if (!active()) return;
       qr = attempt.attempt_id;
+      bar("请只在本页完成微信配对。", false);
       panel.innerHTML = '<p id="weixin-scan-state" role="status"></p>' +
         (reconnect ? '<p>请用原微信账号扫码，只恢复原机器人。扫码后需核对连接，未成功时请保留原配置。</p>' : replyOnPairing ? pairingNotice : '') +
         '<canvas id="weixin-qr" role="img" aria-label="微信绑定二维码"></canvas>' +
@@ -807,6 +827,7 @@ export const weixinControls = `function mountWeixin(sequence) {
       drawQr(attempt.qr_rows);
       $("weixin-verify").onsubmit = function (e) {
         e.preventDefault();
+        if (!active() || qr !== attempt.attempt_id || $("weixin-submit-code").disabled) return;
         var code = $("weixin-code").value;
         $("weixin-code").value = "";
         poll(code);
@@ -817,7 +838,15 @@ export const weixinControls = `function mountWeixin(sequence) {
         qr = null;
         clearTimeout(expiryTimer);
         panel.innerHTML = '<p role="status">正在取消扫码…</p>';
-        call("POST", endpoint + "/cancel", { attempt_id: id }).catch(problem).finally(reset);
+        call("POST", endpoint + "/cancel", { attempt_id: id }).then(function (result) {
+          if (!active()) return;
+          if (result.status !== "cancelled") throw Error();
+          bar("已取消本次扫码。", false);
+        }).catch(function () {
+          if (!active()) return;
+          checkingScan = true;
+          bar("取消结果未确认，正在核对微信连接。", false);
+        }).finally(reset);
       };
       expiryTimer = setTimeout(function () {
         if (active() && qr === attempt.attempt_id) { bar("微信二维码已过期，请重新生成。", true); reset(); }
@@ -834,7 +863,15 @@ export const weixinControls = `function mountWeixin(sequence) {
       state === "scanned" ? "已扫码，请在手机微信上确认。" : "请使用手机微信扫一扫。";
     $("weixin-verify").hidden = !needsCode;
     var id = qr;
-    if (!needsCode) setTimeout(function () { if (qr === id) poll(); }, 1600);
+    // Respect the same server poll interval for an immediately entered code.
+    // Never queue the code itself, including on cancellation or page changes.
+    if (needsCode) {
+      $("weixin-submit-code").disabled = true;
+      clearTimeout(codeTimer);
+      codeTimer = setTimeout(function () {
+        if (active() && id === qr) $("weixin-submit-code").disabled = false;
+      }, 1600);
+    } else setTimeout(function () { if (active() && qr === id) poll(); }, 1600);
   }
   function poll(code) {
     if (!active() || !qr) return;
@@ -848,6 +885,7 @@ export const weixinControls = `function mountWeixin(sequence) {
       if (!active() || qr !== id) return;
       $("weixin-submit-code").disabled = false;
       if (result.status === "confirmed") {
+        checkingScan = true;
         reset();
       } else if (result.status === "expired" || result.status === "verify_code_blocked" || result.status === "binded_redirect") {
         var messages = {
@@ -863,9 +901,12 @@ export const weixinControls = `function mountWeixin(sequence) {
       }
     }).catch(function (e) {
       if (!active() || qr !== id) return;
-      problem(e);
-      if (body.verify_code) $("weixin-submit-code").disabled = false;
-      else reset();
+      // Wrong account, expired attempt or unknown outcome: close the stale
+      // QR and re-read over GET. Never repost a code on a lost response.
+      checkingScan = !e.status || e.status >= 500;
+      if (checkingScan) bar("正在核对微信连接，请勿重复扫码。", false);
+      else problem(e);
+      reset();
     });
   }
   if (!WEIXIN_ONLY) {
