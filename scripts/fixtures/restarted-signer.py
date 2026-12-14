@@ -1,6 +1,6 @@
 # Copyright 2026 harrylabsj
 # SPDX-License-Identifier: Apache-2.0
-"""Disposable supervisor for local verification only. No deployed application."""
+"""Lose one local reply, then recover through the packaged Catalog pair launcher."""
 import json
 import os
 import select
@@ -80,15 +80,26 @@ try:
             service.wait(timeout=4)
         assert {"event":"worker_failed"} in finish(scan, 1)
     time.sleep(1.1)
-    # Fresh pair: connect directly, without a relay or in-memory signature.
+    # Recovery must go through the Catalog command, not a second test
+    # implementation of child selection, channel setup or result delivery.
     with ExitStack() as stack:
-        client, server = socket.socketpair()
-        service = signer(stack, server)
-        scan = worker(stack, client)
-        assert {"event":"opening_scan", "issued":1} in finish(scan, 0)
-        assert finish(service, 0) == [{"event":"signer_replayed"}]
+        reader, writer = os.pipe()
+        try:
+            with os.fdopen(writer, "wb") as pipe:
+                pair = launch(stack, "pair", ["--key-fd", str(reader), "--state-dir", str(state), "--once"],
+                              (reader,))
+                pipe.write(memoryview(key)[:32])
+        finally:
+            os.close(reader)
+        events = finish(pair, 0)
+        assert events[:2] == [{"event":"signer_ready"}, {"event":"opening_worker_ready"}]
+        assert events[-1] == {"event":"opening_pair_stopped"}
+        assert [e for e in events if e["event"].startswith("signer_")] == [
+            {"event":"signer_ready"}, {"event":"signer_replayed"},
+        ]
+        assert [e for e in events if e["event"] == "opening_scan"] == [{"event":"opening_scan", "issued":1}]
 finally:
     key[:] = bytes(len(key))
 print(json.dumps({"signer_starts":2, "signer_requests":2, "external_signatures":1,
                   "original_signature_recovered":True, "signer_restarted":True,
-                  "worker_signer_direct_channel":True}))
+                  "worker_signer_direct_channel":True, "catalog_pair_recovery":True}))
