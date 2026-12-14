@@ -12,7 +12,7 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {canonicalize} from "../../dist/negotiation/jcs.js";
 
-export function testOpeningWorker({python, catalogRepo, db, issuer, host, release, key}) {
+export function testOpeningWorker({python, catalogRepo, db, issuer, host, release, key, loseSignature = false}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "kw-")));
   const socket = join(home, "issuer.sock");
   const env = {
@@ -24,6 +24,7 @@ export function testOpeningWorker({python, catalogRepo, db, issuer, host, releas
   };
   const records = [];
   let worker, closed, error, signatures = 0, starts = 0;
+  let original, reply, requests = 0;
   const signer = createServer(connection => {
     connection.on("error", () => {});
     connection.setTimeout(5000, () => connection.destroy());
@@ -37,8 +38,19 @@ export function testOpeningWorker({python, catalogRepo, db, issuer, host, releas
         assert.equal(proposal.approval.audience, "https://catalog.example");
         assert.deepEqual(proposal.approval.actions, ["runtime:bind","card:publish","heartbeat"]);
         assert.doesNotMatch(line, /device_code|token|password|sharecode|private-local|\.xlsx/);
-        signatures++;
-        connection.end(sign(null, Buffer.from(line), key).toString("hex") + "\n");
+        requests++;
+        if (original === undefined) {
+          original = line;
+          signatures++;
+          reply = sign(null, Buffer.from(line), key).toString("hex") + "\n";
+          if (loseSignature) {
+            // Simulate a signer which saved the result, but lost the response.
+            connection.end();
+            return;
+          }
+        }
+        if (line !== original) throw Error("original signing proposal changed");
+        connection.end(reply);
       } catch (problem) {
         error = problem;
         connection.destroy();
@@ -93,8 +105,17 @@ export function testOpeningWorker({python, catalogRepo, db, issuer, host, releas
       await stop();
       await start();
       await waitFor(data => data.event === "signer_unavailable");
+      records.length = 0;
       signer.listen(socket);
       await once(signer,"listening");
+      if (loseSignature) {
+        await waitFor(data => data.event === "signer_unavailable" && requests === 1);
+        await stop();
+        assert.equal(signatures,1);
+        await checkOwnerState();
+        await delay(1100);
+        await start();
+      }
       await waitFor(data => data.issued === 1);
       await stop();
       // A new process scanning the same DB must find nothing left to issue.
@@ -102,9 +123,11 @@ export function testOpeningWorker({python, catalogRepo, db, issuer, host, releas
       await delay(750);
       await stop();
       assert.equal(signatures,1);
-      assert.equal(starts,3);
+      assert.equal(starts,loseSignature ? 4 : 3);
+      assert.equal(requests,loseSignature ? 2 : 1);
       if (error) throw error;
-      return { worker_starts:starts, external_signatures:signatures, outage_recovered:true };
+      return { worker_starts:starts, external_signatures:signatures, outage_recovered:true,
+        ...(loseSignature ? { signer_requests:requests, original_signature_recovered:true } : {}) };
     },
     async close() {
       try {
