@@ -25,7 +25,7 @@ describe("真实双进程冷/热启动（governance 所有权）", () => {
     const childMjs = join(dir, "child.mjs");
     const CHILD_ENTRY = [
       'import { DatabaseSync } from "node:sqlite";',
-      'import { existsSync, mkdirSync, writeFileSync } from "node:fs";',
+      'import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";',
       'import { join } from "node:path";',
       'import { initializeGovernanceRuntime } from "<SRC>/merchant-core/ownership/runtime.js";',
       'import { parseGovernanceFeatureFlags } from "<SRC>/merchant-core/context-governance/feature-flags.js";',
@@ -54,7 +54,10 @@ describe("真实双进程冷/热启动（governance 所有权）", () => {
       '});',
       'const active = runtime.active;',
       'mkdirSync(resultDir, { recursive: true });',
-      'writeFileSync(join(resultDir, "child-" + ownerId + ".json"), JSON.stringify({ ownerId, active }));',
+      '// Publish only complete JSON to both the directory scan and the hot-start reader.',
+      'const result = join(resultDir, "child-" + ownerId + ".json");',
+      'writeFileSync(result + ".tmp", JSON.stringify({ ownerId, active }), { flag: "wx" });',
+      'renameSync(result + ".tmp", result);',
       'if (active) {',
       '  const deadline = Date.now() + 45000;',
       '  while (!existsSync(releaseMarker) && Date.now() < deadline) {',
