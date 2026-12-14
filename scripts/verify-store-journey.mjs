@@ -120,10 +120,12 @@ async function bridge(method, path, body, headers = {}, signedMessage) {
       headers: { "content-type": "application/json", ...headers },
     }),
   );
-  if ((await closed)[0] !== 0)
-    throw Error(
-      "Bridge failed: " + (stderr.match(/\b\w+(?:Error|Exception)\b/g)?.at(-1) ?? "transport"),
-    );
+  if ((await closed)[0] !== 0) {
+    const failure = stderr.includes("database is locked") ? "sqlite_busy" :
+      (stderr.match(/\b\w+(?:Error|Exception)\b/g)?.at(-1) ?? "transport");
+    console.error("Local bridge failure", failure);
+    throw Error("Bridge failed: " + failure);
+  }
   const result = JSON.parse(stdout.trim().split("\n").at(-1));
   events.push({ method, route: path.split("?")[0], status: result.status });
   return result;
@@ -236,7 +238,62 @@ async function interruptReview(providers, request) {
   }
 }
 
-function grant(host) {
+// The independent test provider can only observe its own reservation,
+// release, installation and public Runtime card. No intercepted enrollment
+// request, account database ID or browser consent payload is used.
+const attestor = generateKeyPairSync("ed25519");
+function installationWorker(release, payload) {
+  const result = spawnSync(python, [join(repo,"scripts/fixtures/opening-center.py")], {
+    cwd:catalogRepo, timeout:20000, encoding:"utf8",
+    env:{PATH:process.env.PATH, PYTHONPATH:catalogRepo, PYTHONDONTWRITEBYTECODE:"1", HOME:root},
+    input:JSON.stringify({
+      db:config.db, issuer:config.openingPublicKey, release,
+      host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
+      ...payload,
+    }),
+  });
+  assert.equal(result.status,0,result.stderr);
+  return result.stdout.trim();
+}
+function scanInstallations(release) {
+  return JSON.parse(installationWorker(release, {
+    mode:"scan", testSeed:Buffer.from(authority.privateKey.export({format:"jwk"}).d,"base64url").toString("hex"),
+  }));
+}
+async function recordInstallation(host, reservation) {
+  const deployment = await host.providers.verifiedDeployment();
+  assert.equal(deployment.installState,"installed");
+  assert.equal(deployment.digest,host.publications[0]);
+  assert.equal(deployment.accountScope,fixtureScope);
+  assert.equal(deployment.appId,host.app.appId);
+  assert.equal(deployment.origin,origin);
+  assert.equal(host.publications.length,1);
+  const running = read(join(artifact,"build-manifest.json"));
+  assert.equal(running.artifact_sha256,host.release.artifactSha256);
+  assert.equal(sha256(readFileSync(join(artifact,"app/cloud/bootstrap.js"))),
+    running.files.find(row=>row.path==="app/cloud/bootstrap.js").sha256);
+  const response = await local(base + "/.well-known/agent-card.json");
+  assert.equal(response.status,200);
+  const card = await response.json();
+  assert.equal(card.url,origin);
+  const now = Math.floor(Date.now()/1000);
+  const evidence = {
+    purpose:"kiwi.workbuddy-installation.v1", audience:catalog, opening_ref:reservation,
+    merchant_id:host.providers.catalogOpening.merchantId, app_id:deployment.appId,
+    deployment_id:deployment.digest.slice(7), runtime_origin:deployment.origin,
+    key_thumbprint:publicKeyThumbprint(card.securitySchemes["kiwi-signature"].publicKeyPem),
+    card_digest:contentDigest(card), generation:1, service_epoch:1,
+    inventory_scope:"account", inventory_complete:true, prior_stores:0,
+    control_verified:deployment.reused, installed:true,
+    artifact_digest:host.release.artifactSha256, running_digest:running.artifact_sha256,
+    issued_at:now, expires_at:now+240,
+  };
+  const delivery = {mode:"record",evidence,
+    signature:sign(null,Buffer.from(canonicalize(evidence)),attestor.privateKey).toString("hex")};
+  for (let n=0;n<2;n++) assert.equal(installationWorker(host.release.artifactSha256,delivery),"recorded");
+  console.log("PASS signed installation recorded twice without a device identifier or an issuer private key");
+}
+function grant() {
   assert.ok(device && observedCard && opening);
   assert.equal(device.body.binding.runtime_origin, opening.origin);
   assert.equal(device.body.public_preview.name, shop);
@@ -275,42 +332,6 @@ function grant(host) {
       card_digest: approval.card_digest,
     }),
   );
-  if (managed) {
-    const attestor = generateKeyPairSync("ed25519");
-    const deployment = host.deployed;
-    assert.equal(deployment.installState, "installed");
-    assert.equal(deployment.digest, host.publications[0]);
-    assert.equal(deployment.accountScope, fixtureScope);
-    assert.equal(deployment.appId, approval.app_id);
-    assert.equal(deployment.origin, approval.runtime_origin);
-    const running = read(join(artifact, "build-manifest.json"));
-    assert.equal(running.artifact_sha256, host.release.artifactSha256);
-    assert.equal(sha256(readFileSync(join(artifact, "app/cloud/bootstrap.js"))),
-      running.files.find(row => row.path === "app/cloud/bootstrap.js").sha256);
-    const evidence = {
-      ...approval, purpose: "kiwi.workbuddy-deployment.v1", opening_id: confirmed.opening_id,
-      intent_digest: confirmed.intent_digest, deployment_id: deployment.digest.slice(7),
-      inventory_scope: "account", inventory_complete: true, prior_stores: 0,
-      control_verified: deployment.reused, installed: true,
-      artifact_digest: host.release.artifactSha256, running_digest: running.artifact_sha256,
-    };
-    delete evidence.actions;
-    const worker = spawnSync(python, [join(repo, "scripts/fixtures/opening-center.py")], {
-      cwd: catalogRepo, timeout: 20000, encoding: "utf8",
-      env: {PATH:process.env.PATH, PYTHONPATH:catalogRepo, PYTHONDONTWRITEBYTECODE:"1", HOME:root},
-      input: JSON.stringify({
-        evidence, release:host.release.artifactSha256, db:config.db, issuer:config.openingPublicKey,
-        host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
-        testSeed:Buffer.from(authority.privateKey.export({format:"jwk"}).d,"base64url").toString("hex"),
-        signature:sign(null,Buffer.from(canonicalize(evidence)),attestor.privateKey).toString("hex"),
-      }),
-    });
-    assert.equal(worker.status, 0, worker.stderr);
-    assert.equal(worker.stdout.trim(), "issued");
-    assert.equal(existsSync(join(config.openingDir, device.id + ".json")), false);
-    console.log("PASS Catalog authorized the actual local Runtime enrollment using isolated host evidence");
-    return;
-  }
   const signature = sign(null, Buffer.from(canonicalize(approval)), authority.privateKey).toString(
     "hex",
   );
@@ -350,7 +371,7 @@ async function forward(input, init = {}) {
     if (selfReads === 1 && process.argv.includes("--cold-start"))
       return new Response(null, { status: 503 });
     const response = await fetch(base + url.pathname, init);
-    observedCard = await response.clone().json();
+    if (!managed) observedCard = await response.clone().json();
     return response;
   }
   assert.equal(url.origin, catalog);
@@ -386,7 +407,7 @@ async function forward(input, init = {}) {
   );
   if (url.pathname === "/v1/enrollments/device/opening-status") {
     assert.deepEqual(Object.keys(body), ["enrollment_id"]);
-    assert.equal(body.enrollment_id, device.id);
+    if (!managed) assert.equal(body.enrollment_id, device.id);
     if (canceled && loseDecision && !decisionRestored && result.status === 200) {
       assert.equal(JSON.parse(result.text).opening_status, "canceled");
       decisionLost = true;
@@ -401,7 +422,7 @@ async function forward(input, init = {}) {
   if (changePublicCardForTest && method === "GET" && url.pathname.endsWith("/agent-card.json")) {
     return Response.json({ ...JSON.parse(result.text), name:"unrelated-shop" });
   }
-  if (url.pathname === "/v1/enrollments/device" && result.status < 300) {
+  if (!managed && url.pathname === "/v1/enrollments/device" && result.status < 300) {
     assert.ok(!device, "duplicate enrollment");
     device = { id: JSON.parse(result.text).enrollment_id, body };
   }
@@ -1255,6 +1276,7 @@ async function run() {
     assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
     console.log("PASS preflight completed before simulated application reservation or desktop writes");
   }
+  const receiptAfterDevice = process.argv.includes("--device-first");
   const host = await hostFixture(root, origin,
     stagedProgram ? () => stagedProgram : developmentProgram, providers);
   if (process.argv.includes("--recovery-proof")) {
@@ -1386,6 +1408,12 @@ async function run() {
       for (const key of ["storage", "identity", "policy"])
         assert.equal(readiness.checks[key].ok, true);
       host.deployed.installState = "installed";
+      if (managed && !receiptAfterDevice) {
+        await recordInstallation(host, reservedRef);
+        assert.deepEqual(scanInstallations(host.release.artifactSha256), {next:0,awaiting_device:1});
+        assert.equal(counts().device,0);
+        console.log("PASS no early authorization before signed device enrollment");
+      }
       if (installedReport) installedReport.empty_store_before_first_listing = true;
     } catch (error) {
       startupFailure = error;
@@ -1675,7 +1703,12 @@ async function run() {
   const replaced = process.argv.includes("--replace-file");
   if (replaced)
     writeFileSync(workbook, singleSheetXlsx("另一份", "<worksheet><sheetData/></worksheet>"));
-  await later(() => !!device, 22000);
+  await later(() => managed ? counts().device > 0 : !!device, 22000);
+  if (managed) {
+    assert.equal(device, undefined);
+    assert.equal(observedCard, undefined);
+    assert.equal(counts().device, 1);
+  }
   if (process.argv.includes("--cold-start")) assert.ok(selfReads >= 2);
   assert.equal(counts().binding, 0);
   if (process.argv.includes("--restart")) {
@@ -1697,7 +1730,16 @@ async function run() {
     assert.equal(pending.opening_decision, "pending");
     assert.deepEqual(counts(), {device:1, binding:0, card:0, listing:0});
   }
-  grant(host);
+  if (managed) {
+    const release = host.release.artifactSha256;
+    if (receiptAfterDevice) {
+      assert.deepEqual(scanInstallations(release),{next:0});
+      await recordInstallation(host,reservedRef);
+    }
+    assert.deepEqual(scanInstallations(release),{next:0,issued:1});
+    assert.deepEqual(scanInstallations(release),{next:0});
+    console.log("PASS independent Catalog worker matched one original device and issued once after restart");
+  } else grant();
   if (cancelBeforePublish) {
     await later(() => canceled && events.some((event) => event.route.endsWith("/publish") && event.status >= 400));
     const checkHeld = async (outcome, lost = false) => {
@@ -1735,6 +1777,8 @@ async function run() {
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
     console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
+      ...(managed ? {independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
+        no_captured_device:true, review_process_restarted:resumeReview} : {}),
       published:false, restarted:true, store_products:0, decision_lost:decisionLost,
       original_decision_recovered:true, readonly_pending:true, readonly_canceled:true, ...counts()}));
     return;
@@ -2560,7 +2604,7 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
-      ...(managed ? {catalog_center:true, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(managed ? {catalog_center:true, independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       one_call: !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
