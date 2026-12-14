@@ -14,7 +14,7 @@ function fixture(managed = false, opening = "legacy"): { root: string; out: stri
   roots.push(root);
   const pkg = path.join(root, "package");
   const out = path.join(root, "deploy");
-  const cloudSample = path.join(pkg, "app", "cloud-sample");
+  const cloudSample = path.join(pkg, "cloud-sample");
   const app = path.join(pkg, "app", "cloud");
   const contracts = path.join(pkg, "contracts");
   const nodeModules = path.join(pkg, "node_modules");
@@ -285,6 +285,15 @@ describe("merchant cloud package prepare", () => {
     const loaded=loadCloudConfig({PORT:"8080"},{artifactRoot:out});
     expect(loaded.workbuddyOpening).toEqual(config.workbuddy_opening);
     expect(config.workbuddy_entry).toBe("conversation");
+    const manifest = JSON.parse(readFileSync(path.join(root, "build-manifest.json"), "utf8"));
+    for (const file of manifest.files as Array<{path: string; sha256: string}>) {
+      if (!file.path.startsWith("app/")) continue;
+      const bytes = readFileSync(path.join(out, file.path));
+      expect("sha256:" + createHash("sha256").update(bytes).digest("hex")).toBe(file.sha256);
+    }
+    for (const file of ["cloud-sample", "app/cloud-sample", "pilot/products.json"]) {
+      expect(existsSync(path.join(out, file))).toBe(false);
+    }
     expect(loaded.conversationEntry).toBe(true);
     const configFile=path.join(out,"cloud.config.json");
     writeFileSync(configFile,JSON.stringify({...config,workbuddy_opening:undefined}));
@@ -455,6 +464,9 @@ describe("merchant cloud package prepare", () => {
     expect(profile).toContain('name: "Kiwi A2A Merchant"');
     const config = JSON.parse(readFileSync(path.join(sampleOut, "cloud.config.json"), "utf8"));
     expect(config.merchant_name_needs_update).toBe(true);
+    expect(existsSync(path.join(sampleOut, "cloud-sample"))).toBe(false);
+    const table = JSON.parse(readFileSync(path.join(sampleOut, "pilot", "products.json"), "utf8"));
+    expect(table.products[0]).toMatchObject({ sku: "smoke-sku-1", test: true });
     // 非 sample 部署缺省名保持占位口径，样例名不外溢。
     const plain = run(root, path.join(path.dirname(out), "deploy-plain"));
     expect(plain.status).toBe(0);
