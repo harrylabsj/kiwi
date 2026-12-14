@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { checkPublicationRollback } from "../../dist/cloud/publication-review.js";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -17,6 +17,7 @@ import { verifyAuthorizedWorkbook } from "./authorized-workbook.mjs";
 
 export async function verifyUpgradedWorkbook({
   archive,
+  roundTrip = false,
   root,
   state,
   origin,
@@ -44,9 +45,15 @@ export async function verifyUpgradedWorkbook({
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   const request = (path, options) => local(base + path, options);
   const table = () => read(productFile);
+  // Provision the test owner independently of both the program and the merchant data.
+  const deviceFile = join(realpathSync(program), "isolated-owner-registration.json");
   let instance;
-  async function boot(legacy = false) {
+  async function stop() {
     await instance?.close();
+    instance = undefined;
+  }
+  async function boot(legacy = false, pilot = false, restored) {
+    await stop();
     const { bootstrapCloudRuntime } = legacy
       ? await load("cloud/bootstrap")
       : await import("../../dist/cloud/bootstrap.js");
@@ -56,12 +63,14 @@ export async function verifyUpgradedWorkbook({
         PORT: String(port),
         KIWI_CLOUD_BIND_HOST: "127.0.0.1",
         KIWI_CLOUD_PUBLIC_ORIGIN: origin,
-        KIWI_CLOUD_DATA_DIR: state,
-        KIWI_CLOUD_PROFILE: profile,
-        KIWI_CLOUD_PRODUCTS_FILE: productFile,
+        KIWI_CLOUD_DATA_DIR: restored?.state ?? state,
+        KIWI_CLOUD_PROFILE: restored?.profile ?? profile,
+        KIWI_CLOUD_PRODUCTS_FILE: restored ? join(restored.state,"products.json") : productFile,
         KIWI_CLOUD_A2A_AUTH: "signature",
         KIWI_CATALOG_URL: catalog,
         KIWI_TEST_COMMERCE_TOKEN: "fixture",
+        ...(roundTrip && !legacy ? {KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE:deviceFile} : {}),
+        ...(pilot ? {KIWI_WORKBUDDY_CHAT_PILOT_OWNER:owner} : {}),
         ...(legacy
           ? {}
           : { KIWI_WORKBUDDY_EXCEL_PUBLISH: "1", KIWI_WORKBUDDY_ACTIVITY_RECORD: "1" }),
@@ -279,7 +288,13 @@ export async function verifyUpgradedWorkbook({
     assert.deepEqual(prices, [1275, 2550, 1840]);
     assert.deepEqual(pending(id), approval);
     assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 3 });
+    const cutover = roundTrip ? await (await import("./legacy-cutover.mjs")).legacyCutover({
+      state, root, origin, owner, actor, deviceFile, id, approval, pending, old, baseline, profile,
+      status, ownerAccount, args, env, request, login, boot, stop, counts, table, oldListings, before,
+      verifyBuyer, verifyOriginalEndpoint,
+    }) : undefined;
     return {
+      ...(cutover ? {cutover} : {}),
       history,
       original_projection: discoveryOnly ? "discovery" : "full",
       offline_publication_check: "clear",
