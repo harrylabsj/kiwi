@@ -208,6 +208,10 @@ export async function evaluateChatPilot(input: Options) {
       )
         return "pending_approval";
       if (
+        // readPending() excludes approved commands. A restart can leave
+        // one between the decision and execution, even without an outbox.
+        db.prepare("SELECT 1 FROM action_candidates WHERE principal_id=? AND status='approved' LIMIT 1")
+          .get(principal) ||
         db
           .prepare(
             "SELECT 1 FROM merchant_management_operations WHERE merchant_id=? AND status IN ('accepted','running','unknown') LIMIT 1",

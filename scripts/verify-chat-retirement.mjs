@@ -2,9 +2,11 @@
 // deploy or read a real shop. The original and candidate use one disposable store.
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import assert from "node:assert/strict";
+import { migrationDigest, VERIFY_MIGRATION } from "../dist/mcp/migration-input.js";
 import { verifyConversationEntry } from "./fixtures/conversation-entry.mjs";
 import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
 import { supportsDeviceAuthority, readDevicePin } from "../dist/cloud/device-continuity.js";
+import { checkApprovalRollback } from "../dist/cloud/managed-upgrade/approval-check.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
@@ -1240,6 +1242,87 @@ async function rehearse() {
     assert.equal((await mode(granted)).pilot_status,"desktop_read_required");
   }
   console.log("PASS same-revision card change and unavailable publication held, original proof required again");
+  // Simulate an old process stopping after approval and before claiming
+  // execution. There is no pending decision, outbox or operation to count.
+  await checkRead();
+  await stop();
+  const beforeApproval = digest(productFile);
+  const withApprovals = (run) => {
+    const db = new DatabaseSync(join(data, "state.sqlite"));
+    try {
+      return run(new WriteApprovalCandidateStore({ db, principalId: actor, now }));
+    } finally {
+      db.close();
+    }
+  };
+  const interruptedDecision = withApprovals((store) => {
+    const candidate = store.create({
+      tool: "draft_product_change", risk: "write_catalog",
+      arguments: { sku: "SKU-1", changes: { title: "不应自动改写" } },
+      preconditions: { sku: "SKU-1", title: "演练商品1" },
+      expires_at: new Date(Date.now() + 1800000).toISOString(),
+    });
+    return store.markApproved(candidate.candidate_id);
+  });
+  assert.equal(checkApprovalRollback(data), "in_flight");
+  await boot(root, pilot);
+  const approvalHold = await mode(granted);
+  assert.equal(approvalHold.entry_mode, "legacy");
+  assert.equal(approvalHold.pilot_status, "pending_reconciliation");
+  await stop();
+  assert.equal(digest(productFile), beforeApproval);
+  withApprovals((store) => {
+    assert.deepEqual(store.get(interruptedDecision.candidate_id), interruptedDecision);
+    assert.equal(store.executionWasClaimed(interruptedDecision.candidate_id), false);
+    // Resolve only this synthetic fixture while the test Runtime is stopped.
+    store.supersede(interruptedDecision.candidate_id);
+  });
+  assert.equal(checkApprovalRollback(data), "clear");
+  await boot(root, pilot);
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  console.log("PASS approved but unclaimed legacy command held admission and rollback without execution");
+  // A newer check supersedes the previous pass even if it never finishes,
+  // or the inventory changes and then returns to its earlier value.
+  for (const interrupted of [true, false]) {
+    await checkRead();
+    const desktop = await adapter(granted);
+    const list = async (migration) => {
+      const result = await desktop.callTool("kiwi_merchant_list_products", {
+        cursor: "0", limit: interrupted ? 1 : 2, ...(migration ? { migration: true } : {}),
+      });
+      assert.ok(!result.isError && result.structuredContent?.total === 2);
+      return result.structuredContent;
+    };
+    const proofPath = join(data, "workbuddy-migration-check.json");
+    const before = readFileSync(proofPath);
+    await list(false);
+    assert.deepEqual(readFileSync(proofPath), before);
+    const page = await list(true);
+    if (interrupted) {
+      assert.equal(page.next_cursor, "1");
+      assert.equal(page.migration_ticket, undefined);
+    } else {
+      assert.match(page.migration_ticket, /^[a-f0-9]{64}$/);
+      const original = readFileSync(productFile);
+      const changed = read(productFile);
+      changed.products[0].stock += 1;
+      try {
+        save(productFile, changed);
+        const rejected = await desktop.callTool(VERIFY_MIGRATION, {
+          binding_ref: untested.binding_ref, count: 2, ticket: page.migration_ticket,
+          digest: migrationDigest(untested.binding_ref, page.items),
+        });
+        assert.deepEqual(rejected.structuredContent, { status: "unverified", code: "CHECK_ORIGINAL_STORE" });
+      } finally {
+        writeFileSync(productFile, original);
+      }
+    }
+    await boot(root, pilot);
+    const restored = await mode(granted);
+    assert.equal(restored.entry_mode, "legacy");
+    assert.equal(restored.pilot_status, "desktop_read_required");
+  }
+  console.log("PASS unfinished and changed desktop rechecks retired the previous pass, ordinary reads preserved it");
   await checkRead();
   await stop();
   const previousTable = readFileSync(productFile);
@@ -1898,6 +1981,8 @@ async function rehearse() {
       legacy_header_restored: true,
       required_desktop_grant: true,
       desktop_product_readback: true,
+      approved_command_held: true,
+      desktop_recheck: { partial_held: true, restored_stock_held: true, ordinary_read_preserved: true },
       self_reported_client_insufficient: true,
       stale_stock_blocked: true,
       rechecked_after_rollback: true,
