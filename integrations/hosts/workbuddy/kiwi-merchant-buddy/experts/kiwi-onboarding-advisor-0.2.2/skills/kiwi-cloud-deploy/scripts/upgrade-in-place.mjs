@@ -2,6 +2,8 @@
 /** Prepare or reconcile one existing WorkBuddy application in its verified workspace. */
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
 import { deploymentPlan, hashFile } from "./deployment-files.mjs";
 import { locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
@@ -23,7 +25,7 @@ function parse(argv) {
   if (args.includes("--publish-dir")) throw new Error("OPEN_BOUND_WORKSPACE");
   const values = {};
   const fields = ["--workspace", "--app-id", "--origin", ...ACTIONS[action]];
-  if (action === "reconcile") fields.push("--staged", "--installed");
+  if (action === "reconcile") fields.push("--staged", "--installed", "--before-store", "--after-store");
   while (args.length) {
     const key = args.shift();
     if (action === "prepare" && key === "--dry-run" && !values[key]) { values[key] = true; continue; }
@@ -33,9 +35,12 @@ function parse(argv) {
     values[key] = args.shift();
   }
   if (["--app-id", "--origin", ...ACTIONS[action]].some(key => !values[key])) throw new Error("UPGRADE_ARGUMENT_REQUIRED");
-  if (action === "reconcile" && (Object.hasOwn(values, "--staged") || Object.hasOwn(values, "--installed")) &&
-      (!values["--staged"] || !values["--installed"])) {
-    throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+  if (action === "reconcile") {
+    for (const [a, b] of [["--staged", "--installed"], ["--before-store", "--after-store"]]) {
+      if ((Object.hasOwn(values, a) || Object.hasOwn(values, b)) && (!values[a] || !values[b])) {
+        throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+      }
+    }
   }
   return { action, values, workspace: values["--workspace"] ?? process.cwd(), appId: values["--app-id"], origin: values["--origin"] };
 }
@@ -181,6 +186,30 @@ function programCheck(row, item, values) {
   return "installed_copy";
 }
 
+// Optional local comparison on the authorized host. Do not move private
+// snapshots to a desktop just to populate a platform observation.
+function historyCheck(row, item, values) {
+  if (!values["--before-store"]) return item.data_verified ? "operator_only" : "not_checked";
+  const profile = path.join(row.directory, "pilot", "merchant.yaml");
+  checkIdentity(row);
+  const script = fileURLToPath(new URL("./check_store_history.py", import.meta.url));
+  const result = spawnSync("python3", ["-I", "-B", script, values["--before-store"], values["--after-store"], profile], {
+    encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 120000, maxBuffer: 4096,
+  });
+  let report;
+  try { report = JSON.parse(result.stdout); } catch { throw new Error("STORE_HISTORY_UNVERIFIED"); }
+  if (result.status !== 0 || report?.status !== "matched") {
+    const reason = report?.reason;
+    if (["products_changed", "orders_changed", "approvals_changed", "operations_changed",
+      "identity_changed", "identity_unverified", "database_not_settled"].includes(reason)) {
+      throw new Error("STORE_" + reason.toUpperCase());
+    }
+    throw new Error("STORE_HISTORY_UNVERIFIED");
+  }
+  checkIdentity(row);
+  return "matched";
+}
+
 function observationState(row, values) {
   const file = values["--observation"];
   const st = lstatSync(file);
@@ -188,14 +217,25 @@ function observationState(row, values) {
   const item = JSON.parse(readFileSync(file, "utf8"));
   if (item.operation_id !== row.id || item.app_id !== row.app_id || item.origin !== row.origin ||
       typeof item.receipt_ref !== "string" || !/^[A-Za-z0-9._:-]{1,160}$/.test(item.receipt_ref) ||
-      (row.state === "validation_pending" && item.receipt_ref !== row.receipt_ref)) throw new Error("PLATFORM_OBSERVATION_MISMATCH");
+      (row.state !== "submission_reserved" && item.receipt_ref !== row.receipt_ref)) throw new Error("PLATFORM_OBSERVATION_MISMATCH");
   // A local note cannot authorize a second upload after a missing response.
   if (item.outcome === "not_accepted" && row.state === "submission_reserved") return ["submission_reserved", item.receipt_ref];
   if (item.outcome !== "published" || item.runtime_version !== row.target_version ||
       typeof item.ready !== "boolean" || typeof item.data_verified !== "boolean") throw new Error("PLATFORM_OBSERVATION_INCOMPLETE");
   const program = programCheck(row, item, values);
+  if (row.state === "history_pending" && !values["--before-store"]) throw new Error("STORE_HISTORY_REQUIRED");
+  let history;
+  try {
+    history = historyCheck(row, item, values);
+  } catch (error) {
+    // Commit the hold with its original receipt. A subsequent invocation
+    // must not simply omit the copies after a discrepancy or an interrupted read.
+    const code = /^STORE_[A-Z_]+$/.test(error.message) ? error.message : "STORE_HISTORY_UNVERIFIED";
+    return ["history_pending", item.receipt_ref, program, "required", code];
+  }
   const complete = item.ready && item.data_verified && program !== "missing";
-  return [complete ? "observed_complete" : "validation_pending", item.receipt_ref, program];
+  const pending = history === "matched" ? "history_pending" : "validation_pending";
+  return [complete ? "observed_complete" : pending, item.receipt_ref, program, history];
 }
 
 function operation(request) {
@@ -230,10 +270,11 @@ function operation(request) {
         break;
       }
       case "reconcile": {
-        if (!["submission_reserved", "validation_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
-        const [next, ref, program] = observationState(row, v);
-        setState(db, row, next, ref);
-        return { ...summary(lastOperation(db, target)), ...(program ? { program_check: program } : {}) };
+        if (!["submission_reserved", "validation_pending", "history_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
+        const [next, ref, program, history, code] = observationState(row, v);
+        setState(db, row, next, ref, { program, history });
+        if (code) return { status: "hold", code, history_check: history };
+        return { ...summary(lastOperation(db, target)), ...(program ? { program_check: program, history_check: history } : {}) };
       }
     }
     return summary(lastOperation(db, target));

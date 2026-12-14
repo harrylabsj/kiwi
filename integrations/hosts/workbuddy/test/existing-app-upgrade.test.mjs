@@ -7,6 +7,11 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { DatabaseSync } from "node:sqlite";
+import { migrateMemorySchema } from "../../../../dist/agent/memory/schema.js";
+import { openMerchantOperationsFacade } from "../../../../dist/merchant-core/ops/facade.js";
+import { WorkbenchConfirmationStore } from "../../../../dist/http/merchant-management/webauthn-confirmation.js";
+import { WorkbenchReconciliationStore } from "../../../../dist/http/merchant-management/reconciliation-worker.js";
 
 const runAsync = promisify(execFile);
 const host = fileURLToPath(new URL("../", import.meta.url));
@@ -161,8 +166,9 @@ test("concurrent preparation joins one operation, and a lost publication respons
   assert.equal(run(reconcile).status, "observed_complete");
 });
 
-function submittedUpgrade() {
+function submittedUpgrade(withHistory = false) {
   const f = fixture();
+  if (withHistory) write(f.live, "pilot/merchant.yaml", "owner_id: fixture-shop\nagent_id: original-shop\n");
   const row = run(f.prep);
   const op = [...f.target, "--operation", row.operation_id];
   const claim = ["claim-publish", ...op, "--staged", f.stage];
@@ -194,6 +200,9 @@ test("upgrade receipts cannot finish from version and readiness alone or reuse a
   const verified = f.reconcile({ running_digest: f.digest });
   assert.equal(verified.status, "observed_complete");
   assert.equal(verified.program_check, "observed_digest");
+  assert.equal(verified.history_check, "operator_only");
+  assert.equal(f.status().history_check, "operator_only");
+  assert.equal(f.status().program_check, "observed_digest");
 });
 
 test("upgrade receipts compare the independent program copy and original shop identity without modifying them", () => {
@@ -228,6 +237,86 @@ test("upgrade receipts compare the independent program copy and original shop id
   assert.deepEqual(inventory(f.live), source);
   assert.deepEqual(inventory(installed), observed);
   assert.deepEqual(inventory(f.stage), staged);
+});
+
+function historyFixture() {
+  const f = submittedUpgrade(true);
+  const before = path.join(realpathSync(f.dir), "before"), after = path.join(realpathSync(f.dir), "after");
+  mkdirSync(before, { mode: 0o700 });
+  write(before, "merchant-identity.json", { owner_id: "fixture-shop", agent_id: "original-shop" });
+  write(before, "products.json", { runtime_owner_id: "fixture-shop", products: [{ sku: "private-sku", price: 10 }] });
+  const db = new DatabaseSync(path.join(before, "state.sqlite"));
+  const now = () => "2026-12-14T12:00:00.000Z";
+  try {
+    migrateMemorySchema(db);
+    db.prepare("INSERT INTO principals(principal_id,owner_id,role,created_at,updated_at) VALUES(?,?,'merchant',?,?)")
+      .run("original-shop", "fixture-shop", now(), now());
+    new WorkbenchConfirmationStore({ db, now });
+    new WorkbenchReconciliationStore({ db, now });
+    const ops = openMerchantOperationsFacade({ db, now, merchantId: "fixture-shop" });
+    ops.recordManualOrder({ source_namespace: "test", source_account_id: "fixture", external_order_id: "private-order",
+      reported_by: "original-shop", observed_at: now(), currency: "CNY", total_minor: 1000,
+      lines: [{ line_id: "line", sku: "private-sku", quantity: 1, amount_minor: 1000 }] });
+  } finally { db.close(); }
+  for (const file of readdirSync(before)) chmodSync(path.join(before, file), 0o600);
+  cpSync(before, after, { recursive: true });
+  chmodSync(after, 0o700);
+  assert.equal(existsSync(path.join(packs.skill, "scripts/check_store_history.py")), true);
+  const compare = (ok, fields = {}, destination = after) =>
+    f.reconcile({ running_digest: f.digest, ...fields }, ok, ["--before-store", before, "--after-store", destination]);
+  return { ...f, before, after, compare };
+}
+
+test("history comparison cannot be dropped after a discrepancy, including across CLI restarts", () => {
+  const f = historyFixture();
+  const original = inventory(f.before), file = path.join(f.after, "state.sqlite");
+  const db = new DatabaseSync(file);
+  try { db.exec("UPDATE order_lines_v2 SET amount_minor=1001"); } finally { db.close(); }
+  const changed = inventory(f.after);
+  const result = f.compare(false);
+  assert.equal(result.code, "STORE_ORDERS_CHANGED");
+  assert.doesNotMatch(JSON.stringify(result), /private-sku|private-order|state.sqlite|1001/);
+  assert.deepEqual(inventory(f.after), changed);
+  assert.deepEqual(inventory(f.before), original);
+  assert.equal(f.status().status, "validation_pending");
+  assert.equal(f.status().history_check, "required");
+  assert.equal(f.reconcile({ running_digest: f.digest }, false).code, "STORE_HISTORY_REQUIRED");
+  assert.equal(f.compare(false, { receipt_ref: "different" }).code, "PLATFORM_OBSERVATION_MISMATCH");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  cpSync(path.join(f.before, "state.sqlite"), file);
+  const held = f.compare(true, { data_verified: false });
+  assert.equal(held.status, "validation_pending");
+  assert.equal(held.history_check, "matched");
+  const completed = f.compare(true);
+  assert.equal(completed.history_check, "matched");
+  assert.equal(completed.status, "observed_complete");
+  assert.equal(f.status().history_check, "matched");
+  assert.deepEqual(inventory(f.after), original);
+  const legacy = new DatabaseSync(path.join(f.workspace, ".kiwi-upgrades", "operations.sqlite"));
+  try { legacy.exec("ALTER TABLE upgrade_checks RENAME TO previous_checks"); } finally { legacy.close(); }
+  assert.equal(f.status().status, "observed_complete");
+  assert.equal(f.status().history_check, "unrecorded");
+  assert.equal(f.status().program_check, "unrecorded");
+});
+
+test("history comparison requires independent, private, settled copies of this shop", () => {
+  const f = historyFixture();
+  assert.equal(f.compare(false, {}, f.before).code, "STORE_HISTORY_UNVERIFIED");
+  const file = path.join(f.after, "state.sqlite");
+  write(f.after, "state.sqlite-wal", "not checkpointed");
+  assert.equal(f.compare(false).code, "STORE_DATABASE_NOT_SETTLED");
+  renameSync(file + "-wal", path.join(f.dir, "removed-sidecar"));
+  chmodSync(file, 0o644);
+  assert.equal(f.compare(false).code, "STORE_HISTORY_UNVERIFIED");
+  chmodSync(file, 0o600);
+  const identity = path.join(f.after, "merchant-identity.json");
+  write(f.after, "merchant-identity.json", { owner_id: "other", agent_id: "original-shop" });
+  assert.equal(f.compare(false).code, "STORE_IDENTITY_CHANGED");
+  cpSync(identity, path.join(f.before, "merchant-identity.json"));
+  assert.equal(f.compare(false).code, "STORE_IDENTITY_UNVERIFIED");
+  renameSync(identity, path.join(f.dir, "prior-identity"));
+  symlinkSync(path.join(f.dir, "prior-identity"), identity);
+  assert.equal(f.compare(false).code, "STORE_HISTORY_UNVERIFIED");
 });
 
 test("uses a restored local binding in a different workspace and rejects changed identity before submission", () => {
