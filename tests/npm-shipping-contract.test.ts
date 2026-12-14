@@ -26,6 +26,7 @@ import {
   assertStageLock,
   inventory,
   sourceHash,
+  shippingFileArgs,
   sourceContract,
   assertSource,
   assertOfficialNpmPayload,
@@ -37,6 +38,30 @@ import {
 } from "../scripts/lib/npm-shipping.mjs";
 const root = process.cwd();
 describe("current 0.12.48 full shipping contract", () => {
+  it("preserves runtime restrictions while separating inline source from child flags", () => {
+    const flags = ["--permission", "--allow-fs-read=/tmp", "--allow-child-process", "--no-warnings"];
+    for (const input of [
+      ["--input-type=module", "-e", "probe()"],
+      ["--input-type", "module", "--eval=probe()"],
+      ["-p", "probe()"], ["--print=probe()"], ["-pe", "probe()"], ["-p", "-e", "probe()"],
+    ]) {
+      expect(shippingFileArgs([...flags, ...input])).toEqual(flags);
+    }
+    expect(shippingFileArgs(flags)).toEqual(flags);
+  });
+  it("runs the install guard as a file when invoked by an inline source check", () => {
+    // Bound the failure to one child even with the old argument forwarding.
+    const code = [
+      "if (process.env.KIWI_INLINE_CHECK_DEPTH || process.argv.length !== 1) process.exit(93);",
+      "process.env.KIWI_INLINE_CHECK_DEPTH = '1';",
+      "const { toolchain } = await import('./scripts/lib/npm-shipping.mjs');",
+      "console.log(toolchain(process.cwd()).node);",
+    ].join("\n");
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", code], {
+      cwd: root, encoding: "utf8", timeout: 15000, stdio: "pipe",
+    });
+    expect(output.trim()).toBe(process.version);
+  });
   it("keeps complete production declarations and unchanged locked versions/SRI", () => {
     const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     const staged = stagePackage(root);

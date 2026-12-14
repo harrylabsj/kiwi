@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertSource,
+  shippingFileArgs,
   assertRootReceipt,
   json,
   MAX_HOST,
@@ -111,7 +112,7 @@ for (const [name, relative, subdir, app] of [
   const probe = execFileSync(
     process.execPath,
     [
-      ...process.execArgv,
+      ...shippingFileArgs(),
       path.join(root, "scripts/verify-npm-shipping-runtime.mjs"),
       installed,
       app,
@@ -128,7 +129,7 @@ for (const [name, relative, subdir, app] of [
   if (subdir === "root") {
     const help = execFileSync(
       process.execPath,
-      [...process.execArgv, path.join(installed, "dist/cli.js"), "--help"],
+      [...shippingFileArgs(), path.join(installed, "dist/cli.js"), "--help"],
       {
         cwd: consumer,
         env: { ...process.env, KIWI_OWNER_SESSION_ENABLED: "0", KIWI_AI_RUNTIME_ENABLED: "0" },
