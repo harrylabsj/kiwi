@@ -176,7 +176,15 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
     "HOST_VERIFICATION_REQUIRED",
   );
   const catalogAccount = openingNew ? requireNewStore(verified) : undefined;
-  const app = resolveBoundDirectory({ workspace, appId: verified.appId, origin: verified.origin });
+  let app;
+  try {
+    app = resolveBoundDirectory({ workspace, appId: verified.appId, origin: verified.origin },
+      { observationOnly: !openingNew });
+  } catch (error) {
+    if (["TARGET_DIRECTORY_CONFLICT", "TARGET_BINDINGS_UNVERIFIED"].includes(error.message))
+      throw new Hold(error.message);
+    throw error;
+  }
   const marker = join(
     app.workspace,
     "." + (app.app_id.startsWith("wbapp_") ? app.app_id : "wbapp_" + app.app_id) + ".genie",

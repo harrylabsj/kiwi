@@ -173,14 +173,24 @@ function observationState(row, file) {
 
 function operation(request) {
   if (request.action === "prepare") return prepare(request);
-  const target = locateUpgradeTarget(request);
+  // A conflicting upload path must not prevent a prior receipt from being
+  // reconciled. Neither of these operations replaces or publishes files.
+  const target = locateUpgradeTarget(request, {
+    observationOnly: request.action === "status" || request.action === "reconcile",
+  });
   const v = request.values;
+  const confirmDirectory = () => {
+    const latest = locateUpgradeTarget(request);
+    if (latest.local_dir !== target.local_dir || latest.workspace !== target.workspace)
+      throw new Error("REGISTERED_TARGET_CHANGED");
+  };
   if (request.action === "status") return withJournal(target, false, db => summary(lastOperation(db, target)));
   return withJournal(target, true, db => inTransaction(db, () => {
     const row = current(db, target, v["--operation"]);
     switch (request.action) {
       case "restore-local":
         if (!["preparing", "prepared", "needs_recovery"].includes(row.state)) throw new Error("CHECK_PLATFORM_BEFORE_RESTORE");
+        confirmDirectory();
         restoreFiles(row);
         setState(db, row, "restored");
         break;
@@ -188,6 +198,7 @@ function operation(request) {
         if (row.state !== "prepared") throw new Error("RECONCILE_BEFORE_PUBLISH");
         const plan = deploymentPlan(stageDirectory(v["--staged"], target), row.directory, row.target_version, row.digest);
         verifyPrepared(plan, row);
+        confirmDirectory();
         setState(db, row, "submission_reserved");
         break;
       }
