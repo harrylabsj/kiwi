@@ -182,7 +182,7 @@ function inspectTarget(workspace, verified, receiptOnly, openingNew) {
   const target = hash(
     JSON.stringify([verified.accountScope, app.app_id, app.origin, app.workspace, app.local_dir]),
   );
-  return { ...app, target, accountScope: verified.accountScope, catalogAccount,
+  return { ...app, target, accountScope: verified.accountScope, catalogAccount, openingRef:verified.openingRef,
     confirmedOpening: openingNew ? verified.confirmedOpening : undefined };
 }
 function preparedConfig(dir, app, name) {
@@ -420,6 +420,29 @@ export function createOpeningHost(host) {
       record.intent.withdrawn !== true, "CHECK_ORIGINAL_OPENING");
     return { dir, digest: hash(bytes) };
   }
+  function applicationPin(ref, record, prepared) {
+    requireMatch(validHash(ref), "CHECK_ORIGINAL_OPENING");
+    return hash(JSON.stringify(["kiwi.submitted-application.v1", ref, record.target, record.digest, prepared]));
+  }
+  function submittedProof(root) {
+    const dir = join(root, "opening");
+    const folder = lstatSync(dir, {throwIfNoEntry:false});
+    if (!folder) return;
+    requireMatch(folder.isDirectory() && !(folder.mode & 0o077), "PRIVATE_DIRECTORY_REQUIRED");
+    const path = join(dir, "submitted.json");
+    if (!lstatSync(path, {throwIfNoEntry:false})) return;
+    const bytes = read(path);
+    const claim = JSON.parse(bytes.toString("utf8"));
+    // Old journals never gain a shortcut based on their directory alone.
+    if (!Object.hasOwn(claim,"applicationPin")) return;
+    const raw = read(join(dir,"prepared.json"));
+    const record = JSON.parse(raw.toString("utf8"));
+    requireMatch(validHash(claim.applicationPin) && validHash(record.catalogAccount) &&
+      validHash(record.digest) && record.intent?.privateOwner === true &&
+      claim.target === record.target && claim.digest === record.digest &&
+      claim.prepared === hash(raw), "INSTALLATION_MISMATCH");
+    return {claim, hash:hash(bytes)};
+  }
   async function current(receiptOnly = false, openingNew = !receiptOnly) {
     if (fromSession && openingNew) requireMatch(center, "HOST_VERIFICATION_REQUIRED");
     requireMatch(
@@ -430,14 +453,24 @@ export function createOpeningHost(host) {
         typeof host.startAdapter === "function",
       "HOST_VERIFICATION_REQUIRED",
     );
-    const evidence = await host.verifiedApplication();
+    const root = privateRoot();
+    const proof = receiptOnly && !openingNew ? submittedProof(root) : undefined;
+    const evidence = proof && typeof host.verifiedSubmittedApplication === "function"
+      ? await host.verifiedSubmittedApplication()
+      : await host.verifiedApplication();
     const verified = center && openingNew ? await center.verified(evidence) : evidence;
     if (center && openingNew) requireMatch(
       validHash(verified.openingRef) && verified.openingRef === verified.storeInventory.catalog.opening_ref,
       "CHECK_ORIGINAL_OPENING",
     );
     const app = inspectTarget(host.workspace, verified, receiptOnly, openingNew);
-    const root = privateRoot();
+    requireMatch(root === privateRoot(), "PRIVATE_DIRECTORY_REQUIRED");
+    if (proof) {
+      const {claim} = proof;
+      requireMatch(claim.target === app.target &&
+        applicationPin(verified.openingRef, claim, claim.prepared) === claim.applicationPin &&
+        submittedProof(root)?.hash === proof.hash, "INSTALLATION_MISMATCH");
+    }
     requireMatch(
       root !== app.workspace &&
         !root.startsWith(app.workspace + sep) &&
@@ -659,6 +692,10 @@ export function createOpeningHost(host) {
       );
       preparedConfig(directory, app, record.storeName);
       const evidence = session ? { prepared: hash(JSON.stringify(record)) } : {};
+      if (center && session?.intent.privateOwner && typeof host.verifiedSubmittedApplication === "function") {
+        requireMatch(app.confirmedOpening && check.app.confirmedOpening, "CHECK_ORIGINAL_OPENING");
+        evidence.applicationPin = applicationPin(check.app.openingRef, record, evidence.prepared);
+      }
       requireMatch(
         !session || hash(read(join(dir, "prepared.json"))) === evidence.prepared,
         "INSTALLATION_MISMATCH",

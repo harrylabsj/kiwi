@@ -1591,3 +1591,83 @@ test("prepared Catalog opening does not submit if files change during the renewe
     assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
   }
 });
+
+test("only a sealed submission enables a scoped reread and it stays tied to the original request", async () => {
+  const {f,input,catalog,stats} = await interruptedPreparation();
+  const full = f.providers.verifiedApplication;
+  const file = join(f.privateDir,"opening","submitted.json");
+  let scoped=0, pages=0, deployments=0;
+  f.providers.verifiedApplication=async()=>{
+    pages++;
+    return full();
+  };
+  f.providers.verifiedSubmittedApplication=async()=>{
+    assert.equal(existsSync(file),true);
+    scoped++;
+    return {...f.app,storeInventory:undefined};
+  };
+  f.providers.verifiedDeployment=async()=>{
+    deployments++;
+    return {...f.deployed,ready:false,installState:"pending"};
+  };
+  const publish=f.providers.publishOriginal;
+  f.providers.publishOriginal=async request=>{
+    assert.ok(pages>0);
+    assert.equal(scoped,0);
+    await publish(request);
+    f.app.newStore=false;
+    f.providers.verifiedDeployment=async()=>{ deployments++;throw Error("receipt lost"); };
+  };
+  const held=await f.open().openCatalogStore(input);
+  assert.equal(held.code,"CHECK_ORIGINAL_OPENING");
+  const fullBefore=pages;
+  const original=readFileSync(file,"utf8");
+  const claim=JSON.parse(original);
+  assert.match(claim.applicationPin,/^sha256:[a-f0-9]{64}$/);
+  assert.ok(!original.includes(catalog.opening_ref));
+  assert.equal(deployments,1);
+  assert.ok(scoped>0);
+  const ref=f.app.openingRef;
+  f.app.openingRef="sha256:"+"b".repeat(64);
+  assert.equal((await f.open().resumeStore()).code,"INSTALLATION_MISMATCH");
+  assert.equal(deployments,1);
+  f.app.openingRef=ref;
+  const read=f.providers.verifiedSubmittedApplication;
+  f.providers.verifiedSubmittedApplication=async()=>{throw Error("no live proof");};
+  assert.equal((await f.open().resumeStore()).status,"blocked");
+  assert.equal(pages,fullBefore);
+  assert.equal(deployments,1);
+  f.providers.verifiedSubmittedApplication=async()=>{
+    writeFileSync(file,JSON.stringify({...claim,applicationPin:"sha256:"+"3".repeat(64)}));
+    return read();
+  };
+  assert.equal((await f.open().resumeStore()).code,"INSTALLATION_MISMATCH");
+  assert.equal(deployments,1);
+  writeFileSync(file,original);
+  delete f.providers.verifiedSubmittedApplication;
+  f.app.openingRef="sha256:"+"a".repeat(64);
+  assert.equal((await f.open().resumeStore()).code,"INSTALLATION_MISMATCH");
+  assert.ok(pages>fullBefore);
+  assert.equal(deployments,1);
+  assert.equal(f.publications.length,1);
+  assert.equal(f.custody.length,1);
+  assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
+});
+
+test("a legacy submission without an application pin always uses the complete provider", async () => {
+  const {f,input}=await interruptedPreparation(false);
+  f.providers.verifiedDeployment=async()=>{throw Error("receipt lost");};
+  assert.equal((await f.open().openCatalogStore(input)).status,"blocked");
+  const file=join(f.privateDir,"opening","submitted.json");
+  const before=readFileSync(file,"utf8");
+  assert.equal(JSON.parse(before).applicationPin,undefined);
+  const full=f.providers.verifiedApplication;
+  let pages=0,scoped=0;
+  f.providers.verifiedApplication=async()=>{pages++;return full();};
+  f.providers.verifiedSubmittedApplication=async()=>{scoped++;return full();};
+  assert.equal((await f.open().resumeStore()).status,"blocked");
+  assert.equal(scoped,0);
+  assert.ok(pages>0);
+  assert.equal(f.publications.length,1);
+  assert.equal(readFileSync(file,"utf8"),before);
+});
