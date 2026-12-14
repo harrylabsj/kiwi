@@ -1425,3 +1425,169 @@ test("only the private host accepts a scoped Catalog operation and serializes th
   assert.equal((await first).code,"CHECK_ORIGINAL_OPENING");
   assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
 });
+
+async function interruptedPreparation(withBatch = true) {
+  const sample = await catalogReviewFixture();
+  const { f, input, stats, catalog } = sample;
+  if (!withBatch) sample.input = { storeName: input.storeName };
+  f.providers.reserveOriginalApplication = async ({ openingRef }) => {
+    stats.reservations++;
+    assert.equal(openingRef, catalog.opening_ref);
+    f.app.openingRef = openingRef;
+    return true;
+  };
+  const approvals = [];
+  f.providers.authorizePublication = async ({ digest }) => {
+    approvals.push(digest);
+    return false;
+  };
+  assert.equal((await f.open().openCatalogStore(sample.input)).code, "PUBLICATION_NOT_AUTHORIZED");
+  assert.equal(f.custody.length, 1);
+  assert.equal(approvals.length, 1);
+  assert.equal(f.publications.length, 0);
+  const file = join(f.privateDir, "opening", "prepared.json");
+  const saved = readFileSync(file, "utf8");
+  f.providers.authorizePublication = async ({ digest }) => {
+    approvals.push(digest);
+    return true;
+  };
+  return { ...sample, file, saved, approvals };
+}
+
+test("prepared Catalog opening resumes on the original host directories without allocating or preparing twice", async () => {
+  for (const batch of [true, false]) {
+    const { f, input, stats, file, saved, approvals } = await interruptedPreparation(batch);
+    assert.equal((await f.open().resumeStore()).code, "NO_SUBMITTED_OPENING");
+    f.providers.presentOwnerAuthorization = async () => false;
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(f.publications.length, 1, JSON.stringify(result));
+    assert.deepEqual(approvals, [f.publications[0], f.publications[0]]);
+    assert.equal(readFileSync(file, "utf8"), saved);
+    assert.equal((await f.open().openCatalogStore(input)).code, "CHECK_ORIGINAL_OPENING");
+    assert.equal(f.publications.length, 1);
+    assert.equal(f.custody.length, 1);
+    assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
+  }
+});
+
+test("prepared Catalog continuation requires the same live consent, files, release and original application", async () => {
+  const { f, input, stats, file, saved, approvals, read, catalog, settings } = await interruptedPreparation();
+  const originalRef = f.app.openingRef;
+  const key = settings.requestId;
+  const view = read();
+  const originalExpiry = view.consent_expires_at;
+  const copy = join(f.privateDir, "identical-copy.xlsx");
+  writeFileSync(copy, readFileSync(input.workbook));
+  const blocked = async (request = input) => {
+    const result = await f.open().openCatalogStore(request);
+    assert.equal(result.status, "blocked");
+    assert.doesNotMatch(JSON.stringify(result), /opn_|mkt_|https:|可上架|xlsx|sha256/);
+    assert.equal(approvals.length, 1);
+    assert.equal(f.custody.length, 1);
+    assert.equal(f.publications.length, 0);
+    assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
+    assert.equal(existsSync(join(f.privateDir, "opening", "submitted.json")), false);
+  };
+  await blocked({ ...input, workbook:copy });
+  await blocked({ ...input, worksheet:"私有采购" });
+  await blocked({ storeName:shop });
+  settings.requestId = "different-session-0001";
+  await blocked();
+  settings.requestId = key;
+  for (const state of ["no_catalog_record", "recoverable", "history"]) {
+    catalog.catalog_store_state = state;
+    await blocked();
+  }
+  catalog.catalog_store_state = "pending";
+  for (const state of ["awaiting_consent", "canceled", "awaiting_device"]) {
+    view.status = state;
+    await blocked();
+  }
+  view.status = "awaiting_deployment";
+  view.consent_expires_at = Math.floor(Date.now()/1000) - 1;
+  await blocked();
+  view.consent_expires_at = originalExpiry;
+  f.app.openingRef = "sha256:" + "9".repeat(64);
+  await blocked();
+  f.app.openingRef = originalRef;
+  const origin = f.app.origin;
+  f.app.origin = "https://another-store.app.workbuddy.host";
+  await blocked();
+  f.app.origin = origin;
+  const account = catalog.account.merchant_id;
+  catalog.account.merchant_id = "mkt_another";
+  await blocked();
+  catalog.account.merchant_id = account;
+  const record = JSON.parse(saved);
+  for (const patch of [{ catalogAccount:undefined }, { intent:{ ...record.intent, withdrawn:true } },
+    { digest:"sha256:" + "1".repeat(64) }, { version:"0.0.0" }]) {
+    writeFileSync(file, JSON.stringify({ ...record, ...patch }));
+    await blocked();
+  }
+  writeFileSync(file, saved);
+  reissueFixture(f, pkg => { pkg.description = "second approved build"; });
+  await blocked();
+  assert.equal(readFileSync(file, "utf8"), saved);
+});
+
+test("prepared Catalog continuation rechecks after platform approval and serializes across hosts", async () => {
+  const { f, input, stats, read, file, saved } = await interruptedPreparation();
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let checks = 0;
+  f.providers.authorizePublication = async () => {
+    checks++;
+    waiting.resolve();
+    return release.promise;
+  };
+  const first = f.open().openCatalogStore(input);
+  await Promise.race([waiting.promise, first.then(() => assert.fail("approval did not start"))]);
+  try {
+    assert.deepEqual(await f.open().openCatalogStore(input), {status:"opening_in_progress"});
+    read().status = "canceled";
+  } finally {
+    release.resolve(true);
+  }
+  assert.equal((await first).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal(checks, 1);
+  assert.equal(f.custody.length, 1);
+  assert.equal(f.publications.length, 0);
+  assert.equal(readFileSync(file, "utf8"), saved);
+  assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
+});
+
+test("prepared Catalog opening stops after a local withdrawal or missing first batch", async () => {
+  for (const withdraw of [true,false]) {
+    const { f, input, approvals } = await interruptedPreparation();
+    if (withdraw) assert.equal((await f.open().cancelFirstWorkbook()).status, "cancelled");
+    else rmSync(join(f.providers.desktopDir,"first-excel.enc"));
+    assert.equal((await f.open().openCatalogStore(input)).status, "blocked");
+    assert.equal(f.custody.length, 1);
+    assert.equal(approvals.length, 1);
+    assert.equal(f.publications.length, 0);
+  }
+});
+
+test("prepared Catalog opening does not submit if files change during the renewed platform decision", async () => {
+  for (const change of ["excel","placeholder","program","record","application"]) {
+    const { f, input, stats, file, saved } = await interruptedPreparation();
+    delete f.providers.reserveOriginalApplication;
+    let asked = false;
+    f.providers.authorizePublication = async request => {
+      asked = true;
+      if (change === "excel") writeFileSync(input.workbook, "replaced");
+      if (change === "placeholder") writeFileSync(join(f.target,"index.js"), "replaced");
+      if (change === "program") writeFileSync(join(request.directory,"index.js"), "replaced");
+      if (change === "record") writeFileSync(file, saved + "\n");
+      if (change === "application") f.app.openingRef = undefined;
+      return true;
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(asked, true, change);
+    assert.equal(result.status, "blocked", change);
+    assert.equal(f.publications.length, 0);
+    assert.equal(f.custody.length, 1);
+    assert.equal(existsSync(join(f.privateDir,"opening","submitted.json")), false);
+    assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
+  }
+});

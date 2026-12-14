@@ -60,15 +60,16 @@ export function catalogSession(settings) {
 
   let pinned;
   return {
-    async review(verified, name, batch) {
+    async review(verified, name, batch, prepared = false) {
       const key = requestKey();
       const state = matchAccount(verified).catalog_store_state;
-      check(state === "no_catalog_record" || state === "pending");
+      check(state === "pending" || (!prepared && state === "no_catalog_record"));
       const draft = { request_id: key, profile: profile(name), ...(batch ? { batch } : {}) };
       // A lost POST response is recovered by reading the same account's request.
       // Never treat a pending or foreign request as permission to create another.
       const view = state === "pending" ? await call(key, "current") : await call(key, "", draft);
       matches(view, draft);
+      if (prepared) check(view.status === "awaiting_deployment");
       if (view.status === "awaiting_consent") {
         // The callback may wait for a login/decision. Its return value conveys no authority.
         await presentReview(origin + "/portal/openings/" + view.opening_id);
