@@ -1,16 +1,17 @@
 // Rehearse local upgrade reconciliation with two pinned historical releases.
 // Only the fixture platform receipt is simulated. No platform API is called.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { copyStoppedStore } from "./fixtures/stopped-store-copy.mjs";
+import { seedWeixinHistory } from "./fixtures/weixin-continuity.mjs";
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import { deploymentPlan } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
 
@@ -49,11 +50,20 @@ globalThis.fetch = (url, init) => {
   return localFetch(url, { ...init, redirect: "manual" });
 };
 async function seedHistory(artifact) {
+  const { AlipayCollectionStore } = await load(artifact, "merchant-core/collection/alipay-store");
   const { openMerchantOperationsFacade } = await load(artifact, "merchant-core/ops/facade");
   const { WriteApprovalCandidateStore } = await load(artifact, "agent/merchant/action-candidate");
   const db = new DatabaseSync(join(data, "state.sqlite"));
   const now = () => new Date().toISOString();
   try {
+    // Synthetic records only. No external payment or device request.
+    new AlipayCollectionStore(db, owner).replace(null, {
+      enabled: true, recipient: "fixture", account: "fixture@example.invalid",
+    }, actor, now());
+    const pem = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey
+      .export({ type: "spki", format: "pem" });
+    db.prepare("INSERT INTO workbench_webauthn_credentials VALUES(?,?,?,?,?,?,0,?,NULL)")
+      .run("fixture-credential", owner, actor, pem, new URL(origin).hostname, origin, now());
     const ops = openMerchantOperationsFacade({ db, merchantId: owner, now });
     ops.recordManualOrder({
       source_namespace: "offline", source_account_id: "fixture-account", external_order_id: "local-order",
@@ -131,6 +141,9 @@ try {
   await seedHistory(prior.artifact);
   const before = join(scratch, "before"), after = join(scratch, "after");
   copyStoppedStore(data, before);
+  // Keep channel data only in stopped copies. The running HTTP processes
+  // never see a bot credential and cannot start a Weixin client.
+  const wx = await seedWeixinHistory({ old: prior.artifact, dataDir: before, merchantId: owner, principal: actor, load });
   const retained = ["a2a-signing-key.json", "admin-credentials.json", "merchant-identity.json", "products.json"];
   const snapshots = retained.map(name => readFileSync(join(data, name)));
   const staged = ["--staged", next.staged];
@@ -161,8 +174,23 @@ try {
   // Only after independent readiness and data checks, record a fresh observation.
   writeFileSync(receipt, JSON.stringify({ ...observation, ready: true, data_verified: true }));
   copyStoppedStore(data, after);
+  copyStoppedStore(join(before, "weixin-workbench"), join(after, "weixin-workbench"));
+  const conversationFile = relative(before, wx.database);
+  const { WeixinOwnerConversation } = await load(next.artifact, "merchant/weixin-owner-conversation");
+  const conversation = new WeixinOwnerConversation(join(after, conversationFile), wx.settings, () => wx.now);
+  try {
+    assert.equal(conversation.status(actor, wx.key).authorized, true);
+    const draft = conversation.draft(actor, wx.draft.id);
+    assert.ok(draft.version === wx.draft.version && draft.body === wx.draft.body);
+  } finally { conversation.close(); }
+  assert.ok(readFileSync(join(after, relative(before, wx.credentialsFile))).equals(wx.original));
+  assert.equal(wx.loadSyncState(join(after, relative(before, wx.syncFile))).get_updates_buf, "before");
+  console.log("PASS new version read original offline binding and draft, with no channel client");
   const history = (dir) => [...compare, "--before-store", before, "--after-store", dir];
   for (const [name, change, expected] of [
+    ["device", "UPDATE workbench_webauthn_credentials SET revoked_at='2026-12-14'", "STORE_DEVICES_CHANGED"],
+    ["collection", "UPDATE alipay_collection_config SET account='other@example.invalid'", "STORE_COLLECTION_CHANGED"],
+    ["audit", "UPDATE alipay_collection_audit SET enabled=0", "STORE_COLLECTION_CHANGED"],
     ["amount", "UPDATE order_lines_v2 SET amount_minor=amount_minor+1", "STORE_ORDERS_CHANGED"],
     ["decision", "UPDATE workbench_approval_decisions SET decision='approve'", "STORE_APPROVALS_CHANGED"],
     ["lost", "DELETE FROM order_records_v2", "STORE_ORDERS_CHANGED"],
@@ -173,6 +201,17 @@ try {
     assert.equal(run("reconcile", history(other), false).code, expected);
     assert.equal(run("status").status, "validation_pending");
   }
+  for (const [name, sql] of [
+    ["binding", "UPDATE owner_binding SET epoch='changed'"],
+    ["draft", "UPDATE owner_reply_draft SET body='different'"],
+  ]) {
+    const other = join(scratch, name);
+    copyStoppedStore(after, other);
+    const db = new DatabaseSync(join(other, conversationFile));
+    try { db.exec(sql); } finally { db.close(); }
+    assert.equal(run("reconcile", history(other), false).code, "STORE_WEIXIN_CHANGED");
+  }
+  console.log("PASS changed device, collection, audit, binding and draft all held");
   const changed = join(scratch, "changed-products");
   copyStoppedStore(after, changed);
   const prices = json(join(changed, "products.json"));
@@ -189,11 +228,15 @@ try {
   const status = run("status");
   assert.equal(status.status, "observed_complete");
   assert.equal(status.history_check, "matched");
+  assert.equal(status.history_scope, "business_devices_channels_v1");
   assert.equal(status.program_check, "installed_copy");
   console.log(JSON.stringify({ result: "PASS", from: prior.version, to: next.version, simulated_platform: true,
     version_only_held: true, same_version_change_held: true, repeated_submission_held: true,
     program_check: verified.program_check, runtime_ready: true, retained_login: true,
     retained_identity: true, retained_signer: true, products: initial.products.length,
+    history_scope: status.history_scope, device_change_held: true, collection_change_held: true,
+    collection_audit_change_held: true, binding_change_held: true, draft_change_held: true,
+    offline_draft_read_back: true, channel_client_started: false, real_payment: false,
     history_check: verified.history_check, order_amount_change_held: true, order_removal_held: true,
     approval_change_held: true, price_change_held: true, sqlite_repack_matched: true, omitted_check_held: true, evidence_read_back: true }));
 } finally {
