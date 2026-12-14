@@ -285,8 +285,9 @@ describe("merchant workbench managed upgrade HTTP", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it.each(["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED"])(
-    "保留商品发布检查的状态码 %s，查询原操作仍是已准备", async (code) => {
+  it.each(["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED",
+    "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED", "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED"])(
+    "保留商品发布和审批设备检查的状态码 %s，查询原操作仍是已准备", async (code) => {
       await listen(feature);
       const owner = await login();
       expect((await callback(await authorize(owner, BOOTSTRAP), owner.cookie)).status).toBe(303);

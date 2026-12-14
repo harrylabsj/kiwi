@@ -1,3 +1,4 @@
+import { devicePin } from "./device-continuity.js";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -128,6 +129,7 @@ type Options = {
   enabled: boolean;
   db?: DatabaseSync;
   pending: () => number;
+  deviceProof?: () => string | null | undefined;
   state: string;
   binding: () => Promise<VerifiedBinding | null | undefined>;
   approvedCard: () => Promise<VerifiedBinding | null | undefined>;
@@ -223,6 +225,8 @@ export async function evaluateChatPilot(input: Options) {
           .get(owner)
       )
         return "pending_reconciliation";
+      const pinned = devicePin(db,config.publicOrigin);
+      if (pinned === null || input.deviceProof?.() !== pinned) return "device_authority_unverified";
       const deviceHold = approvalDeviceHold(db,owner,principal,config.publicOrigin,now());
       if(deviceHold) return deviceHold;
       if (!desktopGrants({dir:config.dataDir,owner,principal,now},!!input.collection||!!input.weixin).size)

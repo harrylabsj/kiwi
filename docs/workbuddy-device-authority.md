@@ -54,3 +54,21 @@ node app/cloud/receive-device-decision.js --data-dir /absolute/isolated/store
 ## 隔离复现
 
 构建后可运行 `node scripts/verify-chat-retirement.mjs --signed-devices --cloud-tgz <本地历史原包>`。测试只使用临时签名器、软件认证器和模拟渠道，独立安装接收程序后验证首登、乱序撤回、重启、备用、恢复、历史回执和升级回退。省略 `--signed-devices` 可单独验证兼容的旧文件模式。
+
+## 逐店切换和受管回退
+
+启用签名设备核验后，兼容性由本店记录和实际程序共同决定。只核对版本号不能证明可用。本地候选包在 `package.json` 声明 `kiwiDeviceAuthorityProtocol` 为 `kiwi.owner-device-decision.v1`。检查入口、设备核验、接收命令与进程通信模块的清单、内容和摘要。该检查沿用原有的版本来源及制品验证，不能独立证明发行方身份。
+
+1. 商家云核对实际加载的启动模块、当前店主、商家、来源和核验方公钥。缺少配置、公钥变化或程序不完整时，已启用签名的存量店不进入会话试点。返回 `device_authority_unverified`，保留原入口。恢复原配置后仍要重新核对原店桌面读取。
+2. 受管升级父进程单独保存已核实的设备核验配置摘要。停止原程序前核对候选包，启动、就绪和开放流量前再次核实。只在本机父子进程间比较摘要。配置或摘要不符时返回 `UPGRADE_DEVICE_AUTHORITY_UNVERIFIED`。目标包不具备核验能力时返回 `UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED`。兼容原程序在缺失核验配置时可以继续服务，设备初登和独立恢复保持关闭，不能以此状态换版。
+3. 已选版本发生异常时，先尝试同版恢复一次。再次异常且没有其他待办阻止回退时，备用程序也须通过核验。主程序无法启动时不取它的进程内状态作为回退依据。无可用的兼容版本时保留原选择和数据，停止自动恢复，等待修复。不能自动改用旧文件授权。
+4. 旧版父进程和手工覆盖程序不具备新检查。启用前必须准备可独立恢复的备份、兼容的备用程序以及原始核验配置。不要用不支持该功能的历史版本作为签名店的自动回退目标。
+
+## 停写副本的离线检查
+
+```sh
+node scripts/check-approval-rollback.mjs --data-dir /absolute/isolated/store \
+  --include-publications --target-root /absolute/candidate/program --target-version x.y.z
+```
+
+默认仅检查审批。启用 `--include-publications` 后同时检查商品发布和设备授权兼容性。目标参数指向已经过来源核验的程序目录及其实际版本。对有签名授权记录的店铺，未传目标返回 `target_required`。程序缺少能力返回 `unsupported`，记录不完整或与受管记录冲突返回 `unverified`。这三种结果均暂停办理。只有 `compatible` 或从未启用的 `not_required` 才能通过设备检查。离线结果不能替代运行时加载验证、店主确认、平台授权、数据备份与渠道恢复。

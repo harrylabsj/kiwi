@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { evaluateChatPilot,pilotCollectionRevision } from "../src/cloud/chat-pilot.js";
+import { deviceAuthority } from "../src/cloud/device-authority.js";
 import { MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
 import { WorkbenchReconciliationStore } from "../src/http/merchant-management/reconciliation-worker.js";
 import { WorkbenchConfirmationStore } from "../src/http/merchant-management/webauthn-confirmation.js";
@@ -190,6 +191,8 @@ it("会话只显示安全的入口状态，不回显任意错误文本", async (
     pilot_status: "enabled",
   });
   expect((await readOpeningStatus(client)).entry_source).toBe("pilot");
+  data.pilot_status="device_authority_unverified";
+  expect((await readOpeningStatus(client)).pilot_status).toBe("device_authority_unverified");
   data.entry_source="new_store";
   expect((await readOpeningStatus(client)).entry_source).toBe("new_store");
   data.entry_mode="legacy";
@@ -425,4 +428,21 @@ it.each(["backup","recovery"] as const)("审批设备 %s 开始后阻止切换�
  expect(await status()).toBe("enabled");
  db.exec("UPDATE workbench_device_operations SET expires_at='bad'");
  expect(await status()).toBe("check_unavailable");
+});
+
+it("签名设备店只有原核验方已加载才可切换，发布核对期间更换配置也不能放行",async()=>{
+ const scope={merchantId:owner,actorId:principal,origin};
+ const authority=deviceAuthority(db,scope,"a".repeat(64))!;
+ const deviceProof=()=>authority.proof();
+ expect(await status()).toBe("device_authority_unverified");
+ expect(await status({deviceProof:()=>null})).toBe("device_authority_unverified");
+ expect(await status({deviceProof:()=>"b".repeat(64)})).toBe("device_authority_unverified");
+ expect(await status({deviceProof})).toBe("enabled");
+ const original=options.reviewPublications;
+ expect(await status({deviceProof,reviewPublications:async(active)=>{
+   db.prepare("UPDATE owner_device_authority SET public_key=?").run("f".repeat(64));
+   return original(active);
+ }})).toBe("device_authority_unverified");
+ db.exec("DROP TABLE owner_device_authorizations");
+ expect(await status({deviceProof})).toBe("device_authority_unverified");
 });

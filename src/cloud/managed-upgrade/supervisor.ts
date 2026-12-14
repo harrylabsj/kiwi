@@ -1,4 +1,5 @@
 import { checkPublicationRollback } from "../publication-review.js";
+import { readDevicePin, supportsDeviceAuthority } from "../device-continuity.js";
 import { checkApprovalRollback } from "./approval-check.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -45,6 +46,9 @@ interface RuntimeProcess {
   listening: Promise<ListeningRuntime | undefined>;
   exited: Promise<void>;
   dead: boolean;
+  bundle: RuntimeBundle;
+  deviceProof?: string | null;
+  original?: boolean;
   stop?: Promise<void>;
   reportReady?: (ready: boolean) => void;
   probeId?: string;
@@ -113,6 +117,9 @@ export async function runManagedSupervisor(options: ManagedSupervisorOptions): P
         CREATE TABLE IF NOT EXISTS previous_selected (
           id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS device_authority (
+          id INTEGER PRIMARY KEY CHECK (id = 1), fingerprint TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS merchant_identity (
           id INTEGER PRIMARY KEY CHECK (id = 1), fingerprint TEXT NOT NULL
         );
@@ -138,6 +145,37 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
   let selected = saved("selected");
   let previous = saved("previous_selected");
   let fingerprint = database.prepare("SELECT fingerprint FROM merchant_identity WHERE id = 1").get()?.fingerprint;
+  let deviceFingerprint = database.prepare("SELECT fingerprint FROM device_authority WHERE id=1").get()?.fingerprint;
+  const deviceConfigured = process.env.KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX !== undefined;
+  const readPin = () => readDevicePin(config.dataDir, config.publicOrigin);
+
+  // Never execute an older, incompatible release over a store that has
+  // opted into signed device decisions, even when recovering after a crash.
+  function checkBundle(bundle: RuntimeBundle): void {
+    const pin = readPin();
+    if (deviceFingerprint !== undefined && deviceFingerprint !== pin)
+      throw new ManagedUpgradeError("UPGRADE_DEVICE_AUTHORITY_UNVERIFIED");
+    if ((pin !== undefined || deviceConfigured) && !supportsDeviceAuthority(bundle.directory,bundle.version))
+      throw new ManagedUpgradeError("UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED");
+  }
+
+  function checkLoadedDevice(runtime: RuntimeProcess): void {
+    checkBundle(runtime.bundle);
+    const pin = readPin();
+    if (deviceFingerprint !== undefined && pin !== deviceFingerprint)
+      throw new ManagedUpgradeError("UPGRADE_DEVICE_AUTHORITY_UNVERIFIED");
+    if (!deviceConfigured && pin === undefined && runtime.deviceProof === undefined) return;
+    // The original compatible program may continue serving with device
+    // enrollment disabled while the operator restores its verifier config.
+    if (runtime.original && runtime.deviceProof === null && pin !== undefined) return;
+    if (!pin || runtime.deviceProof !== pin)
+      throw new ManagedUpgradeError("UPGRADE_DEVICE_AUTHORITY_UNVERIFIED");
+    if (deviceFingerprint === undefined) {
+      database.prepare("INSERT INTO device_authority(id,fingerprint) VALUES(1,?)").run(pin);
+      deviceFingerprint = pin;
+    }
+  }
+
   let runtimeVersion = base.version;
   let stopping = false;
   let switching = true;
@@ -152,6 +190,12 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     if (state !== "clear" && !(state === "missing" && !sawMerchantState))
       return state === "unverified" || state === "missing"
         ? "UPGRADE_APPROVAL_STATE_UNVERIFIED" : "UPGRADE_APPROVAL_PENDING";
+    const pin = readPin();
+    // A child that could not start cannot attest to any state. Validate
+    // the fallback itself against the persistent pin before admitting it.
+    if (pin === null || (deviceFingerprint !== undefined && deviceFingerprint !== pin) ||
+        (current && !current.dead && current.deviceProof !== pin))
+      return "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED";
     const publication = checkPublicationRollback(config.dataDir);
     if (publication === "unverified") return "UPGRADE_PUBLICATION_STATE_UNVERIFIED";
     if (publication === "pending") return "UPGRADE_PUBLICATION_PENDING";
@@ -256,7 +300,7 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     let foundListener!: (listener?: ListeningRuntime) => void;
     let exited!: () => void;
     const runtime: RuntimeProcess = {
-      child, token, dead: false,
+      child, token, bundle, dead: false,
       listening: new Promise((resolve) => { foundListener = resolve; }),
       exited: new Promise((resolve) => { exited = resolve; }),
     };
@@ -291,8 +335,10 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     return runtime;
   }
 
-  async function boot(bundle: RuntimeBundle, mustBeReady: boolean, mayBindIdentity = false): Promise<void> {
+  async function boot(bundle: RuntimeBundle, mustBeReady: boolean, mayBindIdentity = false, original = false): Promise<void> {
+    checkBundle(bundle);
     const runtime = start(bundle);
+    runtime.original = original;
     const deadline = Date.now() + startupMs;
     const running = await bounded(runtime.listening, startupMs, stopSignal.signal);
     if (running?.version !== bundle.version || runtime.dead) throw new ManagedUpgradeError("UPGRADE_RUNTIME_VERSION_UNCONFIRMED");
@@ -304,6 +350,8 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       fingerprint = running.identity;
     }
     if (running.identity !== fingerprint) throw new ManagedUpgradeError("UPGRADE_RUNTIME_IDENTITY_MISMATCH");
+    runtime.deviceProof = running.deviceProof;
+    checkLoadedDevice(runtime);
     if (mustBeReady) {
       while (!stopping && !runtime.dead && Date.now() < deadline) {
         const ready = new Promise<boolean>((resolve) => { runtime.reportReady = resolve; });
@@ -312,7 +360,10 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
         const reported = await bounded(ready, Math.min(15_000, Math.max(1, deadline - Date.now())), stopSignal.signal);
         runtime.reportReady = undefined;
         runtime.probeId = undefined;
-        if (reported && !runtime.dead && !stopping) return;
+        if (reported && !runtime.dead && !stopping) {
+          checkLoadedDevice(runtime);
+          return;
+        }
         if (!stopping && !runtime.dead) await delay(250);
       }
       throw new ManagedUpgradeError("UPGRADE_CANDIDATE_NOT_READY");
@@ -324,6 +375,7 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     if (runtime === undefined || runtime.dead || !runtime.child.connected) {
       throw new ManagedUpgradeError("UPGRADE_RUNTIME_ACTIVATION_FAILED");
     }
+    checkLoadedDevice(runtime);
     const id = randomUUID();
     const confirmation = new Promise<boolean>((complete) => { runtime.activation = { id, complete }; });
     send(runtime, { kind: "activate", id });
@@ -350,7 +402,9 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       if (stopping) return;
       if (encoded !== undefined && encoded === original && skipSelected) {
         await stop(current);
-        const protectedReason = rollbackHold();
+        const protectedReason = rollbackHold() ??
+          (deviceFingerprint !== undefined && lastProtectedRestart !== encoded
+            ? "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED" : undefined);
         if (!protectedReason) {
           lastProtectedRestart = undefined;
           failed.push(encoded);
@@ -368,7 +422,7 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
         if (stopping) return;
         const hold = fellBack ? rollbackHold() : undefined;
         if (hold) throw new ManagedUpgradeError(hold);
-        await boot(bundle, false, encoded === undefined);
+        await boot(bundle, false, encoded === undefined, !fellBack && interrupted?.state !== "applying");
         if (stopping) return;
         if (encoded !== selected) {
           transaction(() => {
@@ -445,6 +499,9 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
       if (stopping) return;
       const hold = rollbackHold();
       if (hold) throw new ManagedUpgradeError(hold);
+      // Reject an incompatible target before taking the serving instance down.
+      checkBundle(candidate);
+      checkBundle(old);
       attemptedStop = true;
       await stop(current);
       if (stopping) return;
@@ -482,7 +539,7 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
           selected = oldSelection;
           previous = oldPrevious;
         }
-        await boot(old, false);
+        await boot(old, false, false, true);
         runtimeVersion = old.version;
         await openIngress();
         if (!stopping) {
