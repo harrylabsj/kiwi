@@ -23,7 +23,9 @@ try {
 } catch (error) {
   writeFileSync(
     path.join(root, "build/npm-shipping-fullverify.log"),
-    String(error.stdout ?? "") + String(error.stderr ?? ""),
+    // npm() keeps the original child process failure in cause.
+    String(error.stdout ?? error.cause?.stdout ?? "") +
+      String(error.stderr ?? error.cause?.stderr ?? ""),
   );
   throw error; // no receipt, no rebuild, no expected mutation
 }
