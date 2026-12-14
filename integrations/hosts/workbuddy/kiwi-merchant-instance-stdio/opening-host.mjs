@@ -107,7 +107,8 @@ function verifyProgram(release) {
     ) && hash(entries.sort().join("\n")) === release.artifactSha256,
     "RELEASE_NOT_VERIFIED",
   );
-  requireMatch(supportsMerchantOpening(pkg, paths), "OPENING_RELEASE_UNSUPPORTED");
+  const nonempty = new Set(manifest.files.filter(item => item.size > 0).map(item => item.path));
+  requireMatch(supportsMerchantOpening(pkg, nonempty), "OPENING_RELEASE_UNSUPPORTED");
   return dir;
 }
 // Only the trusted host can check account-wide store discovery. WorkBuddy's

@@ -360,7 +360,7 @@ function packageLockSource() {
 // 失败回滚钩子：只在本次运行创建了临时输出时才非空（见 main 内的 outExisted）。
 let rollbackOnFailure = null;
 
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2));
   const publicOrigin = validateOrigin(options.origin);
   const catalogUrl = validateCatalogUrl(options.catalogUrl, options);
@@ -383,6 +383,14 @@ function main() {
   }
   const lockSource = packageLockSource();
   const manifest = verifyManifest();
+  if (options.openStore) {
+    const files = new Set(manifest.files.filter(item => item.size > 0).map(item => item.path));
+    const unsupported = "此发行包未包含完整的会话开店能力，未生成部署目录";
+    if (!files.has("scripts/merchant-opening-package.mjs")) throw new Error(unsupported);
+    const { supportsMerchantOpening } = await import("./scripts/merchant-opening-package.mjs");
+    const pkg = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
+    if (pkg.version !== manifest.runtime_version || !supportsMerchantOpening(pkg, files)) throw new Error(unsupported);
+  }
   if (options.managedUpgrades) {
     const pkg = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8"));
     if (pkg.kiwiManagedUpgradeProtocol !== "kiwi-managed-upgrade/1" || pkg.kiwiManagedUpgradeStorageEpoch !== 1 ||
@@ -507,7 +515,7 @@ function main() {
   rollbackOnFailure = null;
 }
 
-try { main(); } catch (error) {
+try { await main(); } catch (error) {
   if (rollbackOnFailure !== null) {
     try { rollbackOnFailure(); } catch { /* best-effort：清理失败不掩盖原始错误 */ }
     rollbackOnFailure = null;

@@ -29,6 +29,11 @@ const pkg = json(path.join(dir, "package.json")),
 assert.equal(pkg.name, "@harrylabsj/kiwi-merchant-cloud");
 assert.equal(pkg.version, "0.12.48");
 assert.equal(runtime.version, pkg.version);
+const template = json(path.join(root, "packages/merchant-cloud/package.json"));
+for (const capability of ["kiwiStoreOpeningProtocol", "kiwiDeviceAuthorityProtocol",
+  "kiwiManagedUpgradeProtocol", "kiwiManagedUpgradeStorageEpoch"]) {
+  assert.equal(pkg[capability], template[capability], "packaged capability changed: " + capability);
+}
 assert.equal(manifest.artifact_kind, "kiwi-merchant-cloud-package");
 assert.equal(manifest.source_commit, source.source_commit);
 assert.equal(manifest.source_contract_sha256, source.contract_sha256);
@@ -49,7 +54,11 @@ assert(planned.every((p) => !p.startsWith("node_modules/")), "lightweight packag
 assert(planned.includes("deployment-lock.json"), "lightweight package must include deployment-lock.json");
 assert(!planned.includes("package-lock.json"), "lightweight package must not carry package-lock.json");
 assert(!planned.includes("npm-shrinkwrap.json"), "lightweight package must not carry npm-shrinkwrap.json");
-assert(supportsMerchantOpening(pkg, new Set(planned)), "cloud package missing merchant opening support");
+const nonempty = new Set(planned.filter(file => statSync(path.join(dir, file)).size > 0));
+assert(supportsMerchantOpening(pkg, nonempty), "cloud package missing merchant opening support");
+assert(nonempty.has("scripts/merchant-opening-package.mjs"), "missing opening preparation check");
+assert.deepEqual(readFileSync(path.join(dir, "scripts/merchant-opening-package.mjs")),
+  readFileSync(path.join(root, "scripts/lib/merchant-opening-package.mjs")), "opening preparation check changed");
 stage("pack-plan-verified");
 assert.deepEqual(planned, manifest.files.map((r) => r.path).sort(), "shipping file set mismatch");
 for (const row of manifest.files) {

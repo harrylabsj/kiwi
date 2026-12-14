@@ -1217,10 +1217,25 @@ function reissueFixture(f, change) {
   f.release.artifactSha256 = manifest.artifact_sha256;
 }
 
+test("an empty required file is not evidence of an opening capability", async () => {
+  const f = await fixture();
+  beforeReservation(f);
+  writeFileSync(join(f.source, "app/cloud/merchant-excel.js"), "");
+  reissueFixture(f, () => {});
+  const result = await f.open().preflightStore({ storeName: shop });
+  assert.deepEqual(result, { status: "blocked", code: "OPENING_RELEASE_UNSUPPORTED" });
+  assert.equal(f.custody.length + f.publications.length, 0);
+  assert.equal(existsSync(join(f.privateDir, "opening")), false);
+});
+
 test("a verified old release or a partial opening build cannot reserve an app or leave an empty journal", async () => {
   for (const alter of [
     pkg => delete pkg.kiwiStoreOpeningProtocol,
     pkg => { pkg.kiwiStoreOpeningProtocol = "unsupported"; },
+    pkg => { pkg.kiwiDeviceAuthorityProtocol = "kiwi.owner-device-decision.v1"; },
+    pkg => { pkg.kiwiManagedUpgradeProtocol = "kiwi-managed-upgrade/1"; pkg.kiwiManagedUpgradeStorageEpoch = 1; },
+    pkg => { pkg.kiwiManagedUpgradeStorageEpoch = 1; },
+    (_, manifest) => { manifest.files = manifest.files.filter(item => item.path !== "scripts/merchant-opening-package.mjs"); },
     (_, manifest) => { manifest.files = manifest.files.filter(item => item.path !== "app/cloud/store-opening.js"); },
     (_, manifest) => { manifest.files = manifest.files.filter(item => item.path !== "app/cloud/merchant-excel.js"); },
   ]) {
