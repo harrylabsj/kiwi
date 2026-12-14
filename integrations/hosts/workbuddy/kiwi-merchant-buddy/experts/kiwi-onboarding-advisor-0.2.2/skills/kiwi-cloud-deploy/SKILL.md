@@ -218,8 +218,10 @@ node <技能目录>/scripts/recover-source.mjs restore <本次源工作区> <已
 
 - 核对当前账号、组织、应用权限、原域名及平台上次发布记录。只使用本次会话具备的、**对选定的已存在应用执行更新**的官方操作。若入口在目标丢失时可以新建应用且无法约束目标，保持「待恢复绑定」，不要调用 `deploy`。原生确认由有权限的用户完成。当前版本尚无双设备平台验收记录，不把迁移成功或本地目标匹配当作平台更新能力证明。
 - 在绑定的执行工作区，发布前运行 `claim-publish --operation <id> --staged <已验签的包目录>`，同时传入 `--workspace --app-id --origin`。只有本次成功取得提交机会后才能发出一次真实更新。语言、端口及安装/启动参数沿用 `references/publish-params.json` 和真实平台工具。会话中断或出现 `submission_reserved` 时先从平台查原操作，不能因 CLI 没有回执就重发。另一个独立工作区的本地账本不提供跨工作区互斥；多端操作须共用同一执行工作区，或使用已验证的原生并发控制。
-- 从平台重新查询原应用的发布记录，核对 appId、规范化 origin、发布修订/内容与本次任务的对应关系。从原工作台读取 Runtime，检查 `/livez`、`/readyz`、原有 SKU、历史账本和商家名片/暂停状态。原来就绪的商家出现例如 `PRODUCT_TABLE_INVALID` 时报告「版本已更新，商品未就绪」。身份和业务保留按实际证据判断。
-- 将这些实际观测的**脱敏投影**写到发布目录之外的私有文件，运行 `reconcile --operation <id> --observation <文件>` 加同一组目标参数。本地记账不会认证来源。只有来自本次官方查询和工作台实测的观测可用于向商家报告；聊天文字、示例 JSON 和本地状态文件不能充当平台回执。文件只含 `operation_id`、`app_id`、无查询串的 `origin`、非敏感的 `receipt_ref`、`outcome`。对于 `published` 还须填写 `runtime_version`、布尔 `ready` 和 `data_verified`；任何一项未就绪或未完成复核时保持 `validation_pending`。`not_accepted` 仅登记查询引用，本地观测不能再次发放提交机会。需要重试时由平台已验证的原生幂等或恢复能力处理。结果不明时保留原记录。绝不在操作文件、日志或对话里保存分享码、令牌、商品明细或凭据。
+- 从平台重新查询原应用的发布记录，核对 appId、规范化 origin、本次发布修订和程序。通过原店受信入口核实 Runtime 版本、`/livez`、`/readyz`、原有 SKU、历史账本及名片和暂停状态。原来就绪的商家出现 `PRODUCT_TABLE_INVALID` 时报告“版本已更新，商品未就绪”。身份和业务保留按实际证据判断。
+- 将本次实际观测的脱敏字段写到发布目录之外的私有文件。运行 `reconcile --operation <id> --observation <文件>`，同时传入原目标参数。文件只含 `operation_id`、`app_id`、无查询串的 `origin`、非敏感的 `receipt_ref` 和 `outcome`。若为 `published`，还需 `runtime_version`、布尔 `ready` 和 `data_verified`，以及下述程序证据。不要在文件、日志或对话中保留分享码、令牌、商品明细或凭据。
+- 程序证据可采用原平台或独立核验方针对同一回执实际测得的 `running_digest`。须与本次制品的规范化 SHA-256 使用相同计算口径。不得从本地期望值、版本号或实例自报填充。另一条路径是在同一命令中同时传入 `--staged <原验签包绝对路径> --installed <独立取得的本次安装副本绝对路径>`。副本须来自获准的原应用本次部署，不得用原发布工作区、备份或本地重建结果冒充。此检查只读比较程序文件、锁文件、商家配置和档案，不读取业务库，也不替代来源、业务数据和依赖核验。若同时提供两种证据，任一不符均停止。
+- 只提供旧版回执时返回 `program_check=missing` 和 `validation_pending`。程序证据分别返回 `observed_digest` 或 `installed_copy`。程序、就绪与数据都核对通过后才记为 `observed_complete`。后续核对保持同一 `receipt_ref`。这是本机观测记录，不能认证平台来源，历史完成记录也不代表已补做程序核验。`not_accepted` 只登记查询引用。不能因本机无回执或核对失败重复提交，重试仍须使用经平台确认的原生幂等或恢复能力。
 
 ## 暂停与恢复
 
