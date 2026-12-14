@@ -216,6 +216,23 @@ export function assertOfficialNpmPayload(npmRoot, payload) {
     nonpayload: [...(locator ? [{ ...locator, classification: "matching-corepack-locator" }] : []), ...binLinks],
   };
 }
+// File probes must not inherit the caller's inline program. Preserve
+// unrelated Node options (including permission and runtime restrictions).
+export function shippingFileArgs(argv = process.execArgv) {
+  const flags = [];
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (["--input-type", "--eval", "-e", "-pe"].includes(flag)) {
+      i++;
+    } else if (flag === "--print" || flag === "-p") {
+      if (argv[i + 1] && !argv[i + 1].startsWith("-")) i++;
+    } else if (!/^--(?:input-type|eval|print)=/.test(flag)) {
+      flags.push(flag);
+    }
+  }
+  return flags;
+}
+
 export function toolchain(root) {
   // 期望的 npm 版本由 payload 清单声明，不在代码里另写一份字面量：换版本 = 换清单
   // （+ 重新冻结源契约），而不是改代码。
@@ -231,7 +248,7 @@ export function toolchain(root) {
     );
   execFileSync(
     process.execPath,
-    [...process.execArgv, path.join(root, "scripts/check-install-toolchain.mjs")],
+    [...shippingFileArgs(), path.join(root, "scripts/check-install-toolchain.mjs")],
     { cwd: root, env: { ...process.env }, stdio: "pipe" },
   );
   const launcher = realpathSync(execFileSync("which", ["npm"], { encoding: "utf8" }).trim());
