@@ -1,3 +1,4 @@
+import { isMigrationHold } from "../mcp/migration-input.js";
 import { randomBytes } from "node:crypto";
 import { fstatSync } from "node:fs";
 import { Socket } from "node:net";
@@ -271,27 +272,7 @@ export async function readOpeningStatus(
       ? { entry_source: s.entry_source }
       : {}),
     ...(typeof s.pilot_status === "string" &&
-    [
-      "off",
-      "owner_mismatch",
-      "incompatible_runtime",
-      "service_not_operating",
-      "protected_channel_in_use",
-      "pending_approval",
-      "pending_reconciliation",
-      "approval_recovery_required",
-      "device_authority_unverified",
-      "approval_in_progress",
-      "pending_publication",
-      "publication_check_unavailable",
-      "desktop_authorization_required",
-      "desktop_read_required",
-      "binding_not_verified",
-      "public_card_unverified",
-      "store_not_ready",
-      "check_unavailable",
-      "enabled",
-    ].includes(s.pilot_status)
+    (["off", "enabled", "owner_mismatch"].includes(s.pilot_status) || isMigrationHold(s.pilot_status))
       ? { pilot_status: s.pilot_status }
       : {}),
     ...(s.channel_pages && typeof s.channel_pages === "object" && !Array.isArray(s.channel_pages)

@@ -1,6 +1,29 @@
 import { createHash } from "node:crypto";
 
 export const VERIFY_MIGRATION = "kiwi_merchant_verify_migration";
+// Only these stable local reasons may cross the merchant conversation boundary.
+const migrationHolds = new Set([
+  "incompatible_runtime",
+  "service_not_operating",
+  "protected_channel_in_use",
+  "pending_approval",
+  "pending_reconciliation",
+  "approval_recovery_required",
+  "device_authority_unverified",
+  "approval_in_progress",
+  "pending_publication",
+  "publication_check_unavailable",
+  "desktop_authorization_required",
+  "desktop_read_required",
+  "binding_not_verified",
+  "public_card_unverified",
+  "store_not_ready",
+  "check_unavailable",
+]);
+export function isMigrationHold(value: unknown): value is string {
+  return typeof value === "string" && migrationHolds.has(value);
+}
+
 export const migrationSchema = {
   type: "object",
   additionalProperties: false,

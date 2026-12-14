@@ -1122,6 +1122,17 @@ async function rehearse() {
   trusted = true;
   await boot(root, pilot);
   const held = await mode(granted);
+  const checkHeld = async reason => {
+    await assert.rejects(verifyDesktop(desktopAuth, held.binding_ref), error => {
+      assert.equal(error.code, 2);
+      assert.deepEqual(JSON.parse(error.stdout), {
+        status: "blocked", code: "CUTOVER_HELD", entry_mode: "legacy", reason,
+      });
+      return true;
+    });
+    assert.equal((await mode(granted)).entry_mode, "legacy");
+  };
+  await checkHeld("pending_publication");
   assert.equal(held.pilot_status, "pending_publication");
   assert.equal(checkPublicationRollback(data), "pending");
   assert.equal(held.entry_mode, "legacy");
@@ -1158,7 +1169,8 @@ async function rehearse() {
       status: "verified",
       entry_mode: "legacy",
       products_checked: 2,
-    public_card_checked:true,
+      public_card_checked: true,
+      cutover_check: "restart_required",
       excel_authorized: true,
     });
     assert.equal((await mode(granted)).entry_mode, "legacy");
@@ -1171,6 +1183,7 @@ async function rehearse() {
       await boot(root,{...pilot,KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX:key});
       const held=await mode(granted);
       assert.equal(held.pilot_status,"device_authority_unverified");
+      await checkHeld("device_authority_unverified");
       assert.equal(held.entry_mode,"legacy");
       assert.equal(JSON.stringify(held).includes(pin),false);
       assert.equal(JSON.stringify(held).includes(devicePublic),false);
@@ -1245,7 +1258,6 @@ async function rehearse() {
   // Simulate an old process stopping after approval and before claiming
   // execution. There is no pending decision, outbox or operation to count.
   await checkRead();
-  await stop();
   const beforeApproval = digest(productFile);
   const withApprovals = (run) => {
     const db = new DatabaseSync(join(data, "state.sqlite"));
@@ -1264,7 +1276,14 @@ async function rehearse() {
     });
     return store.markApproved(candidate.candidate_id);
   });
+  // The startup result predates this synthetic decision. The live review
+  // must re-read the store and cannot use the prior successful observation.
+  assert.equal((await mode(granted)).pilot_status, "desktop_read_required");
+  await checkHeld("pending_reconciliation");
+  assert.equal(read(join(data, "workbuddy-migration-check.json")).phase, "inactive");
+  await stop();
   assert.equal(checkApprovalRollback(data), "in_flight");
+  console.log("PASS live desktop review held a new unclaimed decision without a restart or a new admission");
   await boot(root, pilot);
   const approvalHold = await mode(granted);
   assert.equal(approvalHold.entry_mode, "legacy");
@@ -1738,6 +1757,7 @@ async function rehearse() {
     entry_mode: "legacy",
     products_checked: 2,
     public_card_checked:true,
+    cutover_check: "restart_required",
     excel_authorized: true,
     collection_checked: true,
   });
@@ -1982,6 +2002,8 @@ async function rehearse() {
       required_desktop_grant: true,
       desktop_product_readback: true,
       approved_command_held: true,
+      live_migration_review: { publication_held: true, changed_after_start_held: true,
+        previous_pass_invalidated: true, restart_required: true, device_authority_held: signedDevices },
       desktop_recheck: { partial_held: true, restored_stock_held: true, ordinary_read_preserved: true },
       self_reported_client_insufficient: true,
       stale_stock_blocked: true,
