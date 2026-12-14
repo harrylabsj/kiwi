@@ -35,7 +35,7 @@ import {
 import { tmpdir } from "node:os";
 import { developmentProgram, installCloud, packDevelopmentProgram, startCloud } from "./fixtures/installed-cloud.mjs";
 import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
-import { createInstallationAttestor } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/installation-receipt.mjs";
+import { createInstallationAttestor, createControlLossAttestor } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/installation-receipt.mjs";
 import { openingPlatform } from "./fixtures/opening-platform.mjs";
 import { createPlatformInventory } from "../integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-host.mjs";
 import { fixtureScope, hostFixture, openingFactory } from "./fixtures/opening-host.mjs";
@@ -324,7 +324,7 @@ async function interruptReview(providers, request) {
 // release, installation and public Runtime card. No intercepted enrollment
 // request, account database ID or browser consent payload is used.
 const attestor = generateKeyPairSync("ed25519");
-function deliverInstallation(release, payload) {
+function deliverInstallation(release, payload, expected = "recorded") {
   const result = spawnSync(python, ["-m","kiwi_catalog.scripts.opening_receipt","--db",config.db], {
     cwd:catalogRepo, timeout:20000, encoding:"utf8",
     env:{
@@ -336,9 +336,11 @@ function deliverInstallation(release, payload) {
     input:JSON.stringify(payload),
   });
   assert.equal(result.status,0,result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout),{status:"recorded"});
+  assert.deepEqual(JSON.parse(result.stdout),{status:expected});
 }
-let scanner, workerReport, platform;
+const holdBeforePublish = process.argv.includes("--hold-before-publish");
+if (holdBeforePublish) assert.ok(managed && process.argv.includes("--cancel-before-publish"));
+let scanner, workerReport, platform, reportLoss, holdVerified = false;
 async function recordInstallation(host, reservation) {
   const release = host.release.artifactSha256;
   const attest = createInstallationAttestor({
@@ -358,6 +360,28 @@ async function recordInstallation(host, reservation) {
   const retry = await attest();
   assert.deepEqual(retry,delivery);
   deliverInstallation(release,retry);
+  if (holdBeforePublish) {
+    const loss = createControlLossAttestor({...platform, audience:catalog, publicKey:attestor.publicKey,
+      originalInstallation:async()=>structuredClone(delivery),
+      sign:bytes=>sign(null,bytes,attestor.privateKey)});
+    reportLoss = async () => {
+      platform.setManagement(false);
+      const notice = await loss();
+      deliverInstallation(release,notice,"held");
+      deliverInstallation(release,notice,"held");
+      // Restoring the account flag does not undo the signed hold.
+      platform.setManagement(true);
+      const state = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
+      assert.equal(state.status,"needs_review");
+      assert.equal(state.control_review_required,true);
+      assert.equal(state.signing_pending,undefined);
+      assert.equal(state.intent_digest,confirmed.intent_digest);
+      const directory = await ownerAccount.lookup();
+      assert.equal(directory.catalog_store_state,"unverified");
+      assert.equal(directory.card.binding_ref,undefined);
+      assert.equal(counts().listing,0);
+    };
+  }
   console.log("PASS original managed application and full program checked before and after attestation");
   console.log("PASS signed installation recorded twice without a device identifier or an issuer private key");
 }
@@ -487,6 +511,21 @@ async function forward(input, init = {}) {
   }
   if (cancelBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/card-publications")) {
     assert.equal(result.status, 200);
+    if (holdBeforePublish) await reportLoss();
+    else {
+      await checkCancellation(false);
+      canceled = true;
+    }
+  }
+  if (holdBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/publish")) {
+    assert.ok([403,409].includes(result.status));
+    const original = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
+    assert.equal(original.status,"needs_review");
+    assert.equal(original.control_review_required,true);
+    assert.equal(original.intent_digest,confirmed.intent_digest);
+    assert.equal(counts().listing,0);
+    holdVerified = true;
+    console.log("PASS host control loss held first publication before a separate owner withdrawal");
     await checkCancellation(false);
     canceled = true;
   }
@@ -1945,6 +1984,7 @@ async function run() {
     if (managed) {
       const original = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
       assert.equal(original.status, "canceled");
+      assert.equal(original.control_review_required, undefined);
       assert.equal(original.intent_digest, confirmed.intent_digest);
       assert.equal(reviewCount, 1);
       assert.equal(events.filter(e => e.route === "/v1/accounts/store-openings" && e.method === "POST").length, 1);
@@ -1953,7 +1993,10 @@ async function run() {
       assert.equal(directory.card.binding_ref, undefined);
       directoryOnly(directory);
     } else if (process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
-    console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults, canceled_before_publish:true, draft_preserved:true, resume_held:true,
+    if (holdBeforePublish) assert.equal(holdVerified,true);
+    console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults,
+      ...(holdVerified ? {signed_control_loss:true, owner_review_flag_cleared_after_withdrawal:true, held_before_owner_action:true, first_publication_blocked:true} : {}),
+      canceled_before_publish:true, draft_preserved:true, resume_held:true,
       ...(managed ? {original_cancellation_after_stop:true, directory_after_stop:"history"} : {}),
       ...(archiveReport ? {installed_runtime:installedReport} : {}),
       ...(managed ? {worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,

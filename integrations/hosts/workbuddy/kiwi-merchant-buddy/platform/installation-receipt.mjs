@@ -85,3 +85,63 @@ export function createInstallationAttestor({audience, artifactDigest, publicKey,
     }
   };
 }
+
+// Independent provisioner callback only. Missing records, a changed account
+// and transport errors are not evidence of an explicit management denial.
+// The original signed installation is read from the provisioner's own record.
+export function createControlLossAttestor({audience, publicKey, currentAccount, originalReservation,
+  originalInstallation, currentDeployment, readApplication, sign}) {
+  check(typeof audience === "string" && audience.startsWith("https://") &&
+    new URL(audience).origin === audience && publicKey?.type === "public" &&
+    publicKey.asymmetricKeyType === "ed25519");
+
+  async function collect() {
+    const scope = await currentAccount();
+    const reservation = structuredClone(await originalReservation());
+    const installation = structuredClone(await originalInstallation());
+    const receipt = installation?.receipt;
+    check(digest(scope) && reservation?.accountScope === scope && reservation.active === true &&
+      digest(reservation.openingRef) && digest(reservation.submissionDigest) && id(reservation.appId) &&
+      id(reservation.merchantId) && receipt?.purpose === "kiwi.workbuddy-installation.v1" &&
+      receipt.audience === audience && receipt.control_verified === true && receipt.installed === true &&
+      receipt.app_id === reservation.appId && receipt.runtime_origin === reservation.origin &&
+      receipt.opening_ref === reservation.openingRef && receipt.merchant_id === reservation.merchantId &&
+      receipt.artifact_digest === reservation.artifactDigest && id(receipt.deployment_id) &&
+      positive(receipt.issued_at) && receipt.issued_at <= now() &&
+      typeof installation.signature === "string" && /^[0-9a-f]{128}$/.test(installation.signature) &&
+      verify(null,Buffer.from(canonicalize(receipt)),publicKey,Buffer.from(installation.signature,"hex")));
+    const result = structuredClone(await readApplication(Object.freeze({accountScope:scope,appId:receipt.app_id})));
+    const deployment = structuredClone(await currentDeployment());
+    check(result?.scope === "application" && result.accountScope === scope && result.openingMatches === 1 &&
+      result.item?.kind === "merchant" && deployment?.current === true && deployment.installState === "installed" &&
+      deployment.deploymentId === receipt.deployment_id && deployment.generation === receipt.generation &&
+      deployment.serviceEpoch === receipt.service_epoch && deployment.artifactDigest === receipt.artifact_digest &&
+      deployment.submissionDigest === reservation.submissionDigest);
+    for (const record of [result.item,deployment]) {
+      check(record.accountScope === scope && record.appId === receipt.app_id &&
+        record.origin === receipt.runtime_origin && record.openingRef === receipt.opening_ref &&
+        record.canManage === false);
+    }
+    check(await currentAccount() === scope);
+    return {scope,submission:reservation.submissionDigest,installation:{receipt,signature:installation.signature}};
+  }
+
+  return async function attestLoss(...args) {
+    try {
+      check(args.length === 0);
+      const original = await collect();
+      const issued = now();
+      const loss = {
+        purpose:"kiwi.workbuddy-installation-control-lost.v1",audience,
+        receipt_digest:contentDigest(original.installation.receipt),issued_at:issued,expires_at:issued+120,
+      };
+      const payload = Buffer.from(canonicalize(loss));
+      const seal = Buffer.from(await sign(Buffer.from(payload)));
+      check(seal.length === 64 && verify(null,payload,publicKey,seal));
+      check(canonicalize(original) === canonicalize(await collect()) && now() >= issued && now() < loss.expires_at);
+      return {installation:original.installation,control_loss:loss,signature:seal.toString("hex")};
+    } catch {
+      throw Error("CONTROL_LOSS_NOT_VERIFIED");
+    }
+  };
+}

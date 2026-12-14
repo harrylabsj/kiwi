@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { test } from "node:test";
 import { canonicalize, contentDigest } from "../../../../dist/negotiation/jcs.js";
 import { createOpeningHost, createPlatformInventory } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
-import { createInstallationAttestor } from "../kiwi-merchant-buddy/platform/installation-receipt.mjs";
+import { createInstallationAttestor, createControlLossAttestor } from "../kiwi-merchant-buddy/platform/installation-receipt.mjs";
 
 const hash = value => contentDigest([value]);
 const accountScope = hash("organization-and-user");
@@ -214,4 +214,67 @@ test("a submitted but still reserved application needs the same pending Catalog 
   f.catalog.catalog_store_state="history";
   await assert.rejects(api.verifiedSubmittedApplication(),/ACCOUNT_STORES_UNVERIFIED/);
   assert.equal(f.calls.pages,0);
+});
+
+async function lostControl() {
+  const f = installed();
+  f.installation = await createInstallationAttestor(f.source)();
+  f.row.canManage = false;
+  f.deployment.canManage = false;
+  f.source.originalInstallation = async () => f.installation;
+  f.request = {scope:"application",accountScope,openingMatches:1,item:f.row};
+  f.source.readApplication = async request => {
+    assert.deepEqual(request,{accountScope,appId});
+    return f.request;
+  };
+  f.calls.sign = 0;
+  return f;
+}
+
+test("a separately signed hold requires two current denials for the exact original application",async()=>{
+  const f = await lostControl();
+  const loss = createControlLossAttestor(f.source);
+  const notice = await loss();
+  assert.deepEqual(notice.installation,f.installation);
+  assert.equal(notice.control_loss.receipt_digest,contentDigest(f.installation.receipt));
+  assert.equal(notice.control_loss.purpose,"kiwi.workbuddy-installation-control-lost.v1");
+  assert.equal(notice.control_loss.audience,f.source.audience);
+  assert.equal(notice.control_loss.expires_at-notice.control_loss.issued_at,120);
+  assert.ok(verify(null,Buffer.from(canonicalize(notice.control_loss)),f.keys.publicKey,Buffer.from(notice.signature,"hex")));
+  assert.doesNotMatch(JSON.stringify(notice),/accountScope|submissionDigest|device_code|enrollment_id|privateKey|publicKeyPem/);
+  await assert.rejects(loss({appId}),/CONTROL_LOSS_NOT_VERIFIED/);
+  assert.equal(f.calls.sign,1);
+});
+
+test("an absent, stale, mixed or contradictory platform record is not a loss decision",async()=>{
+  for(const mutate of [
+    f=>{f.row.canManage=true;},f=>{f.deployment.canManage=true;},f=>{delete f.row.canManage;},
+    f=>{delete f.deployment.canManage;},f=>{f.deployment.current=false;},f=>{f.row.kind="reserved";},
+    f=>{f.deployment.deploymentId="changed";},f=>{f.deployment.serviceEpoch++;},f=>{f.deployment.generation++;},
+    f=>{f.original.openingRef=hash("next");},f=>{f.original.active=false;},f=>{f.original.merchantId="different";},
+    f=>{f.deployment.artifactDigest=hash("new");},f=>{f.request.scope="task";},
+    f=>{f.request.openingMatches=2;},f=>{f.row.appId="another";},f=>{f.row.origin="https://other.app.workbuddy.host";},
+    f=>{f.request.accountScope=hash("replaced");},f=>{f.source.currentAccount=async()=>hash("switched");},
+    f=>{f.installation.receipt.generation++;},f=>{f.installation.signature="0".repeat(128);},
+    f=>{f.source.readApplication=async()=>{throw Error("unavailable");};},
+    f=>{f.source.originalInstallation=async()=>undefined;},
+  ]){
+    const f = await lostControl();
+    mutate(f);
+    await assert.rejects(createControlLossAttestor(f.source)(),/CONTROL_LOSS_NOT_VERIFIED/);
+    assert.equal(f.calls.sign,0);
+  }
+});
+
+test("a change while the host signs discards the loss notification",async()=>{
+  for (const change of [
+    f=>{f.row.canManage=true;},f=>{f.deployment.canManage=true;},
+    f=>{f.original.accountScope=hash("new");},f=>{f.deployment.openingRef=hash("not-original");},
+    f=>{f.installation.signature="a".repeat(128);},
+  ]) {
+    const f = await lostControl(), signBefore = f.source.sign;
+    f.source.sign = data=>{const seal=signBefore(data);change(f);return seal;};
+    await assert.rejects(createControlLossAttestor(f.source)(),/CONTROL_LOSS_NOT_VERIFIED/);
+    assert.equal(f.calls.sign,1);
+  }
 });
