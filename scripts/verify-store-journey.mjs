@@ -144,6 +144,27 @@ async function bridge(method, path, body, headers = {}, signedMessage) {
   events.push({ method, route: path.split("?")[0], status: result.status });
   return result;
 }
+const lookupResults=[];
+function directoryOnly(status) {
+  if (!process.argv.includes("--find-store")) return;
+  const directory = join(root,"without-local-grants");
+  const result = spawnSync(process.execPath, ["--import",join(repo,"scripts/fixtures/find-store-transport.mjs"),
+    cli,"find-store"], {
+    cwd:root, env:{HOME:root,PATH:process.env.PATH,KIWI_WORKBUDDY_ADAPTER_DIR:directory},
+    input:JSON.stringify(status),encoding:"utf8",timeout:15000,
+  });
+  assert.equal(result.status,0,"directory-only lookup failed");
+  assert.equal(existsSync(directory),false);
+  assert.doesNotMatch(result.stdout,/https?:|mkt_|cagt_|bound_|token|secret|cookie|sha256:|authorization_url/);
+  const observed = JSON.parse(result.stdout);
+  assert.equal(observed.scope,"catalog");
+  assert.equal(observed.status,"checked");
+  assert.equal(observed.catalog_store_state,status.catalog_store_state);
+  assert.equal(observed.can_create_store,false);
+  assert.equal(observed.temporary_access_revoked,true);
+  lookupResults.push(observed);
+  console.log("PASS directory-only check without a local store grant", observed.catalog_store_state);
+}
 async function account() {
   const post = async (path, body) => {
     const response = await bridge("POST", "/v1/accounts/register" + path, body);
@@ -199,6 +220,7 @@ async function account() {
     const initial=await lookup();
     assert.equal(initial.catalog_store_state,"no_catalog_record");
     assert.equal(initial.card.binding_ref,undefined);
+    directoryOnly(initial);
     console.log("PASS authenticated Catalog read found no prior record before the simulated opening");
   }
   return {
@@ -822,6 +844,7 @@ async function verifyOriginalEndpoint(expectedListings = 1, capture) {
   });
   const status = await ownerAccount.lookup();
   assert.equal(status.catalog_store_state,"recoverable");
+  directoryOnly(status);
   assert.equal(status.account.merchant_id,ownerAccount.merchantId);
   assert.equal(status.card.agent_id,session.catalog_agent_id);
   assert.equal(status.card.card_revision,session.card_revision);
@@ -1259,6 +1282,7 @@ async function run() {
             {intent_digest:view.intent_digest});
         }
         assert.equal(confirmed.status, "awaiting_deployment");
+        if(process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
         console.log("PASS single protected Catalog confirmation before allocating an application");
       },
     };
@@ -1899,7 +1923,8 @@ async function run() {
     assert.equal(existsSync(join(desktop, "recent-excel.enc")), false);
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
-    console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
+    if(process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
+    console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults, canceled_before_publish:true, draft_preserved:true, resume_held:true,
       ...(archiveReport ? {installed_runtime:installedReport} : {}),
       ...(managed ? {worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
@@ -2827,6 +2852,7 @@ async function run() {
       } : {}),
       ...(reservation ? { preflight_before_reservation:true } : {}),
       ...(proofCheck ? {recovery_proof: proofCheck} : {}),
+      ...(lookupResults.length ? {directory_checks:lookupResults} : {}),
       ...(savedCheck ? {saved_endpoint: savedCheck} : {}),
       buyer_price_cny: "29.90",
       buyer_search: "found",

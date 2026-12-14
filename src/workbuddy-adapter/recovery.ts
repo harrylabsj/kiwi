@@ -130,28 +130,20 @@ export async function resolveOriginalStore(
   };
 }
 
-export function createRecoveryFlow(
-  source: Reader = new CloudCardSource({
-    baseUrl: OFFICIAL_CATALOG_ORIGIN,
-    trust: officialCatalogTrust(OFFICIAL_CATALOG_ORIGIN)!,
-  }),
-  access?: unknown,
-) {
+/** Short-lived directory grant only. It never selects or contacts a merchant. */
+export function createCatalogSession() {
   const gateway = createFixedInstanceBinding({ instanceUrl: RECOVERY_GATEWAY + "/mcp" });
   const scopes = ["catalog:read"];
   const expiresAt = Date.now() + 300000;
   let metadata: AdapterOAuthMetadata | undefined,
     auth: AdapterAuthorizationRequest | undefined,
     token: StoredAdapterToken | undefined;
-  let endpoint: StoreEndpoint | undefined;
-  let verifiedAt = 0;
-  let originalRevision: number | undefined;
   let pending = false,
     closed = false;
   function ensureLive() {
     if (closed || Date.now() >= expiresAt) throw new RecoveryError("RECOVERY_EXPIRED");
   }
-  async function lookup(localProducts?: number, expectedId?: string) {
+  async function read(): Promise<Status> {
     ensureLive();
     if (!token) throw new RecoveryError("AUTHORIZATION_DENIED");
     const client = new FixedInstanceMcpClient({
@@ -174,26 +166,12 @@ export function createRecoveryFlow(
     if (reply.isError) throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
     const status = reply.structuredContent ?? JSON.parse(reply.text);
     ensureLive();
-    if (originalRevision!==undefined && status.card?.card_revision!==originalRevision)
-      throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
-    const link = await resolveOriginalStore(status, source, Date.now, fetch, expectedId, (pin) => {
-      endpoint = pin;
-      verifiedAt = Date.now();
-    });
-    if (
-      localProducts !== undefined &&
-      (!Number.isSafeInteger(status.listings?.used) ||
-        status.listings.used < 0 ||
-        (status.listings.used > 0 && localProducts === 0))
-    )
-      throw new RecoveryError("PRODUCT_DATA_UNVERIFIED");
-    originalRevision = status.card?.card_revision;
-    if (access !== undefined) link.shareCode = recoveryAccess(access, link.binding.instanceOrigin);
-    ensureLive();
-    return link;
+    return status;
   }
   return {
     expiresAt,
+    ensureLive,
+    read,
     async begin(redirectUri: string) {
       ensureLive();
       if (metadata) throw Error("Already started");
@@ -247,7 +225,65 @@ export function createRecoveryFlow(
         throw new RecoveryError("RECOVERY_EXPIRED");
       }
       token = result;
-      return lookup();
+      return read();
+    },
+    async close() {
+      closed = true;
+      const old = token;
+      token = undefined;
+      return old ? revoke(old) : undefined;
+    },
+  };
+  async function revoke(value: StoredAdapterToken) {
+    const results = await Promise.all(
+      [value.access_token, value.refresh_token]
+        .filter((v): v is string => !!v)
+        .map((t) =>
+          revokeAdapterToken({ binding: gateway, metadata: metadata!, token: t, shareCode: "" }),
+        ),
+    );
+    return results.every(Boolean);
+  }
+}
+
+export function createRecoveryFlow(
+  source: Reader = new CloudCardSource({
+    baseUrl: OFFICIAL_CATALOG_ORIGIN,
+    trust: officialCatalogTrust(OFFICIAL_CATALOG_ORIGIN)!,
+  }),
+  access?: unknown,
+) {
+  const gateway = createCatalogSession();
+  const { ensureLive } = gateway;
+  let endpoint: StoreEndpoint | undefined;
+  let verifiedAt = 0;
+  let originalRevision: number | undefined;
+  async function resolve(status: Status, localProducts?: number, expectedId?: string) {
+    ensureLive();
+    if (originalRevision!==undefined && status.card?.card_revision!==originalRevision)
+      throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
+    const link = await resolveOriginalStore(status, source, Date.now, fetch, expectedId, (pin) => {
+      endpoint = pin;
+      verifiedAt = Date.now();
+    });
+    const used = status.listings?.used;
+    if (
+      localProducts !== undefined &&
+      (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
+        (used > 0 && localProducts === 0))
+    )
+      throw new RecoveryError("PRODUCT_DATA_UNVERIFIED");
+    originalRevision = status.card?.card_revision;
+    if (access !== undefined) link.shareCode = recoveryAccess(access, link.binding.instanceOrigin);
+    ensureLive();
+    return link;
+  }
+  return {
+    expiresAt: gateway.expiresAt,
+    begin: gateway.begin,
+    matches: gateway.matches,
+    async accept(callback: URL) {
+      return resolve(await gateway.accept(callback));
     },
     verifiedEndpoint(id: string) {
       ensureLive();
@@ -256,22 +292,10 @@ export function createRecoveryFlow(
       return { endpoint: { ...endpoint }, at: verifiedAt };
     },
     async verify(id: string, localProducts?: number) {
-      await lookup(localProducts, id);
+      await resolve(await gateway.read(), localProducts, id);
     },
     async close() {
-      closed = true;
-      const old = token;
-      token = undefined;
-      if (old) await revoke(old);
+      await gateway.close();
     },
   };
-  async function revoke(value: StoredAdapterToken) {
-    await Promise.all(
-      [value.access_token, value.refresh_token]
-        .filter((v): v is string => !!v)
-        .map((t) =>
-          revokeAdapterToken({ binding: gateway, metadata: metadata!, token: t, shareCode: "" }),
-        ),
-    );
-  }
 }
