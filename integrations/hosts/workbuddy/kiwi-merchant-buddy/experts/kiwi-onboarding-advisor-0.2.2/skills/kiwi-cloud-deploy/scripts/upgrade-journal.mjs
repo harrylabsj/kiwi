@@ -41,6 +41,11 @@ export function withJournal(target, create, work) {
         backup TEXT NOT NULL, layout TEXT NOT NULL, config_hash TEXT NOT NULL, profile_hash TEXT NOT NULL,
         receipt_ref TEXT, updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS upgrade_checks (
+        operation_id TEXT PRIMARY KEY REFERENCES upgrades(id), receipt_ref TEXT NOT NULL,
+        program_check TEXT NOT NULL CHECK(program_check IN ('observed_digest','installed_copy')),
+        history_check TEXT NOT NULL CHECK(history_check IN ('matched','operator_only'))
+      );
       CREATE UNIQUE INDEX IF NOT EXISTS one_open_upgrade ON upgrades(app_id)
         WHERE state NOT IN ('restored','observed_complete');
     `);
@@ -52,6 +57,14 @@ export function lastOperation(db, target) {
   if (!db) return null;
   const row = db.prepare("SELECT * FROM upgrades WHERE app_id=? ORDER BY rowid DESC LIMIT 1").get(target.app_id);
   if (row && (row.origin !== target.origin || row.directory !== target.local_dir)) throw new Error("REGISTERED_TARGET_CHANGED");
+  if (row?.state === "observed_complete") {
+    // Read-only status also supports workspaces created before evidence labels.
+    const known = db.prepare("SELECT 1 FROM sqlite_master WHERE name='upgrade_checks' AND type='table'").get();
+    const checks = known && db.prepare(
+      "SELECT program_check,history_check FROM upgrade_checks WHERE operation_id=? AND receipt_ref=?"
+    ).get(row.id, row.receipt_ref);
+    row.checks = checks ?? { program_check: "unrecorded", history_check: "unrecorded" };
+  }
   return row ?? null;
 }
 
@@ -76,15 +89,21 @@ export function reservePreparation(db, target, pin, layout, kept) {
   });
 }
 
-export function setState(db, row, state, receiptRef = row.receipt_ref) {
+export function setState(db, row, state, receiptRef = row.receipt_ref, checks) {
   const result = db.prepare("UPDATE upgrades SET state=?,receipt_ref=?,updated_at=? WHERE id=? AND state=?")
     .run(state, receiptRef ?? null, new Date().toISOString(), row.id, row.state);
   if (result.changes !== 1) throw new Error("OPERATION_CHANGED");
+  if (state === "observed_complete") {
+    db.prepare("INSERT INTO upgrade_checks(operation_id,receipt_ref,program_check,history_check) VALUES(?,?,?,?)")
+      .run(row.id, receiptRef, checks.program, checks.history);
+  }
 }
 
 export function summary(row) {
   if (!row) return { status: "no_local_operation" };
-  return { operation_id: row.id, app_id: row.app_id, origin: row.origin, status: row.state,
+  return { operation_id: row.id, app_id: row.app_id, origin: row.origin,
+    ...(row.state === "history_pending" ? { status: "validation_pending", history_check: "required" } : { status: row.state }),
+    ...row.checks,
     version: { from: row.from_version, to: row.target_version }, artifact_sha256: row.digest,
     backup_dir: row.backup, receipt_ref: row.receipt_ref ?? null };
 }
