@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createControlLossCapture, deliverControlLoss } from "../kiwi-merchant-buddy/platform/control-loss-delivery.mjs";
 import { canonicalize, contentDigest } from "../../../../dist/negotiation/jcs.js";
 import { createOpeningHost, createPlatformInventory } from "../kiwi-merchant-instance-stdio/opening-host.mjs";
-import { createInstallationAttestor, createControlLossAttestor } from "../kiwi-merchant-buddy/platform/installation-receipt.mjs";
+import { createInstallationAttestor, createControlLossAttestor, createPublicationResponder } from "../kiwi-merchant-buddy/platform/installation-receipt.mjs";
 
 const hash = value => contentDigest([value]);
 const accountScope = hash("organization-and-user");
@@ -398,4 +398,77 @@ test("the empty queue can be watched before capture and a missing store cannot b
   renameSync(file,file+".stopped");
   await assert.rejects(capture(),{code:"ENOENT"});
   assert.throws(()=>deliverControlLoss(options),{code:"ENOENT"});
+});
+
+async function publicationFixture(){
+  const f=await lostControl();
+  f.row.canManage=f.deployment.canManage=true;
+  const challenge={purpose:"kiwi.workbuddy-first-publication.v1",audience:f.source.audience,
+    nonce:"a".repeat(64),receipt_digest:contentDigest(f.installation.receipt),
+    publication_digest:hash("publication")};
+  let lookups=0;
+  const read=f.source.readApplication;
+  f.source.readApplication=async input=>{lookups++;return read(input);};
+  const issue=(sign=f.source.sign)=>createPublicationResponder({
+    audience:f.source.audience,publicKey:f.keys.publicKey,sign,sourceForReceipt:async()=>f.source,
+  });
+  return {f,challenge,issue,lookups:()=>lookups,bytes:change=>Buffer.from(canonicalize({...challenge,...change}))};
+}
+
+test("first publication signs only the current challenge after fresh reads of the original application",async()=>{
+  const {f,issue,lookups,bytes}=await publicationFixture();
+  const reply=issue();
+  for(const nonce of ["a".repeat(64),"b".repeat(64)]){
+    const request=bytes({nonce});
+    const seal=await reply(request);
+    assert.ok(verify(null,request,f.keys.publicKey,seal));
+    assert.equal(verify(null,bytes({nonce:"c".repeat(64)}),f.keys.publicKey,seal),false);
+  }
+  assert.equal(lookups(),4);
+  assert.equal(f.calls.sign,2);
+  f.row.canManage=false;
+  await assert.rejects(reply(bytes()),/PUBLICATION_CONTROL_UNVERIFIED/);
+  assert.equal(f.calls.sign,2);
+});
+
+test("malformed challenges, another receipt or missing current control do not reach the signing provider",async()=>{
+  const {f,issue,bytes}=await publicationFixture();
+  const reply=issue();
+  for(const request of [bytes({nonce:"invalid"}),bytes({extra:true}),bytes({purpose:"kiwi.catalog-opening.v1"}),
+    bytes({audience:"https://other.example"}),bytes({receipt_digest:hash("other")}),
+    bytes({publication_digest:null}),Buffer.concat([bytes(),Buffer.from("\n")]),Buffer.alloc(1025)]){
+    await assert.rejects(reply(request),/PUBLICATION_CONTROL_UNVERIFIED/);
+  }
+  assert.equal(f.calls.sign,0);
+  for (const change of [
+    v=>{v.deployment.canManage=false;},v=>{v.row.canManage=false;},v=>{v.deployment.current=false;},
+    v=>{v.request.openingMatches=2;},v=>{v.original.active=false;},v=>{v.deployment.deploymentId="new";},
+    v=>{v.source.currentAccount=async()=>hash("wrong");},v=>{v.source.readApplication=async()=>{throw Error("offline");};},
+  ]){
+    const item=await publicationFixture();
+    change(item.f);
+    await assert.rejects(item.issue()(item.bytes()),/PUBLICATION_CONTROL_UNVERIFIED/);
+    assert.equal(item.f.calls.sign,0);
+  }
+});
+
+test("late control changes discard an already computed first-publication proof",async()=>{
+  for(const change of [
+    f=>{f.row.canManage=false;},f=>{f.deployment.generation++;},
+    f=>{f.source.currentAccount=async()=>hash("changed");},f=>{f.request.openingMatches=0;},
+  ]){
+    const {f,issue,bytes}=await publicationFixture();
+    const reply=issue(data=>{const seal=f.source.sign(data);change(f);return seal;});
+    await assert.rejects(reply(bytes()),/PUBLICATION_CONTROL_UNVERIFIED/);
+    assert.equal(f.calls.sign,1);
+  }
+});
+
+test("an expired local challenge must not be signed after the provider returns",async()=>{
+  const {f,issue,bytes}=await publicationFixture();
+  const controller=new AbortController();
+  const current=f.source.currentDeployment;
+  f.source.currentDeployment=async()=>{controller.abort();return current();};
+  await assert.rejects(issue()(bytes(),controller.signal),/PUBLICATION_CONTROL_UNVERIFIED/);
+  assert.equal(f.calls.sign,0);
 });
