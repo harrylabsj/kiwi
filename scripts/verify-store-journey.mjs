@@ -2,7 +2,7 @@
 // Only platform allocation, release provenance, account consent and issuance
 // are simulated. No pre-seeding of Runtime identity, bindings, products or grants.
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { spawn, fork, execFile, spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { promisify } from "node:util";
@@ -47,6 +47,11 @@ const python = process.env.KIWI_CATALOG_PYTHON ?? join(catalogRepo, ".venv/bin/p
 const root = mkdtempSync(join(repo, ".journey-"));
 const origin = "https://kiwi-fixture.app.workbuddy.host",
   catalog = "https://catalog.example";
+const managed = process.argv.includes("--catalog-center");
+const browserReview = process.argv.includes("--browser-review");
+const resumeReview = process.argv.includes("--lost-catalog-review");
+if (browserReview || resumeReview) assert.ok(managed);
+let confirmed, reviewCount = 0;
 const installedRuntime = process.argv.includes("--installed-runtime");
 let installedReport;
 const state = join(root, "state"),
@@ -144,8 +149,11 @@ async function account() {
   assert.equal(profile.status, 200);
   // Exercise the real account status handler through the temporary connector
   // authorization flow. Credentials stay inside this disposable Catalog fixture.
+  let sessionToken;
   const lookup = async () => {
     const { MerchantPublicationClient } = await import("../dist/merchant-gateway/catalog-publications.js");
+    if (sessionToken) return new MerchantPublicationClient({baseUrl:catalog, fetchImpl:transport})
+      .fetchServiceStatus(sessionToken);
     const root = "/v1/connector-identity/";
     const headers = {authorization:"Bearer isolated-recovery-test"};
     const auth = await bridge("POST",root+"requests",
@@ -159,6 +167,10 @@ async function account() {
     assert.equal(issued.status,200);
     const token=JSON.parse(issued.text).credential.access_token;
     assert.ok(token);
+    if (managed) {
+      sessionToken = token;
+      return new MerchantPublicationClient({baseUrl:catalog, fetchImpl:transport}).fetchServiceStatus(token);
+    }
     try {
       const client=new MerchantPublicationClient({baseUrl:catalog,fetchImpl:transport});
       return await client.fetchServiceStatus(token);
@@ -175,6 +187,16 @@ async function account() {
   }
   return {
     lookup,
+    async protectedRequest(method, path, body) {
+      assert.match(path, /^\/v1\/accounts\/store-openings(?:\/(?:current|opn_[A-Za-z0-9_-]{32})(?:\/(?:confirm|cancel))?)?$/);
+      const result = await bridge(method, path, body, { cookie, origin: catalog });
+      assert.equal(result.status, 200);
+      return JSON.parse(result.text);
+    },
+    async closeSession() {
+      const response = await bridge("POST","/v1/connector-identity/revoke",{}, {authorization:"Bearer "+sessionToken});
+      assert.equal(response.status, 200);
+    },
     async approveLegacy(id, code) {
       const response = await bridge("POST", "/v1/accounts/enrollments/" + id + "/authorize",
         { user_code: code }, { cookie, origin: catalog });
@@ -185,7 +207,36 @@ async function account() {
     merchantId: JSON.parse(profile.text).merchant_id,
   };
 }
-function grant() {
+async function interruptReview(providers, request) {
+  const {ownerFetch, presentReview, ...settings} = providers.catalogOpening;
+  const account = await providers.verifiedAccountStores();
+  const release = await providers.verifiedRelease();
+  const worker = fork(join(repo,"scripts/fixtures/interrupted-review.mjs"), [], {
+    execArgv: [], timeout: 260000,
+    env: {PATH:process.env.PATH, HOME:root, KIWI_TEST_OPENING_HOST:process.env.KIWI_TEST_OPENING_HOST},
+    stdio: ["ignore","ignore","inherit","ipc"],
+  });
+  const closed = once(worker,"exit");
+  try {
+    const created = once(worker,"message");
+    worker.send({account,release,settings,request});
+    const [call] = await Promise.race([created, closed]);
+    assert.equal(call?.type,"create");
+    const response = await ownerFetch(call.url, call);
+    const asked = once(worker,"message");
+    worker.send(await response.json());
+    const [review] = await Promise.race([asked, closed]);
+    assert.equal(review?.type,"review");
+    await presentReview(review.url);
+    worker.send({lost:true});
+    assert.deepEqual(await closed,[0,null]);
+    console.log("PASS isolated first host exited without the decision or an application reservation");
+  } finally {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill();
+  }
+}
+
+function grant(host) {
   assert.ok(device && observedCard && opening);
   assert.equal(device.body.binding.runtime_origin, opening.origin);
   assert.equal(device.body.public_preview.name, shop);
@@ -224,6 +275,42 @@ function grant() {
       card_digest: approval.card_digest,
     }),
   );
+  if (managed) {
+    const attestor = generateKeyPairSync("ed25519");
+    const deployment = host.deployed;
+    assert.equal(deployment.installState, "installed");
+    assert.equal(deployment.digest, host.publications[0]);
+    assert.equal(deployment.accountScope, fixtureScope);
+    assert.equal(deployment.appId, approval.app_id);
+    assert.equal(deployment.origin, approval.runtime_origin);
+    const running = read(join(artifact, "build-manifest.json"));
+    assert.equal(running.artifact_sha256, host.release.artifactSha256);
+    assert.equal(sha256(readFileSync(join(artifact, "app/cloud/bootstrap.js"))),
+      running.files.find(row => row.path === "app/cloud/bootstrap.js").sha256);
+    const evidence = {
+      ...approval, purpose: "kiwi.workbuddy-deployment.v1", opening_id: confirmed.opening_id,
+      intent_digest: confirmed.intent_digest, deployment_id: deployment.digest.slice(7),
+      inventory_scope: "account", inventory_complete: true, prior_stores: 0,
+      control_verified: deployment.reused, installed: true,
+      artifact_digest: host.release.artifactSha256, running_digest: running.artifact_sha256,
+    };
+    delete evidence.actions;
+    const worker = spawnSync(python, [join(repo, "scripts/fixtures/opening-center.py")], {
+      cwd: catalogRepo, timeout: 20000, encoding: "utf8",
+      env: {PATH:process.env.PATH, PYTHONPATH:catalogRepo, PYTHONDONTWRITEBYTECODE:"1", HOME:root},
+      input: JSON.stringify({
+        evidence, release:host.release.artifactSha256, db:config.db, issuer:config.openingPublicKey,
+        host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
+        testSeed:Buffer.from(authority.privateKey.export({format:"jwk"}).d,"base64url").toString("hex"),
+        signature:sign(null,Buffer.from(canonicalize(evidence)),attestor.privateKey).toString("hex"),
+      }),
+    });
+    assert.equal(worker.status, 0, worker.stderr);
+    assert.equal(worker.stdout.trim(), "issued");
+    assert.equal(existsSync(join(config.openingDir, device.id + ".json")), false);
+    console.log("PASS Catalog authorized the actual local Runtime enrollment using isolated host evidence");
+    return;
+  }
   const signature = sign(null, Buffer.from(canonicalize(approval)), authority.privateKey).toString(
     "hex",
   );
@@ -235,6 +322,12 @@ let canceled = false;
 const loseDecision = process.argv.includes("--lost-opening-decision");
 let decisionLost = false, decisionRestored = false;
 async function checkCancellation(replay) {
+  if (managed) {
+    const result = await ownerAccount.protectedRequest("POST",
+      "/v1/accounts/store-openings/" + confirmed.opening_id + "/cancel", {intent_digest:confirmed.intent_digest});
+    assert.equal(result.status,"canceled");
+    return;
+  }
   const { approval } = read(join(config.openingDir, device.id + ".json"));
   const now = Math.floor(Date.now() / 1000);
   const cancellation = { purpose: "kiwi.cancel-new-store.v1", approval, issued_at: now, expires_at: now + 120 };
@@ -1063,7 +1156,51 @@ async function run() {
   const useForm = direct || process.argv.includes("--excel-form");
   let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
   const providers = {};
-  let reservation, stagedProgram;
+  if (managed) {
+    assert.ok(process.argv.includes("--preflight"));
+    providers.catalogOpening = {
+      origin: catalog, requestId: "isolated-journey-0001", accountScope:fixtureScope,
+      merchantId:ownerAccount.merchantId,
+      async ownerFetch(url, init) {
+        assert.equal(new URL(url).origin, catalog);
+        assert.equal(init.redirect, "error");
+        const path = new URL(url).pathname;
+        assert.ok(init.method === "GET" || (init.method === "POST" && path === "/v1/accounts/store-openings"));
+        assert.doesNotMatch(init.body ?? "", /私有采购|禁止上传|春季|private-local|12\.73|worksheet/);
+        const result = await ownerAccount.protectedRequest(init.method, path, init.body && JSON.parse(init.body));
+        return Response.json(result);
+      },
+      async presentReview(url) {
+        assert.equal(new URL(url).origin, catalog);
+        const page = new URL(url).pathname;
+        assert.match(page, /^\/portal\/openings\/opn_[A-Za-z0-9_-]{32}$/);
+        assert.equal(++reviewCount, 1);
+        const path = page.replace("/portal/openings/", "/v1/accounts/store-openings/");
+        const view = await ownerAccount.protectedRequest("GET", path);
+        assert.equal(view.status, "awaiting_consent");
+        assert.equal(view.profile.name, shop);
+        assert.deepEqual(view.batch, onlyStore ? null : {
+          digest: sha256(readFileSync(workbook)), rows:1, ...(multiSheet ? {visible_sheet:2} : {}),
+        });
+        assert.equal(existsSync(join(root,"application")),false);
+        assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
+        // The isolated person confirms through a separate session action, never
+        // through the host fetch transport or a value returned to the caller.
+        if (browserReview) {
+          const { reviewInBrowser } = await import("./fixtures/opening-review.mjs");
+          confirmed = await reviewInBrowser({ python, catalogRepo, root, view, account:ownerAccount });
+        } else {
+          confirmed = await ownerAccount.protectedRequest("POST", path + "/confirm",
+            {intent_digest:view.intent_digest});
+        }
+        assert.equal(confirmed.status, "awaiting_deployment");
+        console.log("PASS single protected Catalog confirmation before allocating an application");
+      },
+    };
+  }
+  let reservation, stagedProgram, managedLaunch, reservedRef;
+  const allocated = Promise.withResolvers();
+  const prepared = Promise.withResolvers();
   if (process.argv.includes("--preflight")) {
     const directory = join(root, "package");
     mkdirSync(directory, { mode: 0o700 });
@@ -1085,9 +1222,32 @@ async function run() {
       assert.equal(ambiguous.code, "WORKSHEET_REQUIRED");
       assert.equal(ambiguous.openReservedStore, undefined);
     }
-    reservation = await host.preflightStore({
+    const requestedStore = {
       storeName:shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
-    });
+    };
+    if (managed) {
+      providers.reserveOriginalApplication = async request => {
+        assert.deepEqual(Object.keys(request).sort(), ["accountScope", "openingRef"]);
+        assert.equal(request.accountScope, fixtureScope);
+        assert.equal(request.openingRef, contentDigest(["kiwi.opening-resume.v1",
+          confirmed.merchant_id, confirmed.opening_id, confirmed.intent_digest]));
+        assert.equal(reservedRef, undefined);
+        reservedRef = request.openingRef;
+        allocated.resolve({status:"ready_for_reservation", uploaded:false});
+        return prepared.promise;
+      };
+      if (resumeReview) {
+        await interruptReview(providers, requestedStore);
+        assert.equal(reviewCount, 1);
+        assert.equal(reservedRef, undefined);
+        assert.equal(existsSync(join(root,"application")),false);
+        assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
+        // Explicitly resume the same operation in a fresh host, with no in-memory consent.
+        const resumed = (await openingFactory())(providers);
+        managedLaunch = resumed.openCatalogStore(requestedStore);
+      } else managedLaunch = host.openCatalogStore(requestedStore);
+      reservation = await Promise.race([managedLaunch, allocated.promise]);
+    } else reservation = await host.preflightStore(requestedStore);
     assert.deepEqual(JSON.parse(JSON.stringify(reservation)), {status:"ready_for_reservation",uploaded:false});
     assert.equal(existsSync(join(root,"application")), false);
     assert.equal(existsSync(desktop), false);
@@ -1104,6 +1264,7 @@ async function run() {
       if (verified.newStore) {
         const status = await ownerAccount.lookup();
         verified.storeInventory.catalog = {accountScope:verified.accountScope, ...status};
+        if (managed) verified.openingRef = reservedRef;
       }
       return verified;
     };
@@ -1339,17 +1500,18 @@ async function run() {
   if (multiSheet) {
     assert.ok(!onlyStore && !correctBeforeDeployment);
     const ambiguous = await host.open().openStore({ storeName: shop, workbook });
-    assert.equal(ambiguous.code, "WORKSHEET_REQUIRED");
-    assert.equal(ambiguous.uploaded, false);
+    assert.equal(ambiguous.code, managed ? "CHECK_ORIGINAL_OPENING" : "WORKSHEET_REQUIRED");
+    if (!managed) assert.equal(ambiguous.uploaded, false);
     assert.equal(host.publications.length, 0);
     assert.equal(credentialStores, 0);
     assert.doesNotMatch(JSON.stringify(ambiguous), /私有采购|禁止上传|春季|private-local/);
   }
   // The trusted host owns stdout in this mode. The simulated person uses
   // the protected consent UI while one openStore call remains outstanding.
-  const launch = reservation ? reservation.openReservedStore() : host.open().openStore({
+  if (managed) prepared.resolve(true);
+  const launch = managedLaunch ?? (reservation ? reservation.openReservedStore() : host.open().openStore({
     storeName: shop, ...(onlyStore ? {} : { workbook }), ...(multiSheet ? { worksheet } : {}),
-  });
+  }));
   let opened;
   if (inline) {
     let returned = false;
@@ -1535,7 +1697,7 @@ async function run() {
     assert.equal(pending.opening_decision, "pending");
     assert.deepEqual(counts(), {device:1, binding:0, card:0, listing:0});
   }
-  grant();
+  grant(host);
   if (cancelBeforePublish) {
     await later(() => canceled && events.some((event) => event.route.endsWith("/publish") && event.status >= 400));
     const checkHeld = async (outcome, lost = false) => {
@@ -1583,6 +1745,13 @@ async function run() {
       read(join(state, "merchant-enrollments.json")).sessions.some((s) => s.status === "published"),
   );
   console.log("PASS real challenge, enrollment, binding and card publication");
+  if (managed) {
+    const status = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
+    assert.equal(status.status,"published");
+    assert.equal(status.intent_digest, confirmed.intent_digest);
+    assert.equal(reviewCount,1);
+    assert.equal(events.filter(e => e.route === "/v1/accounts/store-openings" && e.method === "POST").length, 1);
+  }
   if (recheckOwner) {
     const stopped = await next();
     assert.equal((await closed)[0], 0);
@@ -2391,7 +2560,9 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
-      one_call: !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(managed ? {catalog_center:true, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(resumeReview ? { prior_review_recovered:true } : {}),
+      one_call: !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
@@ -2483,6 +2654,7 @@ try {
   if (adapter && adapter.exitCode === null) adapter.kill();
   await stop();
   globalThis.fetch = systemFetch;
+  if (managed && ownerAccount) await ownerAccount.closeSession();
   if (installedRuntime) rmSync(artifact, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
 }

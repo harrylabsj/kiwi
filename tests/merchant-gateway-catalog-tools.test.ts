@@ -122,6 +122,7 @@ function fakeClient(calls: RecordedCall[], options: { fail?: boolean; expiresAt?
       calls.push({ method: "fetchServiceStatus", token });
       return {
         ...(options.storeState?{catalog_store_state:options.storeState}:{}),
+        opening_ref: "sha256:" + "d".repeat(64),
         first_product: {started_at: NOW, published_at: NOW, received_at: null},
         account: { merchant_id: MERCHANT_ID, email_verified: true },
         onboarding: {
@@ -235,6 +236,7 @@ describe("目录工具（kiwi_catalog_*）", () => {
     expect(payload.presence.state).toBe("unknown");
     expect(payload.note).toContain("名片已发布不等于能询价");
     expect(text(result)).not.toContain("user_code");
+    expect(text(result)).not.toContain("opening_ref");
     expect(calls).toEqual([{ method: "fetchServiceStatus", token: CREDENTIAL }]);
   });
 

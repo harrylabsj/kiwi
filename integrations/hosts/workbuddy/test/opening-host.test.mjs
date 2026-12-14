@@ -1306,3 +1306,122 @@ test("only the confirmed original opening can continue while Catalog reports pen
   assert.equal(f.publications.length, 0);
   assert.doesNotMatch(readFileSync(join(f.privateDir, "opening", "prepared.json"), "utf8"), /opn_|mkt_original/);
 });
+
+async function catalogReviewFixture() {
+  const f = await fixture();
+  const { namedWorkbook } = await import("../../../../scripts/fixtures/worksheet-selection.mjs");
+  const workbook = join(f.privateDir, "指定工作簿.xlsx");
+  writeFileSync(workbook, namedWorkbook("可上架",
+    '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名</t></is></c>' +
+    '<c r="B1" t="inlineStr"><is><t>单价</t></is></c></row><row r="4">' +
+    '<c r="A4" t="inlineStr"><is><t>测试工具</t></is></c><c r="B4"><v>21</v></c></row></sheetData></worksheet>'));
+  const hash = v => "sha256:" + createHash("sha256").update(JSON.stringify(v)).digest("hex");
+  const accountScope = f.app.accountScope, merchantId = "mkt_test_original";
+  const catalog = { accountScope, account: { merchant_id:merchantId, email_verified:true },
+    catalog_store_state:"no_catalog_record" };
+  const inventory = { accountScope, scope:"account", complete:true, existingStores:0, catalog };
+  const stats = { created:0, reviews:0, reservations:0 };
+  const controls = {};
+  f.providers.verifiedAccountStores = async () => ({ accountScope, storeInventory: inventory });
+  f.app.storeInventory = inventory;
+  let view;
+  const settings = {
+    origin:"https://catalog.example", accountScope, merchantId, requestId:"local-session-request-0001",
+    async ownerFetch(url, options) {
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      const base = settings.origin + "/v1/accounts/store-openings";
+      if (options.method === "POST") {
+        assert.equal(url, base);
+        assert.doesNotMatch(options.body, /可上架|私有采购|指定工作簿|测试工具|local-session|\.xlsx/);
+        const { profile, batch, request_id } = JSON.parse(options.body);
+        assert.equal(++stats.created, 1);
+        view = {
+          status:"awaiting_consent", opening_id:"opn_" + "j".repeat(32), merchant_id:merchantId,
+          profile, batch:batch ?? null, actions:["runtime:bind","card:publish","heartbeat"],
+          intent_digest:hash([profile,batch]), request_ref:hash(["kiwi.opening-request.v1",merchantId,request_id]),
+        };
+        catalog.catalog_store_state = "pending";
+        if (controls.loseCreate) throw Error("response lost");
+      } else {
+        assert.equal(options.method,"GET");
+        assert.ok(url === base + "/current" || url === base + "/" + view.opening_id);
+      }
+      return Response.json(view);
+    },
+    async presentReview(url) {
+      assert.equal(url, settings.origin + "/portal/openings/" + view.opening_id);
+      stats.reviews++;
+      if (controls.pretend) return true;
+      view.status = controls.cancel ? "canceled" : "awaiting_deployment";
+      view.consent_expires_at = Math.floor(Date.now()/1000) + 300;
+      catalog.opening_ref = hash(["kiwi.opening-resume.v1", merchantId, view.opening_id, view.intent_digest]);
+      if (controls.changeFile) writeFileSync(workbook,"changed");
+      if (controls.loseConfirm) throw Error("confirmation response lost");
+      if (controls.swapOwner) catalog.account.merchant_id = "mkt_replacement";
+    },
+  };
+  f.providers.catalogOpening = settings;
+  f.providers.reserveOriginalApplication = async ({ openingRef }) => {
+    stats.reservations++;
+    assert.equal(openingRef, catalog.opening_ref);
+    f.app.openingRef = controls.otherApp ? hash("another request") : openingRef;
+    return controls.otherApp === true;
+  };
+  f.providers.presentOwnerAuthorization = async () => false;
+  const input = { storeName:shop, workbook, worksheet:"可上架" };
+  return { f, stats, settings, catalog, controls, input, read:()=>view };
+}
+
+test("lost Catalog create and consent responses resume only the original visible worksheet", async () => {
+  const { f, stats, settings, controls, input, read } = await catalogReviewFixture();
+  controls.loseCreate = true;
+  assert.equal((await f.open().openCatalogStore(input)).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal(read().batch.visible_sheet, 2);
+  assert.equal(read().batch.rows, 1);
+  controls.loseCreate = false;
+  // Same file and same row count, but a different visible tab.
+  assert.equal((await f.open().openCatalogStore({...input, worksheet:"私有采购"})).code, "CHECK_ORIGINAL_OPENING");
+  const key = settings.requestId;
+  settings.requestId = "other-session-request-0001";
+  assert.equal((await f.open().openCatalogStore(input)).code, "CHECK_ORIGINAL_OPENING");
+  settings.requestId = key;
+  assert.deepEqual(stats,{created:1,reviews:0,reservations:0});
+  controls.loseConfirm = true;
+  assert.equal((await f.open().openCatalogStore(input)).code,"CHECK_ORIGINAL_OPENING");
+  controls.loseConfirm = false;
+  assert.equal((await f.open().openCatalogStore(input)).code,"CHECK_ORIGINAL_OPENING");
+  assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
+  assert.equal(f.publications.length, 0);
+});
+
+test("no owner decision, mismatched original reservation, withdrawal and file replacement all stop opening", async () => {
+  for (const [flag, code] of [["pretend","CHECK_ORIGINAL_OPENING"], ["cancel","OPENING_CANCELED"],
+    ["changeFile","CHECK_FILE"], ["swapOwner","CHECK_ORIGINAL_OPENING"], ["otherApp","CHECK_ORIGINAL_OPENING"]]) {
+    const {f, stats, controls, input} = await catalogReviewFixture();
+    controls[flag] = true;
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(result.code,code,flag);
+    assert.deepEqual(stats,{created:1,reviews:1,reservations:flag === "otherApp" ? 1 : 0});
+    assert.deepEqual(f.publications,[]);
+    assert.equal(f.custody.length,0);
+    assert.doesNotMatch(JSON.stringify(result),/opn_|mkt_|https:|可上架|xlsx|sha256/);
+  }
+});
+
+test("only the private host accepts a scoped Catalog operation and serializes the same conversation", async () => {
+  const {f, stats, input} = await catalogReviewFixture();
+  const host = f.open();
+  assert.deepEqual(await host.checkAccount(), {status:"no_existing_store"});
+  const check = await host.preflightStore(input);
+  assert.deepEqual(check, {status:"ready_for_review",uploaded:false});
+  assert.equal(check.openReservedStore,undefined);
+  assert.equal((await host.preflightStore(input, true)).code,"INVALID_OPENING_REQUEST");
+  assert.equal((await host.openCatalogStore({...input, requestId:"other"})).code,"INVALID_OPENING_REQUEST");
+  assert.equal((await host.openCatalogStore({storeName:shop,workbook:input.workbook})).code,"WORKSHEET_REQUIRED");
+  assert.deepEqual(stats,{created:0,reviews:0,reservations:0});
+  const first = host.openCatalogStore(input);
+  assert.deepEqual(await host.openCatalogStore(input),{status:"opening_in_progress"});
+  assert.equal((await first).code,"CHECK_ORIGINAL_OPENING");
+  assert.deepEqual(stats,{created:1,reviews:1,reservations:1});
+});
