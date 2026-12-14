@@ -12,7 +12,7 @@ const DEFAULT_CATALOG_URL = "https://catalog.kiwi.harrylabsj.com";
 // 一次性临时目录，避免冷启动因创建不了平台路径而 ENOENT（WP17 报告 §3.3）。
 // KIWI_CLOUD_PLATFORM_WORKSPACE 仅用于测试/特殊宿主覆盖该探测路径。
 const PLATFORM_WORKSPACE_DIR = process.env.KIWI_CLOUD_PLATFORM_WORKSPACE ?? "/workspace";
-// 样例商家名：与包内 app/cloud-sample 夹具、scripts/smoke-cloud-artifact.mjs 的 agent_card 断言一致；
+// 样例商家名：与包内 cloud-sample 夹具、scripts/smoke-cloud-artifact.mjs 的 agent_card 断言一致；
 // --sample 且未显式给 --merchant-name 时使用，使冒烟无需额外参数即可通过。
 const SAMPLE_MERCHANT_NAME = "Kiwi A2A Merchant";
 
@@ -474,7 +474,7 @@ async function main() {
   createdNames.push("pilot");
   mkdirSync(pilotDir, { recursive: true });
   if (options.sample) {
-    const sampleSource = path.join(PACKAGE_ROOT, "app", "cloud-sample", "products.json");
+    const sampleSource = path.join(PACKAGE_ROOT, "cloud-sample", "products.json");
     const sampleTable = JSON.parse(readFileSync(sampleSource, "utf8"));
     sampleTable.merchant_id = identity.owner_id;
     sampleTable.runtime_owner_id = identity.owner_id;
