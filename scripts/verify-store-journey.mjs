@@ -1370,17 +1370,21 @@ async function run() {
   const workbook = join(root, csv ? "private-local.csv" : "private-local.xlsx");
   const multiSheet = process.argv.includes("--named-worksheet");
   const worksheet = "春季 & 新品";
+  const changeBeforeReservation = process.argv.includes("--change-before-reservation");
+  let confirmedReads = 0;
+  if (changeBeforeReservation) assert.ok(managed && multiSheet && !resumeReview && !resumePreparation &&
+    !process.argv.includes("--store-only") && !rowRetry && !process.argv.includes("--excel-direct") &&
+    !process.argv.includes("--excel-form"));
   assert.ok(!csv || !multiSheet);
-  writeFileSync(
-    workbook,
-    csv ? "\uFEFF商品名称,单价,成本\r\n\r\n\r\n" + title + ',29.90,"私有采购,禁止上传"\r\n' :
+  const sampleWorkbook = (price) =>
+    csv ? "\uFEFF商品名称,单价,成本\r\n\r\n\r\n" + title + ',' + price + ',"私有采购,禁止上传"\r\n' :
     (multiSheet ? namedWorkbook : singleSheetXlsx)(
       multiSheet ? worksheet : "商品",
       '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>商品名称</t></is></c><c r="B1" t="inlineStr"><is><t>单价</t></is></c><c r="C1" t="inlineStr"><is><t>成本</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>' +
         title +
-        '</t></is></c><c r="B4"><v>29.90</v></c><c r="C4"><v>12.73</v></c></row></sheetData></worksheet>',
-    ),
-  );
+        '</t></is></c><c r="B4"><v>' + price + '</v></c><c r="C4"><v>12.73</v></c></row></sheetData></worksheet>',
+    );
+  writeFileSync(workbook, sampleWorkbook("29.90"));
   const direct = process.argv.includes("--excel-direct");
   const useForm = direct || process.argv.includes("--excel-form");
   let onlyStore = rowRetry || useForm || process.argv.includes("--store-only");
@@ -1399,6 +1403,10 @@ async function run() {
         assert.ok(init.method === "GET" || (init.method === "POST" && path === "/v1/accounts/store-openings"));
         assert.doesNotMatch(init.body ?? "", /私有采购|禁止上传|春季|private-local|12\.73|worksheet/);
         if (init.method === "POST") openingPosts++;
+        if (changeBeforeReservation && confirmed && init.method === "GET" && ++confirmedReads === 3) {
+          // Keep the same valid sheet, headers, path and row count, change only the price.
+          writeFileSync(workbook, sampleWorkbook("39.90"));
+        }
         const result = await ownerAccount.protectedRequest(init.method, path, init.body && JSON.parse(init.body));
         return Response.json(result);
       },
@@ -1502,7 +1510,22 @@ async function run() {
         assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
         console.log("PASS missing price in selected sheet stopped before intent, review and reservation");
       }
-      if (resumeReview) {
+      if (changeBeforeReservation) {
+        const original = readFileSync(workbook);
+        const held = await Promise.race([host.openCatalogStore(requestedStore), allocated.promise]);
+        assert.deepEqual(held, { status: "blocked", code: "CHECK_FILE" });
+        assert.equal(confirmedReads, 3);
+        assert.notEqual(sha256(readFileSync(workbook)), confirmed.batch.digest);
+        assert.equal(openingPosts, 1);
+        assert.equal(reviewCount, 1);
+        assert.equal(reservedRef, undefined);
+        assert.equal(existsSync(join(root, "application")), false);
+        assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+        writeFileSync(workbook, original);
+        const resumed = (await openingFactory())(providers);
+        managedLaunch = resumed.openCatalogStore(requestedStore);
+        console.log("PASS changed price after confirmation held before reserving the original application");
+      } else if (resumeReview) {
         await interruptReview(providers, requestedStore);
         assert.equal(reviewCount, 1);
         assert.equal(reservedRef, undefined);
@@ -1513,6 +1536,12 @@ async function run() {
         managedLaunch = resumed.openCatalogStore(requestedStore);
       } else managedLaunch = host.openCatalogStore(requestedStore);
       reservation = await Promise.race([managedLaunch, allocated.promise]);
+      if (changeBeforeReservation) {
+        assert.equal(openingPosts, 1);
+        assert.equal(reviewCount, 1);
+        assert.ok(reservedRef);
+        console.log("PASS restored original workbook resumed the same consent without a second intent or review");
+      }
     } else reservation = await host.preflightStore(requestedStore);
     assert.deepEqual(JSON.parse(JSON.stringify(reservation)), {status:"ready_for_reservation",uploaded:false});
     assert.equal(existsSync(join(root,"application")), false);
@@ -3159,7 +3188,8 @@ async function run() {
         listings_while_replaced:0, original_selection_restored:true, credential_stores:credentialStores} : {}),
       ...(redeployAtReturn ? {receipt_held_for_replacement:true, fresh_host_held:true,
         original_receipt_recovered:true, unchanged_application_bytes:true, additional_listings:0} : {}),
-      one_call: !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
+      ...(changeBeforeReservation ? { changed_price_held_before_reservation: true, opening_posts: openingPosts } : {}),
+      one_call: !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
         alternate_credentials_saved:false, alternate_uploads:0, original_selection_retained:true} : {}),
       ...(staleRuntime&&!staleArtifact?{old_runtime_held:true,old_runtime_credentials_saved:false,old_runtime_uploads:0,original_selection_retained:true}:{}),
