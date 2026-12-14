@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { extname, isAbsolute } from "node:path";
 import {
+  readOpeningSheet,
   readPublicationSheet,
   readPublicationCsv,
   TabularImportError,
@@ -72,6 +73,10 @@ export function inspectOpeningWorkbook(file: string, worksheet?: string) {
   try {
     const data = readWorkbookBytes(file);
     digest = createHash("sha256").update(data).digest("hex");
+    if (worksheet !== undefined && extname(file).toLowerCase() !== ".csv") {
+      const { sheet, visibleSheet } = readOpeningSheet(data, worksheet);
+      return { report: checkSheet(sheet), digest, visibleSheet };
+    }
     const report = checkSheet(selectedSheet(file, data, worksheet));
     return { report, digest };
   } catch (error) {

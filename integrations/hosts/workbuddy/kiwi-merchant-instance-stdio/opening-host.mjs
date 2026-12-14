@@ -1,6 +1,7 @@
 /** Private host library. No CLI entry point, account lookup, deployment or
  * permission issuance. The platform integration owns all of those decisions.
  * A workspace marker alone has no authority, even if every local hash matches. */
+import { catalogSession } from "./opening-catalog.mjs";
 import { spawnSync } from "node:child_process";
 import { supportsMerchantOpening } from "../../../../scripts/lib/merchant-opening-package.mjs";
 import { installationState, openingReadiness } from "./opening-readiness.mjs";
@@ -103,7 +104,7 @@ function verifyProgram(release) {
 // Only the trusted host can check account-wide store discovery. WorkBuddy's
 // task-scoped inspect may return an empty list even for an existing merchant.
 // The current reserved placeholder is excluded from existing Kiwi stores.
-function requireNewStore(verified) {
+function requireNewStore(verified, reviewing = false) {
   const inventory = verified?.storeInventory;
   requireMatch(
     validHash(verified?.accountScope) && inventory && inventory.scope === "account" && inventory.complete === true &&
@@ -141,8 +142,9 @@ function requireNewStore(verified) {
         "kiwi.opening-resume.v1", original.merchant_id, original.opening_id, original.intent_digest,
       ])), "CHECK_ORIGINAL_OPENING");
     return hash(JSON.stringify(["catalog-opening-v1", verified.accountScope, evidence.opening_ref,
-      original.profile.name, original.batch?.digest ?? null]));
+      original.profile.name, original.batch?.digest ?? null, original.batch?.visible_sheet ?? null]));
   }
+  if (reviewing && state === "pending") return;
   if (state === "pending" || state === "intent_only") throw new Hold("CHECK_ORIGINAL_OPENING");
   requireMatch(state === "no_catalog_record", "ACCOUNT_STORES_UNVERIFIED");
   return hash(JSON.stringify(["catalog-account-v1", verified.accountScope, evidence.account.merchant_id]));
@@ -265,13 +267,19 @@ function matchReservation(expected, actual) {
 /** Host-only methods. Providers must obtain current account/application evidence
  * independently. Never implement them using model supplied fields or local markers. */
 export function createOpeningHost(host) {
+  const center = host && Object.hasOwn(host, "catalogOpening") ? catalogSession(host.catalogOpening) : undefined;
   // No app, workspace, file, deployment or credential is needed for this
   // private pre-allocation check. Never accept a model-supplied inventory.
-  async function accountSnapshot() {
+  async function accountEvidence() {
     requireMatch(typeof host?.verifiedAccountStores === "function", "ACCOUNT_STORES_UNVERIFIED");
     let evidence;
     try { evidence = await host.verifiedAccountStores(); }
     catch { throw new Hold("ACCOUNT_STORES_UNVERIFIED"); }
+    return evidence;
+  }
+  async function accountSnapshot(continuation = false) {
+    const raw = await accountEvidence();
+    const evidence = center && continuation ? await center.verified(raw) : raw;
     const catalogAccount = requireNewStore(evidence);
     return { accountScope: evidence.accountScope, catalogAccount, confirmedOpening: evidence.confirmedOpening };
   }
@@ -297,28 +305,48 @@ export function createOpeningHost(host) {
 
   // Before a placeholder exists: no workspace access, selection, credential
   // or platform mutation. Only the original host process can continue.
-  async function preflightStore(request, ...extra) {
+  async function prepareRequest(request, withReview, extra) {
     return guarded(async () => {
       requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
       const input = openingInput(request);
-      const account = await accountSnapshot();
-      let digest, rows;
+      const raw = await accountEvidence();
+      const catalogAccount = requireNewStore(raw, Boolean(center && withReview));
+      let account = { accountScope: raw.accountScope, catalogAccount, confirmedOpening: raw.confirmedOpening };
+      let digest, rows, visibleSheet;
       if (input.workbook) {
         const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
         const inspection = inspectOpeningWorkbook(input.workbook, input.worksheet);
         if (inspection.report.status !== "checked") return inspection.report;
         digest = inspection.digest;
         rows = inspection.report.rows.length;
+        visibleSheet = inspection.visibleSheet;
+        if (input.worksheet !== undefined)
+          requireMatch(Number.isSafeInteger(visibleSheet) && visibleSheet > 0 && visibleSheet <= 128, "CHECK_FILE");
         requireMatch(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), "CHECK_FILE");
+      }
+      // Reject an incompatible cloud package before requesting owner consent.
+      const { release } = await openingRelease();
+      if (center && !withReview) return { status: "ready_for_review", uploaded: false };
+      if (center) {
+        const hold = await center.review(raw, input.storeName, digest ? {
+          digest: "sha256:" + digest, rows, ...(visibleSheet ? { visible_sheet: visibleSheet } : {}),
+        } : null);
+        if (hold) throw new Hold(hold);
+        account = await accountSnapshot(true);
+        // A long owner interaction may outlive the file that was checked.
+        if (input.workbook) {
+          const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
+          const fresh = inspectOpeningWorkbook(input.workbook, input.worksheet);
+          requireMatch(fresh.report.status === "checked" && fresh.digest === digest &&
+            fresh.visibleSheet === visibleSheet, "CHECK_FILE");
+        }
       }
       if (account.confirmedOpening) {
         requireMatch(account.confirmedOpening.profile.name === input.storeName &&
-          account.confirmedOpening.batch?.rows === rows &&
+          account.confirmedOpening.batch?.rows === rows && account.confirmedOpening.batch?.visible_sheet === visibleSheet &&
           (account.confirmedOpening.batch?.digest ?? null) === (digest ? "sha256:" + digest : null),
           "CHECK_ORIGINAL_OPENING");
       }
-      // Reject an incompatible cloud package before requesting an application.
-      const { release } = await openingRelease();
       const reservation = {
         ...account, digest, artifact: release.artifactSha256, version: release.version,
         expires: Date.now() + ttl,
@@ -347,7 +375,13 @@ export function createOpeningHost(host) {
         typeof host.startAdapter === "function",
       "HOST_VERIFICATION_REQUIRED",
     );
-    const app = inspectTarget(host.workspace, await host.verifiedApplication(), receiptOnly, openingNew);
+    const evidence = await host.verifiedApplication();
+    const verified = center && openingNew ? await center.verified(evidence) : evidence;
+    if (center && openingNew) requireMatch(
+      validHash(verified.openingRef) && verified.openingRef === verified.storeInventory.catalog.opening_ref,
+      "CHECK_ORIGINAL_OPENING",
+    );
+    const app = inspectTarget(host.workspace, verified, receiptOnly, openingNew);
     const root = realpathSync(host.privateDir),
       stat = lstatSync(root);
     requireMatch(
@@ -979,7 +1013,7 @@ export function createOpeningHost(host) {
       if (!resume) input = openingInput(input);
       if (reservation) {
         requireMatch(Date.now() < reservation.expires, "OPENING_EXPIRED");
-        matchReservation(reservation, await accountSnapshot());
+        matchReservation(reservation, await accountSnapshot(true));
         await openingRelease(reservation);
         requireMatch(typeof host.presentOwnerAuthorization === "function", "PRIVATE_OWNER_REQUIRED");
       }
@@ -1086,6 +1120,7 @@ export function createOpeningHost(host) {
             const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
             const check = inspectOpeningWorkbook(input.workbook, input.worksheet);
             requireMatch(check.report.status === "checked" && check.report.rows.length === approved.batch.rows &&
+              check.visibleSheet === approved.batch.visible_sheet &&
               "sha256:" + check.digest === approved.batch.digest, "CHECK_ORIGINAL_OPENING");
           }
           if (input.workbook && (!saved || reselect)) {
@@ -1145,9 +1180,35 @@ export function createOpeningHost(host) {
       }
     });
   }
+  // One trusted conversation call. The platform must resolve the same reservation
+  // by openingRef on retry, with independent owner approval for resources and fees.
+  let reserving = false;
+  async function openCatalogStore(request, ...extra) {
+    if (reserving) return { status: "opening_in_progress" };
+    reserving = true;
+    try {
+      return await guarded(async () => {
+        requireMatch(center && typeof host.reserveOriginalApplication === "function",
+          "HOST_VERIFICATION_REQUIRED");
+        requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
+        const checked = await prepareRequest(request, true, []);
+        if (checked.status !== "ready_for_reservation") return checked;
+        const { accountScope, confirmedOpening: view } = await accountSnapshot(true);
+        const openingRef = hash(JSON.stringify([
+          "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
+        ]));
+        const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
+        requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
+        return checked.openReservedStore();
+      });
+    } finally {
+      reserving = false;
+    }
+  }
   return {
     checkAccount,
-    preflightStore,
+    openCatalogStore,
+    preflightStore: (request, ...extra) => prepareRequest(request, false, extra),
     openStore: (input) =>
       input === undefined
         ? Promise.resolve({ status: "blocked", code: "INVALID_OPENING_REQUEST" })

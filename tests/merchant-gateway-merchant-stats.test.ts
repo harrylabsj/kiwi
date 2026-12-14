@@ -213,3 +213,22 @@ it("目录查店保留原绑定和名片版本，拒绝候选冲突、缺失证�
       onboarding:{status:"not_started",authorization_url:"",expires_at:""}},
   ])await expect(lookup(patch)).rejects.toThrow(/inconsistent Catalog store history/);
 });
+
+it("只在未分配原应用的本人待办中保留有效续办引用", async () => {
+  const opening_ref = "sha256:" + "b".repeat(64);
+  const data = {
+    ok: true, catalog_store_state: "pending", opening_ref, account:{merchant_id:"mkt_a",email_verified:true},
+    onboarding:{status:"not_started",authorization_url:"",expires_at:""},
+    card:{published:false,origin:"",verification_level:"unknown"},
+    presence:{state:"unknown",last_seen_at:""},listings:{used:0,total:5,plan:"lite"},
+  };
+  const lookup = (patch: Record<string,unknown>) =>
+    client(stubFetch({ body: { ...data, ...patch } })).fetchServiceStatus("fixture");
+  expect((await lookup({})).opening_ref).toBe(opening_ref);
+  expect((await lookup({opening_ref:undefined})).opening_ref).toBeUndefined();
+  for (const patch of [
+    {opening_ref: "bad"}, {catalog_store_state:"no_catalog_record"}, {catalog_store_state:"history"},
+    {account:{...data.account,email_verified:false}}, {listings:{...data.listings,used:1}},
+    {onboarding:{...data.onboarding,status:"binding"}}, {card:{...data.card,published:true}},
+  ]) await expect(lookup(patch)).rejects.toThrow(/inconsistent Catalog opening reference/);
+});

@@ -90,6 +90,8 @@ export interface MerchantStats {
 /** 商家当前上云/名片/心跳/商品名额状态，只读自 Catalog。 */
 export interface MerchantServiceStatus {
   /** Catalog-account evidence only. Never establishes WorkBuddy ownership. */
+  /** Private correlation only. Never forward this as an MCP result or as authorization. */
+  readonly opening_ref?: string;
   readonly catalog_store_state?: "unverified" | "multiple" | "pending" | "history" | "recoverable" |
     "intent_only" | "no_catalog_record";
   readonly first_product?: Partial<Record<
@@ -366,6 +368,11 @@ export class MerchantPublicationClient {
     }
     const state = body.catalog_store_state;
     const modern = state !== undefined;
+    const reference = body.opening_ref;
+    if (reference !== undefined && (typeof reference !== "string" || !/^sha256:[a-f0-9]{64}$/.test(reference) ||
+        state !== "pending" || account.email_verified !== true || status !== "not_started" || authorizationUrl ||
+        asString(onboarding, "expires_at") || card.published || asString(card, "origin") || used !== 0))
+      throw new CatalogSourceError("response_invalid", "inconsistent Catalog opening reference");
     const recoverable = state === "recoverable";
     const target = typeof card.agent_id==="string" && /^cagt_[a-zA-Z0-9_-]{1,90}$/.test(card.agent_id) &&
       account.email_verified===true && status==="published" && card.published===true;
@@ -380,6 +387,7 @@ export class MerchantPublicationClient {
           (status!=="not_started" || card.published || used>0 || authorizationUrl!=="" || asString(card,"origin")!=="")))
       throw new CatalogSourceError("response_invalid","inconsistent Catalog store history");
     return {
+      ...(reference === undefined ? {} : { opening_ref: reference }),
       ...(modern ? {catalog_store_state:state as MerchantServiceStatus["catalog_store_state"]} : {}),
       ...(body.first_product === undefined ? {} : { first_product: first }),
       account: {
