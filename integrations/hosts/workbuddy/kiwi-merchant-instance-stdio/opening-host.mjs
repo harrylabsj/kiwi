@@ -1,6 +1,7 @@
 /** Private host library. No CLI entry point, account lookup, deployment or
  * permission issuance. The platform integration owns all of those decisions.
  * A workspace marker alone has no authority, even if every local hash matches. */
+import { publishedRelease } from "./opening-release.mjs";
 import { catalogSession } from "./opening-catalog.mjs";
 import { spawnSync } from "node:child_process";
 import { supportsMerchantOpening } from "../../../../scripts/lib/merchant-opening-package.mjs";
@@ -75,6 +76,12 @@ function verifyProgram(release) {
       Array.isArray(manifest.files),
     "RELEASE_NOT_VERIFIED",
   );
+  if (release.published) {
+    const { sourceCommit, count, bytes } = release.published;
+    requireMatch(!Object.hasOwn(manifest,"local_test_only") && manifest.source_commit === sourceCommit &&
+      manifest.file_count === count && manifest.files.length === count && manifest.total_bytes === bytes &&
+      manifest.files.reduce((sum, file) => sum + file.size, 0) === bytes, "RELEASE_NOT_VERIFIED");
+  }
   const paths = new Set();
   const entries = manifest.files.map((item) => {
     requireMatch(
@@ -267,6 +274,8 @@ function matchReservation(expected, actual) {
 /** Host-only methods. Providers must obtain current account/application evidence
  * independently. Never implement them using model supplied fields or local markers. */
 export function createOpeningHost(host) {
+  const fromSession = host && Object.hasOwn(host, "cloudSession") ? publishedRelease(host.cloudSession) : undefined;
+  const hasRelease = () => fromSession ? !("verifiedRelease" in host) : typeof host.verifiedRelease === "function";
   const center = host && Object.hasOwn(host, "catalogOpening") ? catalogSession(host.catalogOpening) : undefined;
   // No app, workspace, file, deployment or credential is needed for this
   // private pre-allocation check. Never accept a model-supplied inventory.
@@ -285,7 +294,12 @@ export function createOpeningHost(host) {
   }
   async function openingRelease(reservation) {
     let release;
-    try { release = { ...await host.verifiedRelease() }; }
+    try {
+      requireMatch(hasRelease(), "RELEASE_NOT_VERIFIED");
+      release = { ...await (fromSession
+        ? fromSession(Boolean(center && reservation?.confirmedOpening))
+        : host.verifiedRelease()) };
+    }
     catch { throw new Hold("RELEASE_NOT_VERIFIED"); }
     if (reservation) requireMatch(
       release.artifactSha256 === reservation.artifact && release.version === reservation.version,
@@ -309,7 +323,7 @@ export function createOpeningHost(host) {
     return guarded(async () => {
       requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
       const input = openingInput(request);
-      const raw = await accountEvidence();
+      let raw = await accountEvidence();
       const catalogAccount = requireNewStore(raw, Boolean(center && withReview));
       let account = { accountScope: raw.accountScope, catalogAccount, confirmedOpening: raw.confirmedOpening };
       let digest, rows, visibleSheet;
@@ -326,6 +340,15 @@ export function createOpeningHost(host) {
       }
       // Reject an incompatible cloud package before requesting owner consent.
       const { release } = await openingRelease();
+      if (fromSession) {
+        // Rechecking registry signatures can take time. Do not create an
+        // intent for a newly selected merchant or a now occupied account.
+        requireMatch(center, "HOST_VERIFICATION_REQUIRED");
+        const fresh = await accountEvidence();
+        requireMatch(fresh.accountScope === account.accountScope &&
+          requireNewStore(fresh, withReview) === catalogAccount, "ACCOUNT_STORES_UNVERIFIED");
+        raw = fresh;
+      }
       if (center && !withReview) return { status: "ready_for_review", uploaded: false };
       if (center) {
         const hold = await center.review(raw, input.storeName, digest ? {
@@ -397,9 +420,10 @@ export function createOpeningHost(host) {
     return { dir, digest: hash(bytes) };
   }
   async function current(receiptOnly = false, openingNew = !receiptOnly) {
+    if (fromSession && openingNew) requireMatch(center, "HOST_VERIFICATION_REQUIRED");
     requireMatch(
       typeof host.verifiedApplication === "function" &&
-        typeof host.verifiedRelease === "function" &&
+        hasRelease() &&
         typeof host.storeCredential === "function" &&
         typeof host.verifiedDeployment === "function" &&
         typeof host.startAdapter === "function",
@@ -463,7 +487,13 @@ export function createOpeningHost(host) {
           replay: true,
         };
       }
+      if (fromSession) requireMatch(session?.reservation?.confirmedOpening, "CHECK_ORIGINAL_OPENING");
       const { release, source } = await openingRelease(session?.reservation);
+      if (fromSession) {
+        const checked = await current();
+        matchReservation(session.reservation, checked.app);
+        requireMatch(checked.app.target === app.target && checked.dir === dir, "INSTALLATION_MISMATCH");
+      }
       requireMatch(
         !source.startsWith(app.workspace + sep) && source !== app.workspace,
         "RELEASE_NOT_VERIFIED",

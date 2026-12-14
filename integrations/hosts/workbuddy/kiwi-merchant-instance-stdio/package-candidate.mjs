@@ -24,16 +24,20 @@ const stage = mkdtempSync(join(tmpdir(), "kiwi-adapter-pack-"));
 try {
   const out = resolve(args[1]);
   mkdirSync(out, { recursive: true });
+  // cloud-session.mjs resolves its Python inspector relative to the bundled host.
+  const inspectors = ["inspect_cloud_cli.py", "cloud_manifest.py", "installed_cloud.py", "resource_guard.py"];
+  const deployment = new URL("../kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/", import.meta.url);
+  for (const file of inspectors) copyFileSync(new URL(file, deployment), join(stage, file));
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.89",
+    version: "0.2.90",
     private: true,
     type: "module",
     license: "Apache-2.0",
     bin: { "kiwi-workbuddy-adapter": "cli.mjs" },
     engines: { node: ">=22.19.0" },
     exports: {"./opening-host":"./opening-host.mjs"},
-    files: ["cli.mjs", "opening-host.mjs","mcp-excel.json", "README.md", "LICENSE"],
+    files: ["cli.mjs", "opening-host.mjs", ...inspectors, "mcp-excel.json", "README.md", "LICENSE"],
   };
   writeFileSync(join(stage, "package.json"), JSON.stringify(meta, null, 2) + "\n");
   copyFileSync(join(repo, "LICENSE"), join(stage, "LICENSE"));
