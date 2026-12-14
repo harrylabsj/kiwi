@@ -310,6 +310,55 @@ request('inspect').then(item=>{
   );
 }
 
+const deviceReceiptControls = `<section id="receipt-panel" hidden>
+  <p>可核对本次提交结果。查询不会创建、替换或停用任何审批凭据。</p>
+  <button id="receipt" type="button">核对本次结果</button></section>`;
+
+// Keep only the opaque receipt reference in this origin's tab until the
+// outcome is known. No assertion, authorization code, login or key is saved.
+const deviceReceiptScript = `
+const retry=document.getElementById('receipt'),panel=document.getElementById('receipt-panel');
+const isRecovery=path.endsWith('/recovery/');
+const validRef=value=>typeof value==='string'&&(isRecovery?/^recover_[a-f0-9]{64}$/:/^backup_[a-f0-9]{64}$/).test(value);
+const receiptKey='kiwi.device.receipt.v1:'+path;
+let submitted,checking=false;
+function remember(ref){
+ if(!validRef(ref))throw Error();
+ submitted=ref;
+ try{window.sessionStorage.setItem(receiptKey,ref);}catch{}
+}
+function clearReceipt(offerLookup=false){
+ if(!offerLookup)submitted=undefined;
+ try{window.sessionStorage.removeItem(receiptKey);}catch{}
+ panel.hidden=!offerLookup;retry.disabled=false;
+}
+async function checkReceipt(){
+ if(!submitted||checking)return;
+ checking=true;retry.disabled=true;panel.hidden=false;
+ try{
+   const s=await session();
+   const info=await post(path+'receipt',{request_ref:submitted},s.csrf_token);
+   if(info.status!=='completed'||!['registered','revoked'].includes(info.credential_state)||
+      typeof info.completed_at!=='string'||!Number.isFinite(Date.parse(info.completed_at))||
+      !Number.isSafeInteger(info.retired)||info.retired<0||(!isRecovery&&info.retired!==0))throw Error();
+   clearReceipt();
+   const when=new Date(info.completed_at).toLocaleString('zh-CN');
+   const outcome=isRecovery?'这次恢复已完成，停用了 '+info.retired+' 份原凭据。':'这次备用凭据登记已完成。';
+   const state=info.credential_state==='registered'?'本次新增的凭据仍登记在本店。':'本次新增的凭据后来已停用，不能用于审批。';
+   show(when+' · '+outcome+state+'经营决定仍需本人逐笔签名。');
+ }catch{
+   show('暂时无法核实本次提交结果。请在原账号重查，勿重复登记、恢复或签名。');
+ }finally{checking=false;retry.disabled=false;}
+}
+retry.onclick=checkReceipt;
+async function beginOrCheck(button,message){
+ try{
+   const saved=window.sessionStorage.getItem(receiptKey);
+   if(validRef(saved)){submitted=saved;await checkReceipt();return;}
+ }catch{}
+ try{await session();button.disabled=false;show(message);}catch{show('请先登录原店');}
+}`;
+
 function renderDeviceRecovery(nonce:string):string {
   return shell(nonce,"恢复审批设备",
     `<h1>恢复本店审批设备</h1>
@@ -321,11 +370,13 @@ function renderDeviceRecovery(nonce:string):string {
     <pre id="reference"></pre>
     <label>本次独立恢复码<input type="password" id="proof" maxlength="43" autocomplete="off" spellcheck="false"></label>
     <label><input type="checkbox" id="consent">我确认所有原审批凭据均无法使用，同意停用并仅保留本次新凭据</label>
-    <button id="finish" disabled>验证新设备并确认替换</button></section>`,
+    <button id="finish" disabled>验证新设备并确认替换</button></section>
+    ${deviceReceiptControls}`,
     `const begin=document.getElementById('begin'),finish=document.getElementById('finish'),proof=document.getElementById('proof'),consent=document.getElementById('consent');
 const path='/merchant/api/v1/webauthn/recovery/';
 document.getElementById('shop').textContent='当前店铺 '+location.origin;
-session().then(()=>{begin.disabled=false;show('尚未替换任何凭据');}).catch(()=>show('请先登录原店'));
+${deviceReceiptScript}
+beginOrCheck(begin,'尚未替换任何凭据');
 begin.onclick=async()=>{
  begin.disabled=true;
  try{
@@ -357,12 +408,17 @@ begin.onclick=async()=>{
        if(!signed||signed.id!==key.id)throw Error();
        const assertion={credential_id:signed.id,client_data_json:enc(signed.response.clientDataJSON),
          authenticator_data:enc(signed.response.authenticatorData),signature:enc(signed.response.signature)};
+       remember(staged.request_ref);
        const result=await post(path+'confirm',{request_id:start.request_id,assertion,replace_all:true,retire_count:staged.retire_count},
          s.csrf_token,{'x-recovery-authorization':code});
        if(result.status!=='recovered'||result.credential_count!==1||result.retired!==staged.retire_count)throw Error();
+       clearReceipt(true);
        document.getElementById('review').hidden=true;
        show('已恢复审批设备。原凭据不再可用。请回会话核对原申请，经营决定仍需本人逐笔签名。');
-     }catch{show('未能核实恢复结果。请核对原店与独立授权，不要重复提交或改用首次登记。');}
+     }catch{
+       if(submitted){document.getElementById('review').hidden=true;await checkReceipt();}
+       else show('未能完成验证。请核对原店与独立授权，不要改用首次登记。');
+     }
    };
  }catch{show('无法核实恢复申请。请返回会话核对原店和恢复渠道。');}
 };`);
@@ -377,11 +433,13 @@ function renderBackupPage(nonce:string):string {
     <p class="warn">请只在自己控制的设备上办理。新增凭据以后可以签署本店审批。此次不会移除原凭据，也不会批准任何经营申请。</p>
     <p>先在此设备创建新凭据，再用原有凭据单独签名。请在五分钟内完成。若所有原凭据都无法使用，请停止并联系独立恢复渠道。</p>
     <button id="prepare" disabled>创建新凭据</button>
-    <button id="confirm" disabled>用原凭据确认添加</button>`,
+    <button id="confirm" disabled>用原凭据确认添加</button>
+    ${deviceReceiptControls}`,
     `const prepare=document.getElementById('prepare'),confirm=document.getElementById('confirm');
 document.getElementById('shop').textContent='当前店铺 '+location.origin;
 const path='/merchant/api/v1/webauthn/backup/';
-session().then(()=>{prepare.disabled=false;show('尚未创建新凭据');}).catch(()=>show('请先登录原店'));
+${deviceReceiptScript}
+beginOrCheck(prepare,'尚未创建新凭据');
 prepare.onclick=async()=>{
  prepare.disabled=true;
  try{
@@ -396,9 +454,10 @@ prepare.onclick=async()=>{
      response:{clientDataJSON:enc(key.response.clientDataJSON),attestationObject:enc(key.response.attestationObject)}};
    const staged=await post(path+'stage',{request_id:start.request_id,response},s.csrf_token);
    const allowed=staged.allow_credentials.map(c=>({type:'public-key',id:b64(c.id)}));
-   if(!allowed.length)throw Error();
+   if(!allowed.length||!validRef(staged.request_ref))throw Error();
    show('新凭据尚未获准审批。请使用原有凭据签名确认添加。');
    confirm.onclick=async()=>{
+     if(confirm.disabled)return;
      confirm.disabled=true;
      try{
        const remaining=Date.parse(staged.expires_at)-Date.now();
@@ -408,10 +467,12 @@ prepare.onclick=async()=>{
        if(!signed)throw Error();
        const assertion={credential_id:signed.id,client_data_json:enc(signed.response.clientDataJSON),
          authenticator_data:enc(signed.response.authenticatorData),signature:enc(signed.response.signature)};
+       remember(staged.request_ref);
        const result=await post(path+'confirm',{request_id:start.request_id,assertion},s.csrf_token);
        if(result.status!=='registered'||result.credential_count!==allowed.length+1)throw Error();
-       show('备用凭据已登记，原凭据仍有效。当前有 '+result.credential_count+' 个审批凭据。请返回会话核对。');
-     }catch{show('未能核实登记结果。请返回会话核对凭据数量，暂勿重复办理。');}
+       clearReceipt(true);
+       show('备用凭据已登记，原凭据仍有效。办理时共有 '+result.credential_count+' 个审批凭据。请返回会话核对。');
+     }catch{if(submitted)await checkReceipt();else show('未能完成原凭据验证。请先核对原店。');}
    };
    confirm.disabled=false;
  }catch{show('未完成登记。若系统已创建凭据，它尚不能用于本店审批。请核对原店和原有凭据。');}

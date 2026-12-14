@@ -53,6 +53,22 @@ CREATE TABLE IF NOT EXISTS workbench_webauthn_registrations (
   created_at TEXT NOT NULL,
   used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS workbench_device_operations (
+  operation_digest TEXT PRIMARY KEY,
+  merchant_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('backup','recovery')),
+  expires_at TEXT NOT NULL,
+  receipt_digest TEXT UNIQUE,
+  credential_digest TEXT,
+  retired_count INTEGER,
+  completed_at TEXT,
+  CHECK ((completed_at IS NULL AND receipt_digest IS NULL AND credential_digest IS NULL AND retired_count IS NULL)
+      OR (completed_at IS NOT NULL AND receipt_digest IS NOT NULL AND credential_digest IS NOT NULL
+          AND retired_count IS NOT NULL AND retired_count >= 0))
+);
+CREATE INDEX IF NOT EXISTS workbench_device_pending ON workbench_device_operations(merchant_id,actor_id,expires_at)
+  WHERE completed_at IS NULL;
 CREATE TABLE IF NOT EXISTS workbench_confirmation_requests (
   confirmation_id TEXT PRIMARY KEY,
   request_ref TEXT UNIQUE NOT NULL,
@@ -207,6 +223,17 @@ function backupDigest(parts: unknown[]) {
   return createHash("sha256")
     .update(JSON.stringify(["kiwi.backup-device.v1", ...parts]))
     .digest("base64url");
+}
+
+type DeviceOperation = "backup" | "recovery";
+
+function deviceReference(kind: DeviceOperation, challenge: string) {
+  const prefix = kind === "backup" ? "backup_" : "recover_";
+  return prefix + createHash("sha256").update(challenge).digest("hex");
+}
+
+function deviceDigest(ctx: BackupContext, kind: DeviceOperation, field: string, value: string) {
+  return backupDigest(["device-operation", kind, ctx.merchantId, ctx.actorId, ctx.origin, ctx.binding, field, value]);
 }
 
 function backupUnavailable(): never {
@@ -497,6 +524,58 @@ export class WorkbenchConfirmationStore {
     return this.backupRoster(merchantId, actorId, origin).length;
   }
 
+  // Only the short-lived hold and completed receipt survive restart. A
+  // challenge, staged credential or login is never restored from this table.
+  private holdDeviceOperation(ctx: BackupContext, kind: DeviceOperation, id: string, expiry: string) {
+    inImmediateTransaction(this.db, () => {
+      const now = this.now();
+      if (!ctx.current() || !(Date.parse(now) < Date.parse(expiry))) return backupUnavailable();
+      this.db.prepare(`DELETE FROM workbench_device_operations
+        WHERE merchant_id=? AND actor_id=? AND completed_at IS NULL AND expires_at<=?`)
+        .run(ctx.merchantId,ctx.actorId,now);
+      this.db.prepare(`INSERT INTO workbench_device_operations
+        (operation_digest,merchant_id,actor_id,kind,expires_at) VALUES (?,?,?,?,?)`)
+        .run(deviceDigest(ctx,kind,"request",id),ctx.merchantId,ctx.actorId,kind,expiry);
+    });
+  }
+
+  private completeDeviceOperation(ctx: BackupContext, kind: DeviceOperation, id: string,
+    staged: NonNullable<BackupRequest["staged"]>, retired: number, stamp: string) {
+    const reference = deviceReference(kind,staged.challenge);
+    const key = staged.credential;
+    const credential = backupDigest(["device-key",key.credentialId,key.publicKeyPem.trim()]);
+    const saved = this.db.prepare(`UPDATE workbench_device_operations
+      SET completed_at=?,receipt_digest=?,credential_digest=?,retired_count=?
+      WHERE operation_digest=? AND merchant_id=? AND actor_id=? AND kind=?
+        AND completed_at IS NULL AND expires_at>?`).run(
+      stamp,deviceDigest(ctx,kind,"receipt",reference),credential,retired,
+      deviceDigest(ctx,kind,"request",id),ctx.merchantId,ctx.actorId,kind,stamp);
+    if (saved.changes !== 1 || !ctx.current()) return backupUnavailable();
+    // A changed roster invalidates all outstanding ceremonies for this owner.
+    this.db.prepare(`DELETE FROM workbench_device_operations
+      WHERE merchant_id=? AND actor_id=? AND completed_at IS NULL`).run(ctx.merchantId,ctx.actorId);
+  }
+
+  deviceReceipt(ctx: BackupContext, kind: DeviceOperation, reference: string) {
+    const format = kind === "recovery" ? /^recover_[a-f0-9]{64}$/ : /^backup_[a-f0-9]{64}$/;
+    if (!format.test(reference) || !ctx.login || !ctx.current() || !/^bound_[a-f0-9]{64}$/.test(ctx.binding))
+      return backupUnavailable();
+    const row = this.db.prepare(`SELECT completed_at,retired_count,credential_digest FROM workbench_device_operations
+      WHERE receipt_digest=? AND merchant_id=? AND actor_id=? AND kind=? AND completed_at IS NOT NULL`)
+      .get(deviceDigest(ctx,kind,"receipt",reference),ctx.merchantId,ctx.actorId,kind);
+    const unknown = {status:"unverified"} as const;
+    if (!row || typeof row.completed_at!=="string" || !Number.isFinite(Date.parse(row.completed_at)) ||
+        new Date(row.completed_at).toISOString()!==row.completed_at || typeof row.retired_count!=="number" ||
+        !Number.isSafeInteger(row.retired_count) || row.retired_count<0) return unknown;
+    const keys = this.db.prepare(`SELECT credential_id, public_key_pem, revoked_at FROM workbench_webauthn_credentials
+      WHERE merchant_id=? AND actor_id=? AND origin=? AND rp_id=?`)
+      .all(ctx.merchantId,ctx.actorId,ctx.origin,new URL(requireHttpsOrigin(ctx.origin)).hostname);
+    const matched = keys.filter(key => backupDigest(["device-key",key.credential_id,key.public_key_pem])===row.credential_digest);
+    if (matched.length !== 1 || !ctx.current()) return unknown;
+    return {status:"completed", completed_at:row.completed_at, retired:row.retired_count,
+      credential_state:matched[0]!.revoked_at===null ? "registered" : "revoked"} as const;
+  }
+
   private backupOwner(ctx: BackupContext) {
     const { merchantId, actorId, origin, binding, login } = ctx;
     if (
@@ -552,6 +631,7 @@ export class WorkbenchConfirmationStore {
       return backupUnavailable();
     const id = "backup_" + randomBytes(24).toString("base64url");
     const expires_at = new Date(now + 300000).toISOString();
+    this.holdDeviceOperation(ctx,"backup",id,expires_at);
     this.backups.set(id, { scope, challenge: options.challenge, expires_at });
     return { request_id: id, options, expires_at };
   }
@@ -584,6 +664,7 @@ export class WorkbenchConfirmationStore {
     ]);
     pending.staged = { challenge, credential };
     return {
+      request_ref: deviceReference("backup",challenge),
       challenge,
       rp_id: rpId,
       expires_at: pending.expires_at,
@@ -630,6 +711,7 @@ export class WorkbenchConfirmationStore {
         origin: ctx.origin,
         rpId,
       });
+      this.completeDeviceOperation(ctx,"backup",id,staged,0,this.now());
       return { status: "registered", credential_count: roster.length + 1 };
     });
     this.backups.delete(id);
@@ -679,6 +761,7 @@ export class WorkbenchConfirmationStore {
     const options=await this.deviceRegistrationOptions(ctx,rpId,roster);
     if(this.recoveries.size>=64||this.recoveryOwner(ctx).scope!==scope)return backupUnavailable();
     const id="restore_"+randomBytes(24).toString("base64url"),expires_at=new Date(now+300000).toISOString();
+    this.holdDeviceOperation(ctx,"recovery",id,expires_at);
     this.recoveries.set(id,{scope,challenge:options.challenge,expires_at});
     return {request_id:id,expires_at,options,retire_count:active};
   }
@@ -693,7 +776,7 @@ export class WorkbenchConfirmationStore {
     p.preparedAt=this.now();
     const challenge=backupDigest(["replace-all",p.scope,id,p.challenge,p.expires_at,p.preparedAt,credential]);
     p.staged={challenge,credential};
-    return {request_ref:"recover_"+createHash("sha256").update(challenge).digest("hex"),challenge,
+    return {request_ref:deviceReference("recovery",challenge),challenge,
       credential_id:credential.credentialId,rp_id:rpId,retire_count:active,expires_at:p.expires_at};
   }
 
@@ -703,7 +786,7 @@ export class WorkbenchConfirmationStore {
       const {p,rpId,active}=this.pendingRecovery(ctx,id);
       if(!p.staged||!p.preparedAt||active!==retireCount)return backupUnavailable();
       const {challenge,credential}=p.staged;
-      const reference="recover_"+createHash("sha256").update(challenge).digest("hex");
+      const reference=deviceReference("recovery",challenge);
       const grant=authorize(reference),stamp=this.now();
       if(!grant || !/^[a-f0-9]{64}$/.test(grant.grantId) ||
          !(Date.parse(p.preparedAt)<=Date.parse(grant.issuedAt)&&Date.parse(grant.issuedAt)<=Date.parse(stamp)&&
@@ -732,6 +815,7 @@ export class WorkbenchConfirmationStore {
         .run(stamp,ctx.merchantId,ctx.actorId,stamp);
       this.persistVerifiedCredential({registrationVerified:true,merchantId:ctx.merchantId,actorId:ctx.actorId,
         origin:ctx.origin,rpId,credentialId:credential.credentialId,publicKeyPem:credential.publicKeyPem,signCount:count});
+      this.completeDeviceOperation(ctx,"recovery",id,p.staged,active,stamp);
       return {status:"recovered",credential_count:1,retired:active};
     });
     this.recoveries.delete(id);
