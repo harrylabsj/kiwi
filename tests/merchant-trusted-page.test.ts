@@ -414,6 +414,7 @@ it("备用登记页只能由两次独立点击分别创建凭据和使用原凭�
     const nodes = {
       prepare: button(),
       confirm: button(),
+      receipt: button(), "receipt-panel": {hidden:true},
       shop: { textContent: "" },
       status: { textContent: "" },
     };
@@ -470,6 +471,7 @@ it("备用登记页只能由两次独立点击分别创建凭据和使用原凭�
           return Response.json({
             challenge: "AQ",
             allow_credentials: [{ id: "Ag" }],
+            request_ref: "backup_"+"a".repeat(64),
             expires_at: new Date(Date.now() + 2e5).toISOString(),
           });
         expect(body.assertion.credential_id).toBe("old");
@@ -490,6 +492,8 @@ it("备用登记页只能由两次独立点击分别创建凭据和使用原凭�
     expect(steps).toEqual(["create", "sign"]);
     expect(calls).toEqual(["options", "stage", "confirm"]);
     expect(nodes.status.textContent).toContain("备用凭据已登记");
+    expect(nodes["receipt-panel"].hidden).toBe(false);
+    expect(nodes.receipt.disabled).toBe(false);
   } finally {
     pageServer.closeAllConnections();
     await new Promise<void>((resolve) => pageServer.close(() => resolve()));
@@ -629,7 +633,7 @@ it("恢复页分开创建与本人确认，恢复码不进地址、正文或审�
     expect(html).not.toMatch(/innerHTML|x-registration-authorization|\/approvals\//);
     const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
     const button=()=>({disabled:true,onclick:undefined as undefined|(()=>Promise<void>)});
-    const nodes={begin:button(),finish:button(),proof:{value:"",oninput:undefined as undefined|(()=>void)},
+    const nodes={begin:button(),finish:button(),receipt:button(),"receipt-panel":{hidden:true},proof:{value:"",oninput:undefined as undefined|(()=>void)},
       consent:{checked:false,onchange:undefined as undefined|(()=>void)},reference:{textContent:""},status:{textContent:""},
       impact:{textContent:""},review:{hidden:true},shop:{textContent:""}};
     const bytes=Uint8Array.of(1);
@@ -669,9 +673,87 @@ it("恢复页分开创建与本人确认，恢复码不进地址、正文或审�
     expect(steps).toEqual(["create","sign"]);
     expect(nodes.proof.value).toBe("");
     expect(nodes.status.textContent).toContain("已恢复审批设备");
+    expect(nodes["receipt-panel"].hidden).toBe(false);
+    expect(nodes.receipt.disabled).toBe(false);
     expect(calls.at(-1)?.headers?.["x-recovery-authorization"]).toBe(code);
     expect(calls.slice(0,-1).every(c=>!JSON.stringify(c).includes(code))).toBe(true);
     expect(calls.every(c=>!c.url.includes(code)&&!c.body?.includes(code))).toBe(true);
     expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({replace_all:true,retire_count:2});
   } finally { recoveryServer.closeAllConnections();await new Promise<void>(resolve=>recoveryServer.close(()=>resolve())); }
+});
+
+it.each(["recover","backup"] as const)("设备 %s 确认响应丢失后自动查原单，刷新仅重查且不再触发签名",async kind=>{
+ const server=createServer(createTrustedWorkbenchPageHandler({recover:true,backup:true}));
+ await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+ try {
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error();
+  const url=new URL("http://127.0.0.1:"+address.port+"/merchant/trusted/"+kind);
+  const html=await (await fetch(url)).text();
+  const script=new Script(/<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!);
+  const ref=(kind==="backup"?"backup_":"recover_")+"9".repeat(64);
+  const storage=new Map<string,string>();
+  const code="x".repeat(43);
+  const bytes=Uint8Array.of(1);
+  const calls:string[]=[];
+  let created=0,signed=0,canRead=false;
+  const button=()=>({disabled:true,value:"",checked:false,textContent:"",hidden:true,
+    onclick:undefined as undefined|(()=>Promise<void>),onchange:undefined as undefined|(()=>void)});
+  async function render(){
+    const nodes:Record<string,ReturnType<typeof button>>={};
+    const get=(id:string)=>nodes[id]??=button();
+    script.runInNewContext({
+     window:{sessionStorage:{setItem:(key:string,value:string)=>storage.set(key,value),
+      getItem:(key:string)=>storage.get(key),removeItem:(key:string)=>storage.delete(key)}},
+     URLSearchParams,location:url,btoa,atob,document:{getElementById:get},
+     navigator:{credentials:{
+      create:async()=>{created++;return {id:"new",rawId:bytes,type:"public-key",getClientExtensionResults:()=>({}),
+       response:{clientDataJSON:bytes,attestationObject:bytes}};},
+      get:async()=>{signed++;return {id:kind==="backup"?"old":"new",response:{
+       authenticatorData:bytes,clientDataJSON:bytes,signature:bytes}};},
+     }},
+     fetch:async(path:string,init:{body:string,headers:Record<string,string>})=>{
+      if(path.endsWith("/session"))return Response.json({csrf_token:"session"});
+      const action=path.split("/").at(-1)!;
+      calls.push(action);
+      expect(path).not.toContain(ref);
+      if(action==="options")return Response.json({request_id:"original",retire_count:2,
+       options:{challenge:"AQ",user:{id:"Ag"},excludeCredentials:[]}});
+      if(action==="stage")return Response.json({request_ref:ref,challenge:"AQ",credential_id:"new",
+       allow_credentials:[{id:"Ag"}],rp_id:url.hostname,retire_count:2,expires_at:"2099-01-01T00:00:00Z"});
+      if(action==="confirm")throw Error("response lost after commit");
+      expect(action).toBe("receipt");
+      expect(JSON.parse(init.body)).toEqual({request_ref:ref});
+      expect(init.headers).not.toHaveProperty("x-recovery-authorization");
+      expect(JSON.stringify(init)).not.toContain(code);
+      return Response.json(canRead?{status:"completed",retired:kind==="backup"?0:2,credential_state:"revoked",
+       completed_at:"2026-12-13T03:00:00.000Z"}:{status:"unverified"});
+     },
+    });
+    await new Promise(r=>setImmediate(r));
+    return get;
+  }
+  const get=await render();
+  const start=kind==="backup"?"prepare":"begin",finish=kind==="backup"?"confirm":"finish";
+  await get(start).onclick!();
+  expect(storage.size).toBe(0);
+  if(kind==="recover"){
+   get("proof").value=code;get("consent").checked=true;get("consent").onchange!();
+  }
+  await get(finish).onclick!();
+  expect(calls).toEqual(["options","stage","confirm","receipt"]);
+  expect(get("status").textContent).toContain("暂时无法核实");
+  expect(get("receipt-panel").hidden).toBe(false);
+  expect([...storage.values()]).toEqual([ref]);
+  await get("receipt").onclick!();
+  expect(calls.at(-1)).toBe("receipt");
+  canRead=true;
+  const second=await render();
+  expect(calls).toEqual(["options","stage","confirm","receipt","receipt","receipt"]);
+  expect([signed,created]).toEqual([1,1]);
+  expect(second(start).disabled).toBe(true);
+  expect(second("status").textContent).toContain("后来已停用");
+  expect(second("receipt-panel").hidden).toBe(true);
+  expect(storage.size).toBe(0);
+ }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

@@ -405,3 +405,24 @@ it("读取公开名片时桌面撤权必须阻止切换，未选中试点不查�
   expect(approvedCard).not.toHaveBeenCalled();
   expect(await status({approvedCard})).toBe("desktop_authorization_required");
 });
+
+it.each(["backup","recovery"] as const)("审批设备 %s 开始后阻止切换，重启不丢等待状态，过期后允许复核",async kind=>{
+ const store=enrollPilotCredential("YXBwcm92YWw");
+ const ctx={merchantId:owner,actorId:principal,origin,login:"session",binding:"bound_"+"c".repeat(64),current:()=>true};
+ expect(await status()).toBe("enabled");
+ const pending=await (kind==="backup" ? store.beginBackup(ctx) : store.beginRecovery(ctx));
+ expect(await status()).toBe("approval_in_progress");
+ const rows=db.prepare("SELECT * FROM workbench_device_operations").all();
+ expect(rows).toHaveLength(1);
+ expect(rows[0]?.kind).toBe(kind);
+ expect(JSON.stringify(rows)).not.toContain(pending.request_id);
+ expect(JSON.stringify(rows)).not.toContain(pending.options.challenge);
+ const restarted=new WorkbenchConfirmationStore({db,now:iso});
+ await expect(kind==="backup" ? restarted.stageBackup(ctx,pending.request_id,{} as never)
+   : restarted.stageRecovery(ctx,pending.request_id,{} as never)).rejects.toThrow();
+ expect(await status()).toBe("approval_in_progress");
+ db.prepare("UPDATE workbench_device_operations SET expires_at=?").run(iso());
+ expect(await status()).toBe("enabled");
+ db.exec("UPDATE workbench_device_operations SET expires_at='bad'");
+ expect(await status()).toBe("check_unavailable");
+});

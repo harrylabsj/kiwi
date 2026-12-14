@@ -557,6 +557,9 @@ async function registerBackup({ auth, bindingRef, cookie, session, device, crede
   const staged = await post("stage", stage);
   assert.equal(staged.status, 200);
   const proof = await staged.json();
+  assert.match(proof.request_ref,/^backup_[a-f0-9]{64}$/);
+  const lookup = () => post("receipt", {request_ref:proof.request_ref});
+  assert.deepEqual(await (await lookup()).json(),{status:"unverified"});
   assert.deepEqual(
     proof.allow_credentials.map((c) => c.id),
     [credentialId],
@@ -584,6 +587,9 @@ async function registerBackup({ auth, bindingRef, cookie, session, device, crede
   const saved = await post("confirm", signed);
   assert.equal(saved.status, 201);
   assert.deepEqual(await saved.json(), { status: "registered", credential_count: 2 });
+  const receipt = await (await lookup()).json();
+  assert.deepEqual(receipt,{status:"completed",credential_state:"registered",retired:0,completed_at:receipt.completed_at});
+  assert.ok(Number.isFinite(Date.parse(receipt.completed_at)));
   assert.ok((await post("confirm", signed)).status >= 400);
   assert.deepEqual(await desktop(), {
     status: "verified",
@@ -593,7 +599,7 @@ async function registerBackup({ auth, bindingRef, cookie, session, device, crede
   console.log(
     "PASS existing credential signed backup registration, only two active, no approval submitted",
   );
-  return next;
+  return {...next, receiptRef:proof.request_ref};
 }
 
 async function signOneDecision({ descriptor, cookie, session, device, credentialId, expected = 202 }) {
@@ -1786,6 +1792,7 @@ async function rehearse() {
   const approvalRecovery=await verifyApprovalRecovery({
     owner,actor,origin,cookie,session,request,login,verifyDesktop,bindingRef,auth:desktopAuth,signChallenge,
     testCredential,signOneDecision,save,grantFile,stop,check,checkRead,mode:()=>mode(granted),
+    backupReceipt:backup.receiptRef,
     database:join(data,"state.sqlite"),Store:(await load(root,"http/merchant-management/webauthn-confirmation")).WorkbenchConfirmationStore,
     boot:()=>boot(root,{...pilot,KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE:grantFile}),rollback:()=>boot(old),
   });

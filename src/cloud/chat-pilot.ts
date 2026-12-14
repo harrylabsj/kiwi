@@ -107,10 +107,12 @@ function approvalDeviceHold(db:DatabaseSync,merchant:string,actor:string,origin:
   // decision. Never block forever on expired or superseded pages.
   const open=db.prepare(`SELECT expires_at FROM workbench_webauthn_registrations
     WHERE merchant_id=? AND actor_id=? AND used_at IS NULL
+    UNION ALL SELECT expires_at FROM workbench_device_operations
+    WHERE merchant_id=? AND actor_id=? AND completed_at IS NULL
     UNION ALL SELECT r.expires_at FROM workbench_confirmation_requests r
     WHERE r.merchant_id=? AND r.consumed_at IS NULL AND NOT EXISTS (
       SELECT 1 FROM workbench_approval_decisions d WHERE d.merchant_id=r.merchant_id
-        AND d.candidate_id=r.candidate_id AND d.approval_generation=r.approval_generation)`).all(merchant,actor,merchant);
+        AND d.candidate_id=r.candidate_id AND d.approval_generation=r.approval_generation)`).all(merchant,actor,merchant,actor,merchant);
   for(const row of open){
     const until=Date.parse(String(row.expires_at));
     if(!Number.isFinite(until))return "check_unavailable";

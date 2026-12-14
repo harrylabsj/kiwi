@@ -2911,7 +2911,7 @@ export function createMerchantManagementApiHandler(
       return;
     }
 
-    if (/^\/webauthn\/(backup|recovery)\/(options|stage|confirm)$/.test(rest)) {
+    if (/^\/webauthn\/(backup|recovery)\/(options|stage|confirm|receipt)$/.test(rest)) {
       const recovery=rest.startsWith("/webauthn/recovery/");
       const feature = recovery ? options.webauthnRecovery : options.webauthnBackup;
       if (!feature || singleHeader(req, "origin") !== feature.origin)
@@ -2945,7 +2945,12 @@ export function createMerchantManagementApiHandler(
           .digest("hex"),
         current,
       };
-      if (rest.endsWith("/options")) {
+      if (rest.endsWith("/receipt")) {
+        const fields = objectFields(body, ["request_ref"]);
+        const receipt = store.deviceReceipt(ctx,recovery ? "recovery" : "backup",
+          requireString(fields.request_ref,"request_ref"));
+        writeJson(res, 200, receipt, { "x-request-id": requestId, "cache-control": "no-store" });
+      } else if (rest.endsWith("/options")) {
         objectFields(body, []);
         writeJson(res, 200, recovery ? await store.beginRecovery(ctx) : await store.beginBackup(ctx), { "x-request-id": requestId });
       } else if (rest.endsWith("/stage")) {

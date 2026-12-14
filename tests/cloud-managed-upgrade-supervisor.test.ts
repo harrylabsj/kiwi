@@ -465,6 +465,11 @@ it("preserves a prepared release while signing and avoids booting an older relea
    expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_APPROVAL_PENDING"});
    expect((await instance.status(id)).operation?.state).toBe("prepared");
    db.exec("UPDATE action_candidates SET status='rejected'");
+   db.exec(`CREATE TABLE workbench_device_operations(kind TEXT,expires_at TEXT,completed_at TEXT);
+     INSERT INTO workbench_device_operations VALUES('recovery','2099-01-01T00:00:00Z',NULL);`);
+   expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_APPROVAL_PENDING"});
+   expect((await instance.status(id)).operation?.state).toBe("prepared");
+   db.exec("UPDATE workbench_device_operations SET completed_at='2026-01-01T00:00:00Z'");
    await instance.request("apply",id);
    await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="succeeded");
    const identity=()=>instance.request("identity") as Promise<{pid:number;version:string}>;
