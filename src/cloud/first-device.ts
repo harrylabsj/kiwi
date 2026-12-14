@@ -11,12 +11,15 @@ import {
   realpathSync,
 } from "node:fs";
 import { dirname, isAbsolute, sep } from "node:path";
+import { FIRST_DEVICE, RECOVER_DEVICE, type DeviceAuthority } from "./device-authority.js";
 import type { MerchantManagementApiOptions } from "../http/merchant-management/api.js";
 import type { WorkbenchConfirmationStore } from "../http/merchant-management/webauthn-confirmation.js";
 
 type Options = {
   file?: string;
   recoveryFile?: string;
+  // null means signed mode was requested or pinned but is not available.
+  authority?: DeviceAuthority | null;
   dataDir: string;
   artifactRoot: string;
   origin: string;
@@ -28,7 +31,7 @@ type Options = {
 };
 type Registration = NonNullable<MerchantManagementApiOptions["webauthnRegistration"]>;
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-const purpose = "kiwi.first-owner-device.v1";
+const purpose = FIRST_DEVICE;
 
 function privateDocument(path: string, options: Options) {
   if (!isAbsolute(path) || realpathSync(path) !== path) throw Error("Private grant required");
@@ -67,11 +70,15 @@ export function firstDevice(options: Options) {
     url.origin === origin &&
     !url.port &&
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(url.hostname);
-  const configured = !!file && trustedOrigin;
+  const { authority } = options;
+  const configured = trustedOrigin && (authority === undefined ? !!file : !!authority);
   function read(binding: string | undefined) {
-    if (!file || !configured || !binding || !/^bound_[a-f0-9]{64}$/.test(binding)) return;
+    if (!configured || !binding || !/^bound_[a-f0-9]{64}$/.test(binding)) return;
     try {
-      const data = privateDocument(file, options);
+      const data = authority === undefined
+        ? file && privateDocument(file, options)
+        : authority?.read(FIRST_DEVICE,binding,now());
+      if (!data) return;
       if (
         Object.keys(data).sort().join() !==
           "actor_id,binding_ref,code_sha256,expires_at,issued_at,merchant_id,origin,purpose" ||
@@ -155,15 +162,21 @@ export function firstDevice(options: Options) {
   // A recovery approval must name the exact staged key and historical roster.
   // It cannot double as first registration or be issued by the merchant UI.
   const recoveryPath=options.recoveryFile;
-  const recovery = trustedOrigin && recoveryPath && isAbsolute(recoveryPath) && recoveryPath!==file ? {
+  const recoveryConfigured = authority === undefined
+    ? recoveryPath && isAbsolute(recoveryPath) && recoveryPath !== file
+    : !!authority;
+  const recovery = trustedOrigin && recoveryConfigured ? {
     actorId,origin,currentBinding:options.currentBinding,
     authorize: (reference:string,binding:string,code:string) => {
       try {
         if(!/^recover_[a-f0-9]{64}$/.test(reference)||!/^bound_[a-f0-9]{64}$/.test(binding)||
            !/^[A-Za-z0-9_-]{43}$/.test(code))return;
-        const data=privateDocument(recoveryPath,options);
+        const data = authority === undefined
+          ? recoveryPath && privateDocument(recoveryPath,options)
+          : authority?.read(RECOVER_DEVICE,binding,now(),reference);
+        if(!data)return;
         if(Object.keys(data).sort().join()!=="actor_id,binding_ref,code_sha256,expires_at,issued_at,merchant_id,origin,purpose,request_ref"||
-           data.purpose!=="kiwi.owner-device-recovery.v1"||data.origin!==origin||data.actor_id!==actorId||
+           data.purpose!==RECOVER_DEVICE||data.origin!==origin||data.actor_id!==actorId||
            data.merchant_id!==merchantId||data.binding_ref!==binding||data.request_ref!==reference||
            typeof data.code_sha256!=="string"||!/^[a-f0-9]{64}$/.test(data.code_sha256)||
            !timingSafeEqual(Buffer.from(data.code_sha256,"hex"),Buffer.from(digest(code),"hex"))||
