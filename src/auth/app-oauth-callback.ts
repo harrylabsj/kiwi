@@ -53,7 +53,7 @@ function renderCallbackPage(options: { title: string; heading: string; body: str
 </head>
 <body>
 <main class="callback-shell">
-  <div class="brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">商家工作台</span></div>
+  <div class="brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">应用授权</span></div>
   <section class="card callback-card">
     <h1>${options.heading}</h1>
     ${options.body}
@@ -91,7 +91,7 @@ function escapeHtml(value: string): string {
 /**
  * 处理一次应用级回调回跳。三个分支：
  *   error 参数  → 200「授权未完成」（回跳本身成功到达，浏览器落地页应为 200）；
- *   code 参数  → 200「授权完成」；
+ *   code 参数  → 200「已收到应用授权回调」；
  *   两者皆无   → 400（不是平台回跳，多半是人为访问/扫描）。
  */
 export function handleAppOAuthCallback(query: URLSearchParams): AppOAuthCallbackResult {
@@ -108,14 +108,15 @@ export function handleAppOAuthCallback(query: URLSearchParams): AppOAuthCallback
     // RFC 6749 §4.1.2.1：平台把用户带回 error（如 access_denied）。
     // error_description 是平台可控的自由文本，一律不回显——页面只展示
     // 净化后的错误码，其余场景给静态话术。
-    const safeError = ERROR_CODE_PATTERN.test(rawError) ? rawError : undefined;
+    const mirrorsPrivateValue = query.getAll("code").includes(rawError) || query.getAll("state").includes(rawError);
+    const safeError = ERROR_CODE_PATTERN.test(rawError) && !mirrorsPrivateValue ? rawError : undefined;
     const detail = safeError !== undefined
       ? `<p>平台回跳携带错误码：<code>${escapeHtml(safeError)}</code>。如非你主动取消授权，请回到开放平台重新发起。</p>`
       : "<p>平台回跳携带错误。如非你主动取消授权，请回到开放平台重新发起。</p>";
     return {
       status: 200,
       html: renderCallbackPage({
-        title: "授权未完成 — Kiwi 商家工作台",
+        title: "授权未完成 — Kiwi 应用授权",
         heading: "授权未完成",
         body: `<p>授权<strong>未完成</strong>。</p>${detail}`,
       }),
@@ -128,9 +129,9 @@ export function handleAppOAuthCallback(query: URLSearchParams): AppOAuthCallback
     return {
       status: 200,
       html: renderCallbackPage({
-        title: "授权完成 — Kiwi 商家工作台",
-        heading: "授权完成",
-        body: "<p>授权完成。平台的授权回执已收到并记录。</p><p>本应用当前不调用平台 Open API，无需任何进一步操作，此页可以关闭。</p>",
+        title: "已收到回调 — Kiwi 应用授权",
+        heading: "已收到应用授权回调",
+        body: "<p>此页仅确认收到平台回调，无法确认开店或商品上架结果。</p><p>如果你正在开店，请返回 WorkBuddy 查询开店进度。可关闭此页。</p>",
       }),
       log: baseLog,
     };
@@ -139,7 +140,7 @@ export function handleAppOAuthCallback(query: URLSearchParams): AppOAuthCallback
   return {
     status: 400,
     html: renderCallbackPage({
-      title: "回调参数缺失 — Kiwi 商家工作台",
+      title: "回调参数缺失 — Kiwi 应用授权",
       heading: "回调参数缺失",
       body: "<p>本地址是平台应用级 OAuth 的回调地址，只接受平台的授权回跳（需携带 <code>code</code> 或 <code>error</code> 参数），不提供其他功能。</p>",
     }),

@@ -1253,7 +1253,7 @@ export async function bootstrapCloudRuntime(
           .then((outcome) => {
             if (outcome.kind === "awaiting_portal_confirmation") {
               if (!awaitingHintLogged) {
-                log("[kiwi-cloud] 等待商家本人在工作台核对目录授权。\n");
+                log("[kiwi-cloud] 等待商家本人在 Catalog 授权页核对目录授权。\n");
                 awaitingHintLogged = true;
               }
             } else {
@@ -1266,7 +1266,7 @@ export async function bootstrapCloudRuntime(
           })
           .catch(() => {
             awaitingHintLogged = false;
-            log("[kiwi-cloud] 绑定对账暂未完成，请在工作台查看状态。\n");
+            log("[kiwi-cloud] 绑定对账暂未完成，请查询原店开通进度。\n");
           })
           .finally(() => {
             reconcileRunning = false;

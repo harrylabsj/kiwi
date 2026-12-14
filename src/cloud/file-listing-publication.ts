@@ -430,7 +430,7 @@ export function createFileListingPublicationService(options: FileListingPublicat
     if (context === null) {
       throw new FileListingPublicationError(
         "LISTING_PUBLISH_NOT_CONNECTED",
-        "请先在原实例工作台发布名片，再发布商品",
+        "尚未核实原店的目录绑定和公开名片。请先核对原店开通进度，再发布商品。",
       );
     }
     return context;

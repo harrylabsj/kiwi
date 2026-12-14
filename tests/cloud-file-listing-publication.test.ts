@@ -1389,7 +1389,10 @@ describe("file listing publication core", () => {
     const fixture = createFixture();
     rmSync(path.join(fixture.dataDir, "merchant-enrollments.json"));
     const service = newService(fixture);
-    await expect(service.preview([SEL("SKU-A")])).rejects.toMatchObject({ code: "LISTING_PUBLISH_NOT_CONNECTED" });
+    await expect(service.preview([SEL("SKU-A")])).rejects.toMatchObject({
+      code: "LISTING_PUBLISH_NOT_CONNECTED",
+      message: expect.stringContaining("核对原店开通进度"),
+    });
   });
 
   it("listPublished：如实报告目录中已发布、暂停和撤回的商品状态", async () => {

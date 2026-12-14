@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { extname, isAbsolute } from "node:path";
 import {
+  MissingPublicationColumns,
   readOpeningSheet,
   readPublicationSheet,
   readPublicationCsv,
@@ -92,6 +93,7 @@ function fileError(error: unknown) {
     store_checked: false,
     status: "invalid",
     code: error instanceof TabularImportError ? error.code : "CHECK_FILE",
+    ...(error instanceof MissingPublicationColumns ? { missing_fields: error.missing } : {}),
   };
 }
 
