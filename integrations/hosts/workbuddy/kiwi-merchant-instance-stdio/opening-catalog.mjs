@@ -82,6 +82,27 @@ export function catalogSession(settings) {
       check(fresh.status === "awaiting_deployment");
       pinned = { key, draft, id: view.opening_id, digest: view.intent_digest };
     },
+    // Only the trusted reservation store may resolve the original id after a restart.
+    // The "current" endpoint omits withdrawn requests and may select a different opening.
+    async originalStatus(scope, openingRef) {
+      check(scope === accountScope && validDigest(openingRef));
+      const id = pinned?.id ?? await settings.readOriginalOpeningId?.();
+      check(validId(id));
+      const view = await call(requestKey(), id);
+      check(hash(["kiwi.opening-resume.v1", merchantId, id, view.intent_digest]) === openingRef);
+      check(["awaiting_deployment","awaiting_device","issued","authorized","verifying","bound",
+        "published","needs_review","expired","canceled"].includes(view.status));
+      check((!("signing_pending" in view) || (view.signing_pending === true && view.status === "awaiting_device")) &&
+        (!("control_review_required" in view) || (view.control_review_required === true && view.status === "needs_review")));
+      if (view.status === "published") check(validDigest(view.deployment_ref));
+      else check(!("deployment_ref" in view));
+      return {
+        status:view.status,
+        deploymentRef:view.deployment_ref,
+        signing:view.signing_pending === true,
+        controlReview:view.control_review_required === true,
+      };
+    },
     async verifyPublishedDeployment(scope, openingRef, deploymentRef) {
       check(scope === accountScope && validDigest(openingRef) && validDigest(deploymentRef));
       // An owner read is never permission to deploy, issue a grant or create a new shop.

@@ -51,3 +51,54 @@ export function explicitDenial(params: URLSearchParams): boolean {
   const errors = params.getAll("error");
   return errors.length === 1 && errors[0] === "access_denied" && !params.has("code");
 }
+
+// A completed browser decision is not a receipt for the Catalog opening or
+// for publication. Render only local, fixed copy on the adapter's callback.
+export function openingDecisionPage(
+  outcome: "declined" | "pending" | "connected" | "canceled" | "unverified",
+  workbook: boolean,
+): string {
+  const [heading, detail, next] = {
+    declined: [
+      "本次未授权连接店铺",
+      workbook ? "桌面端不会通过这次请求上传首批商品。" : "桌面端未获得本次店铺访问权限。",
+      "拒绝连接不会撤回开店申请。请回到 WorkBuddy 查询原申请，无需重新开店。",
+    ],
+    pending: [
+      "已授权，正在等待新店就绪",
+      workbook ? "店铺就绪后将处理首批商品，无需再次提交表格。" : "店铺已连接，公开名片的进度仍待核实。",
+      workbook ? "请回到 WorkBuddy 查看首批商品的逐行结果。" : "请回到 WorkBuddy 查看开店进度。",
+    ],
+    connected: [
+      "店铺已连接",
+      workbook ? "已收到商品表。上架结果请以逐行回执为准。" : "本次仅连接店铺，没有提交商品。",
+      "请回到 WorkBuddy 查看进度，无需重新开店。",
+    ],
+    canceled: [
+      "开店许可已撤销",
+      "本次未公开名片。",
+      "请回到 WorkBuddy 核对原申请。",
+    ],
+    unverified: [
+      "店铺已连接，开店进度待核实",
+      "暂时无法确认名片是否已公开。",
+      "请回到 WorkBuddy 查询原申请，无需重复提交。",
+    ],
+  }[outcome];
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${heading} · Kiwi 店铺授权</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f5f7f5;color:#20362a;font:16px/1.65 system-ui,sans-serif}
+main{width:min(100%,32rem)}
+header{display:flex;align-items:center;gap:14px;margin:0 0 16px;font-size:14px;font-weight:600}
+header b{font:bold 28px/1 system-ui;letter-spacing:-1px;color:#195d41}
+header span{border-left:1px solid #d1dfd5;padding-left:14px}
+section{background:white;border:1px solid #d6e3da;border-radius:12px;padding:clamp(18px,5vw,32px)}
+h1{font-size:clamp(20px,5vw,24px);line-height:1.45;margin:0 0 12px;text-wrap:balance}
+p{margin:0;color:#44584e}
+footer{margin-top:20px;border-top:1px solid #e4ebe6;padding-top:16px;color:#195d41;font-size:15px}
+</style></head><body><main><header><b>kiwi</b><span>店铺授权</span></header>
+<section><h1>${heading}</h1><p>${detail}</p><footer>${next}</footer></section></main></body></html>`;
+}

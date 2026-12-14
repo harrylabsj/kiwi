@@ -489,6 +489,36 @@ export function createOpeningHost(host) {
     );
     return { app, dir: join(root, "opening") };
   }
+  // Post-submission readback works even when the owner declined desktop
+  // access. Never open the desktop adapter, recover tokens or resume writes.
+  async function checkOriginalOpening(...args) {
+    return guarded(async () => {
+      requireMatch(!args.length, "INVALID_OPENING_REQUEST");
+      requireMatch(center, "HOST_VERIFICATION_REQUIRED");
+      const root = privateRoot();
+      const proof = submittedProof(root);
+      requireMatch(proof, "CHECK_ORIGINAL_OPENING");
+      const {app,dir} = await current(true);
+      const result = await center.originalStatus(app.accountScope,app.openingRef);
+      if (result.status === "published") {
+        const live = await host.verifiedDeployment();
+        const prepared = document(join(dir,"prepared.json"));
+        requireMatch(live?.appId === app.app_id && live.origin === app.origin &&
+          live.accountScope === app.accountScope && live.reused === true &&
+          live.digest === proof.claim.digest && installationState(live) === "installed" &&
+          (!Object.hasOwn(live,"version") || live.version === prepared.version) &&
+          deploymentReference(app,live,prepared.artifact) === result.deploymentRef,
+          "DEPLOYMENT_NOT_VERIFIED");
+      }
+      const latest = await current(true);
+      requireMatch(latest.dir === dir && latest.app.target === app.target &&
+        latest.app.openingRef === app.openingRef && privateRoot() === root &&
+        submittedProof(root)?.hash === proof.hash, "CHECK_ORIGINAL_OPENING");
+      return {status:"checked",scope:"catalog_opening",opening_status:result.status,
+        ...(result.signing ? {signing_pending:true} : {}),
+        ...(result.controlReview ? {control_review_required:true} : {})};
+    });
+  }
   async function prepare(storeName, session) {
     return guarded(async () => {
       requireMatch(
@@ -1344,6 +1374,7 @@ export function createOpeningHost(host) {
   }
   return {
     checkAccount,
+    checkOriginalOpening,
     openCatalogStore,
     preflightStore: (request, ...extra) => prepareRequest(request, false, extra),
     openStore: (input) =>

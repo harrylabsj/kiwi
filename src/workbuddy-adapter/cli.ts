@@ -31,7 +31,7 @@ import { runStaffRehearsal } from "./staff-check.js";
 import {runPublicInquiry} from "./public-inquiry.js";
 import {runReception} from "./reception.js";
 import { EndpointUnverified,readStoreEndpoint,verifySavedEndpoint,type StoreEndpoint } from "./recovery-proof.js";
-import {explicitDenial,openLocalPage,ownerOutcome} from "./owner-browser.js";
+import {explicitDenial,openLocalPage,openingDecisionPage,ownerOutcome} from "./owner-browser.js";
 import {findStore} from "./find-store.js";
 import {createRecoveryFlow,RecoveryError} from "./recovery.js";
 import { runChannels } from "./channels.js";
@@ -1234,6 +1234,13 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
           if(opening) {
             const reason=explicitDenial(url.searchParams)?"AUTHORIZATION_DENIED":"CHECK_ORIGINAL_STORE";
             response.once("finish",()=>finish({status:"blocked",code:reason}));
+            if (reason === "AUTHORIZATION_DENIED" && !recovery && !extension && !workbook && opening.id.startsWith("install_")) {
+              // The browser decision is valid. The operation still ends as
+              // AUTHORIZATION_DENIED, without saving access or sending a batch.
+              response.writeHead(200, {"content-type":"text/html; charset=utf-8"})
+                .end(openingDecisionPage("declined", !!opening.excelSelection));
+              return;
+            }
             response.writeHead(400,{"content-type":"text/plain; charset=utf-8"}).end(ownerOutcome(reason));
             return;
           }
@@ -1356,6 +1363,13 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
               revokeAdapterToken({binding:item.binding,metadata:item.metadata,shareCode:item.shareCode,token:value})));
           }
           response.once("finish",()=>finish(result));
+          if (!workbook && !recovery && !extension && opening.id.startsWith("install_")) {
+            const outcome = verified.code === "OPENING_CANCELED" ? "canceled" :
+              verified.activation_pending ? "pending" : result.status === "ready_for_excel" ? "connected" : "unverified";
+            response.writeHead(200, {"content-type":"text/html; charset=utf-8"})
+              .end(openingDecisionPage(outcome, !!opening.excelSelection));
+            return;
+          }
           response.writeHead(200,{"content-type":"text/html; charset=utf-8"}).end(html("已授权",
             workbook?"<h1>本店已授权</h1><p>请返回 WorkBuddy 查看本次商品的逐行结果。无需重复提交表格。</p>":
             recovery?"<h1>已恢复原店连接</h1><p>请返回 WorkBuddy 核对商品和接待状态。其它经营权限需要另外授权。</p>":extension?"<h1>本店授权已更新</h1><p>请返回 WorkBuddy 继续。本次授权没有执行经营操作。</p>":result.status==="ready_for_excel"?"<h1>店铺已连接</h1><p>返回 WorkBuddy 查看进度。已指定的商品表无需再次提供。</p>":
