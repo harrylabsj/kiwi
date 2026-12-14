@@ -717,7 +717,20 @@ function publicationWorksheet(reader: ZipReader, requested?: string): { path: st
   const xml = (file: string) => {
     const data = reader.read(file);
     if (!data) return reject();
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/<!--[\s\S]*?-->/g, "");
+    const raw = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    // Comments separate XML tokens. Never splice two tag fragments together.
+    const chunks: string[] = [];
+    let offset = 0;
+    for (;;) {
+      const start = raw.indexOf("<!--", offset);
+      if (start === -1) break;
+      const end = raw.indexOf("--", start + 4);
+      if (end === -1 || raw[end + 2] !== ">") return reject();
+      chunks.push(raw.slice(offset, start));
+      offset = end + 3;
+    }
+    chunks.push(raw.slice(offset));
+    const text = chunks.join(" ");
     if (/<!|<\w+:(?:sheets?|Relationship)\b/.test(text)) return reject();
     return text;
   };

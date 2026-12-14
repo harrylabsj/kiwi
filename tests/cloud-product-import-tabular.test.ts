@@ -12,6 +12,7 @@ import {
   convertTabularImport,
   parseCsv,
   parseXlsx,
+  readPublicationSheet,
   renderImportTemplateCsv,
   renderImportTemplateXlsx,
   templateExampleRows,
@@ -633,6 +634,16 @@ describe("xlsx zip 炸弹防护（验收修复）", () => {
     `<c r="C2" t="inlineStr"><is><t>CNY</t></is></c><c r="D2" t="inlineStr"><is><t>个</t></is></c>` +
     `<c r="E2"><v>9.9</v></c><c r="F2" t="inlineStr"><is><t>2027-12-31</t></is></c></row>` +
     `</sheetData></worksheet>`;
+
+  it("发布时只识别完整工作表标签，批注不能拼接两个片段", () => {
+    const parse = (xml: string) => readPublicationSheet(buildTestXlsx(
+      baseEntries().map(e => e.name === "xl/workbook.xml" ? { ...e, content: xml } : e),
+    ), "Sheet1");
+    const comment = '<!-- <sheet name="Hidden" r:id="unknown"/> -->';
+    expect(parse(workbook().replace("<sheets>", "<sheets>" + comment))).toEqual(parse(workbook()));
+    expect(() => parse(workbook().replace("<sheet ", "<sh<!-- note -->eet "))).toThrow(/可见的商品工作表/);
+    expect(() => parse(workbook() + "<!-- unfinished")).toThrow(/可见的商品工作表/);
+  });
 
   function baseEntries(overrides: Partial<TestZipEntry> = {}): TestZipEntry[] {
     return [

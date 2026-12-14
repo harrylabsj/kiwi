@@ -612,7 +612,7 @@ if (openingAuthority) {
   };
   const verifiedPublicCard = () => {
     const cardResponse=dispatch("GET",`/v1/agents/${grant.catalogAgentId}/agent-card.json`);
-    return cardResponse.status===200 && cardResponse.text.includes(origin);
+    return cardResponse.status === 200 && JSON.parse(cardResponse.text).url === origin;
   };
   await verifyExcelLoopback({root,workbook,owner,opening,sendOpening,verifiedPublicCard,verifyRecovery,...publishers,visibility:publication.visibility,reviewPublications:publication.reviewPublications,
     source:createFileProductSource({file:productsFile,merchantId:owner}),
