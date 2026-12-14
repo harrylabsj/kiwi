@@ -49,6 +49,8 @@ const origin = "https://kiwi-fixture.app.workbuddy.host",
   catalog = "https://catalog.example";
 const managed = process.argv.includes("--catalog-center");
 const browserReview = process.argv.includes("--browser-review");
+const loseSignature = process.argv.includes("--lost-signature");
+if (loseSignature) assert.ok(managed);
 const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
@@ -1324,7 +1326,7 @@ async function run() {
     scanner = testOpeningWorker({
       python, catalogRepo, db:config.db, issuer:config.openingPublicKey, key:authority.privateKey,
       host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
-      release:host.release.artifactSha256,
+      release:host.release.artifactSha256, loseSignature,
     });
     await scanner.start();
   }
@@ -1818,9 +1820,11 @@ async function run() {
     workerReport = await scanner.recover(async () => {
       const snapshot = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
       assert.equal(snapshot.status, "awaiting_device");
+      if (loseSignature) assert.equal(snapshot.signing_pending, true);
       assert.equal(counts().binding,0);
       assert.equal(counts().listing,0);
     });
+    if (loseSignature) console.log("PASS identical proposal after losing the signed reply and restarting the worker");
     console.log("PASS private worker resumed after signer outage and restart, exactly one external signature");
   } else grant();
   if (cancelBeforePublish) {
