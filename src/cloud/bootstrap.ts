@@ -73,6 +73,7 @@ import { ALIPAY_PRIVATE_PATH, createAlipayCollectionHttp, createAlipayQrView, ha
 import { ALIPAY_QR_VIEW_PATH } from "../handoff/alipay-qr-request.js";
 import {createChatObservation} from "../merchant/chat-observation.js";
 import {firstDevice} from "./first-device.js";
+import {deviceAuthority} from "./device-authority.js";
 import { OpenInquiryLocalPolicy } from "./access/open-inquiry-policy.js";
 import { isWorkbuddyAppOrigin } from "./access/workbuddy-share-link.js";
 import { closeDatabase, closeHttpServer, createCleanup, CleanupError } from "../lifecycle/close.js";
@@ -1289,7 +1290,11 @@ export async function bootstrapCloudRuntime(
           return storeBindingReference(active);
       };
       verifiedStore=currentBinding;
+      const deviceKey=(options.env??process.env).KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX;
       deviceAccess=firstDevice({
+        authority:deviceAuthority(managementDb, {
+          merchantId:profile.owner_id,actorId:profile.agent_id,origin:config.publicOrigin,
+        },deviceKey,publicKeyThumbprint(signingIdentity.publicKeyPem)),
         file:(options.env??process.env).KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE,
         recoveryFile:(options.env??process.env).KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE,
         dataDir:config.dataDir,artifactRoot:config.artifactRoot,origin:config.publicOrigin,

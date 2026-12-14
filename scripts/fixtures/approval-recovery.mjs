@@ -80,7 +80,7 @@ export async function verifyApprovalRecovery(c) {
     return body;
   };
   const path = "/merchant/trusted/recover";
-  assert.equal((await request(path)).status, 404);
+  assert.equal((await request(path)).status, c.deliver ? 200 : 404);
   const before = counts();
   assert.equal(before.active, 2);
   await boot();
@@ -155,8 +155,7 @@ export async function verifyApprovalRecovery(c) {
     const code = randomBytes(32).toString("base64url");
     const signed = signChallenge(proof, next.device, next.credentialId);
     const body = { request_id, retire_count, replace_all: true, assertion: signed };
-    const write = (fields) =>
-      save(grantFile, {
+    const grant = {
         purpose: "kiwi.owner-device-recovery.v1",
         origin,
         merchant_id: owner,
@@ -166,11 +165,16 @@ export async function verifyApprovalRecovery(c) {
         code_sha256: createHash("sha256").update(code).digest("hex"),
         issued_at: new Date().toISOString(),
         expires_at: new Date(Date.now() + 240000).toISOString(),
-        ...fields,
-      });
+    };
+    const write = (fields) => {
+      if (!c.deliver) return save(grantFile,{...grant,...fields});
+      assert.equal(c.deliver(grant,"authorize",fields),fields?"unverified":"recorded");
+    };
+    const withdraw = () => c.deliver(grant,"withdraw");
+    const replay = () => c.deliver(grant,"authorize");
     const attempt = (values = {}, secret = code, who = cookie) =>
       run("confirm", { ...body, ...values }, secret, who);
-    return { next, write, attempt, reference:proof.request_ref };
+    return { next, write, attempt, withdraw, replay, reference:proof.request_ref };
   }
   const abandoned = await stage();
   assert.equal((await receiptFor(c.backupReceipt,"backup")).credential_state,"registered");
@@ -179,6 +183,21 @@ export async function verifyApprovalRecovery(c) {
   await boot();
   assert.ok((await abandoned.attempt()).status >= 400);
   assert.deepEqual(counts(), before);
+  if (c.deliver) {
+    const revoked = await stage();
+    revoked.write();
+    assert.equal(revoked.withdraw(),"withdrawn");
+    assert.ok((await revoked.attempt()).status>=400);
+    const outOfOrder = await stage();
+    assert.equal(outOfOrder.withdraw(),"withdrawn");
+    assert.equal(outOfOrder.replay(),"withdrawn");
+    assert.ok((await outOfOrder.attempt()).status>=400);
+    await boot();
+    assert.equal(revoked.replay(),"withdrawn");
+    assert.equal(outOfOrder.replay(),"withdrawn");
+    assert.deepEqual(counts(),before);
+    console.log("PASS signed recovery withdrawals in either arrival order survive restart without replacing devices");
+  }
   const first = await stage();
   assert.ok((await first.attempt()).status >= 400);
   for (const patch of [
@@ -204,6 +223,10 @@ export async function verifyApprovalRecovery(c) {
   assert.equal(saved.status, 201, "first recovery");
   await saved.body.cancel();
   await boot();
+  if (c.deliver) {
+    assert.equal(first.replay(),"completed");
+    assert.equal(first.withdraw(),"completed");
+  }
   const exact = await receiptFor(first.reference);
   assert.deepEqual(exact,{status:"completed",retired:2,credential_state:"registered",completed_at:exact.completed_at});
   assert.ok(Number.isFinite(Date.parse(exact.completed_at)));
@@ -303,6 +326,8 @@ export async function verifyApprovalRecovery(c) {
   );
   return {
     replacement_of_lost: 2,
+    ...(c.deliver?{signed_recovery:true,withdrawal_before_delivery:true,withdrawal_after_delivery:true,
+      withdrawn_after_restart:true,completed_grant_not_reused:true}:{}),
     lost_response_recovered_after_restart:true,
     unknown_reference_held:true,
     historical_receipt_distinguishes_revocation:true,
