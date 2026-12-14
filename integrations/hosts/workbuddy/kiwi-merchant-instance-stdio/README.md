@@ -4,6 +4,8 @@
 
 ## 技能入口
 
+0.2.95 目录查询及原店授权在浏览器中明确显示未授权、原店历史、待办和多店等结果。即使系统启动器迟报失败，只要已访问原入口就继续等待该次决定。
+
 0.2.94 将原店找回、经营权限追加和单独的首次连接授权交给本机浏览器。等待回执不含一次性登录入口。已有的受保护宿主交接继续使用进程内私有通道。
 
 0.2.93 新增独立目录查店命令 `find-store`。本人只授权读取当前目录状态，不会连接商家实例、恢复经营授权或创建应用。
@@ -217,9 +219,11 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 `recover-store`、`recover-store --publish-file`、需要新增权限的 `publish-excel --authorize-if-needed` 和 `authorize` 仅在商家明确提出相应请求后使用。已具备所需权限时沿用原有处理。受保护的新店交接继续由可信启动器负责。无私有交接的 `finish-opening` 也使用下述浏览器方式。
 
 - 仅打开本次进程生成的 127.0.0.1 一次性入口，不能从对话选择地址、店铺、浏览器或回调。命令输出 `awaiting_owner` 和 `browser_opened: true` 表示系统接受了打开请求，不能作为已登录或已授权的证据。请保持进程运行，等本人完成确认。旧调用方不要再读取 `authorization_url`。
-- macOS 使用系统 open，Linux 桌面使用系统 xdg-open。若无法打开，返回 `LOCAL_BROWSER_REQUIRED` 并关闭本次回环入口，不在输出中提供替代链接。该状态不表示店铺丢失。保留原记录，在本人能打开受保护浏览器的设备继续核对。
+- macOS 使用系统 open，Linux 桌面使用系统 xdg-open。若系统报告打开失败且本机入口尚未被访问，返回 `LOCAL_BROWSER_REQUIRED` 并关闭本次回环入口，不在输出中提供替代链接。该状态不表示店铺丢失。保留原记录，在本人能打开受保护浏览器的设备继续核对。
 - 明确要求恢复才由本人分别确认目录只读及原店授权。单独恢复不派发商品。恢复并上架须在本人授权后再次检查原身份、原绑定及同一份文件。取消、换店、换表或回执不明时按实际阶段分别核对。若只有查询目录意图，使用 `find-store`，不升级为恢复。
 - 仅适用于 OAuth 的一次性入口。原店审批、设备、渠道、升级等固定本人页面按各自说明办理，不能代点、代填或代签。
+
+浏览器页面关闭不表示拒绝或同意。原命令仍等待本次授权结果，五分钟后过期。不要在等待时重复申请。过期后仅按本人明确要求重新发起，使用新入口。只有单一、明确的拒绝回调才返回 `AUTHORIZATION_DENIED`。网关故障、缺少授权码和相互冲突的结果均不归为本人拒绝。没有核验结果时先保留原店。
 
 ### 只查目录中的原店记录
 
@@ -377,7 +381,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 ## 在会话里发布商品
 
-构建候选会生成本机适配器和独立的 `kiwi-store-0.2.94.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
+构建候选会生成本机适配器和独立的 `kiwi-store-0.2.95.zip`。使用同一台设备的同一私有绑定。仅在隔离测试实例上设置 `KIWI_WORKBUDDY_EXCEL_PUBLISH=1` 以验证文件商品源、目录和本店 OAuth。该显式模式启用 WorkBuddy 专用请求头，旧版标准头客户端需要保持原模式。未开启时不提供发布能力，原有只读、金额与通用写权限均无权发布。
 
 店主通过本机授权页选择 Excel 发布后，技能用 `kiwi-workbuddy-adapter publish-excel --file /绝对路径/商品.xlsx` 处理商家指定的单个工作簿。更新现有编号需明确要求并传 `--update-existing`。店铺来自原有绑定，命令不接受店铺地址、令牌或其他数据目录。云端只接收映射后的商品列。新店缺少已验证绑定会停止，不能当成空店发布。已接入本机开店交接流程，线上部署渠道仍待核实。
 
@@ -417,7 +421,7 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 从 Kiwi 源码执行 `node integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/package-candidate.mjs --out-dir /path/to/output` 可构建离线 npm 包。
 推荐将 TGZ 安装到专用工具目录，避免桌面登录 shell 重置 PATH。执行
-`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.94.tgz`。
+`npm install --prefix "$HOME/.kiwi/workbuddy-tools" --offline --no-audit --no-fund /path/to/harrylabsj-kiwi-workbuddy-adapter-candidate-0.2.95.tgz`。
 开发者也可将经过验证的专家插件目录用作安装前缀。随包技能先识别插件目录内独立安装的配套命令，
 再识别用户的专用工具目录，最后尝试 PATH 中的常规适配器。技能只定位可执行文件。
 适配器沿用自己的既有固定商家授权，运行需要 Node.js 22.19 或更新版本。
