@@ -1936,8 +1936,25 @@ async function run() {
     assert.equal(existsSync(join(desktop, "recent-excel.enc")), false);
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
-    if(process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
+    // Drain the final restart before certifying withdrawal. A late write
+    // must fail the rehearsal, even if the desktop already saw "canceled".
+    await stop();
+    if (installedReport) assert.equal(installedReport.starts, installedReport.shutdowns);
+    assert.deepEqual(counts(), beforeRead);
+    assert.equal(read(join(state, "products.json")).products.length, 0);
+    if (managed) {
+      const original = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
+      assert.equal(original.status, "canceled");
+      assert.equal(original.intent_digest, confirmed.intent_digest);
+      assert.equal(reviewCount, 1);
+      assert.equal(events.filter(e => e.route === "/v1/accounts/store-openings" && e.method === "POST").length, 1);
+      const directory = await ownerAccount.lookup();
+      assert.equal(directory.catalog_store_state, "history");
+      assert.equal(directory.card.binding_ref, undefined);
+      directoryOnly(directory);
+    } else if (process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
     console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults, canceled_before_publish:true, draft_preserved:true, resume_held:true,
+      ...(managed ? {original_cancellation_after_stop:true, directory_after_stop:"history"} : {}),
       ...(archiveReport ? {installed_runtime:installedReport} : {}),
       ...(managed ? {worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
