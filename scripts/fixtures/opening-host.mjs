@@ -216,6 +216,7 @@ function minimalProgram(source) {
   });
   write(join(source, "index.js"), 'import "./app/cloud/main.js";\n');
   write(join(source, "app/cloud/main.js"), "throw Error('not a hosted application');\n");
+  cpSync(join(repo, "scripts/lib/merchant-opening-package.mjs"), join(source, "scripts/merchant-opening-package.mjs"));
   for (const file of openingModules)
     cpSync(join(repo, "dist", file.slice(4)), join(source, file));
   cpSync(join(repo, "packages/merchant-cloud/prepare.mjs"), join(source, "prepare.mjs"));
@@ -224,6 +225,7 @@ function minimalProgram(source) {
     runtime_version: pkg.version,
     ...inventory(source, [
       ...openingModules,
+      "scripts/merchant-opening-package.mjs",
       "app/cloud/main.js",
       "index.js",
       "package.json",

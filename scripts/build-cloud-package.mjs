@@ -45,6 +45,8 @@ for (const name of [
     verbatimSymlinks: true,
   });
 copyManagedUpgradeVerifier(root, out);
+cpSync(path.join(root, "scripts/lib/merchant-opening-package.mjs"),
+  path.join(out, "scripts/merchant-opening-package.mjs"));
 cpSync(path.join(artifact, "package.json"), path.join(out, "runtime-package.json"));
 cpSync(path.join(root, "packages/merchant-cloud/prepare.mjs"), path.join(out, "prepare.mjs"));
 const pkg = json(path.join(root, "packages/merchant-cloud/package.json")),
