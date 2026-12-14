@@ -136,7 +136,7 @@ interface CatalogStubOptions {
   /** 非空时：bind 端点固定返回该 403 错误码（模拟 grant 过期等确定性拒绝）。 */
   failBindWith?: { status: 403; code: string };
   /** 非空时：publish 端点固定返回该 HTTP 状态（模拟发布阶段拒绝）。 */
-  failPublishWith?: { status: 403; code: string };
+  failPublishWith?: { status: 403 | 409 | 503; code: string; once?: boolean };
   /** publish 返回缺 revision 的回执（模拟回执不完整）。 */
   publishReceiptInvalid?: boolean;
   /** 重签声明用的时钟（缺省真实时钟）；与注入服务的 now 共享即可模拟时间推进。 */
@@ -339,7 +339,7 @@ async function startCatalogStub(options: CatalogStubOptions = {}): Promise<Catal
       }
       if (request.method === "POST" && url === `/v1/agents/${AGENT_ID}/publish`) {
         counts.activations += 1;
-        if (failPublishWith !== null) {
+        if (failPublishWith !== null && (!failPublishWith.once || counts.activations === 1)) {
           sendJson(response, failPublishWith.status, { error: failPublishWith.code });
           return;
         }
@@ -1882,6 +1882,35 @@ describe("CLI 适配层（connectMerchant 行为兼容）", () => {
     expect(summary.code).toBe("BIND_REJECTED");
     expect(summary.detail).toBe("");
     expect(JSON.stringify(summary)).not.toContain("permission_denied");
+  });
+
+  it("首次公开前明确拒绝时，重启沿用原绑定和原草稿，仅重试公开", async () => {
+    const h = await makeHarness({
+      failPublishWith: { status: 403, code: "OPENING_CONTROL_UNVERIFIED", once: true },
+    });
+    const service = createMerchantConnectionService(h.serviceOptions);
+    await service.begin();
+    await expect(service.reconcile()).rejects.toThrow();
+    const pending = sessionRecord(h.dataDir);
+    expect(pending).toMatchObject({ status: "bound", binding_id: BINDING_ID, card_revision: 1 });
+    expect(pending["operation_claim"]).toBeUndefined();
+    const resumed = createMerchantConnectionService(h.serviceOptions);
+    expect((await resumed.reconcile()).status).toBe("published");
+    expect(h.catalog.counts).toMatchObject({ binds: 1, publications: 1, activations: 2 });
+  });
+
+  it.each([403, 409, 503] as const)("普通拒绝或不确定回复 %s 不得放开未知操作", async status => {
+    const h = await makeHarness({
+      failPublishWith: { status, code: status === 403 ? "OTHER_DENIAL" : "OPENING_CONTROL_UNVERIFIED", once: status !== 409 },
+    });
+    const service = createMerchantConnectionService(h.serviceOptions);
+    await service.begin();
+    await expect(service.reconcile()).rejects.toThrow();
+    expect(sessionRecord(h.dataDir)).toMatchObject({ status: "bound", operation_claim: { state: "unknown" } });
+    // The existing CAS path may have retried a changed revision once.
+    const attempts = h.catalog.counts.activations;
+    await expect(service.reconcile()).rejects.toThrow();
+    expect(h.catalog.counts.activations).toBe(attempts);
   });
 
   it("首配级联：bind 成功后发布阶段 403 → CARD_PUBLISH_REJECTED + stage=publish（A20/D1）", async () => {

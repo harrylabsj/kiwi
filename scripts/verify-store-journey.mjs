@@ -13,6 +13,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -118,6 +119,7 @@ async function sendToCatalog(method, path, body, headers = {}, signedMessage) {
     env: {
       PATH: process.env.PATH,
       PYTHONPATH: catalogRepo,
+      ...publicationEnv,
       PYTHONDONTWRITEBYTECODE: "1",
       HOME: root,
     },
@@ -338,9 +340,15 @@ function deliverInstallation(release, payload, expected = "recorded") {
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(JSON.parse(result.stdout),{status:expected});
 }
+let publicationService, publicationDir, publicationEnv;
+const controlCheck = {receipt_reads:0, signatures:0, denied_before_notice:false};
+const delayedLoss = process.argv.includes("--delayed-control-loss");
+const controlOutage = process.argv.includes("--control-outage");
+let deniedActivation, resumedActivation = false;
+if (controlOutage) assert.ok(managed && !process.argv.includes("--cancel-before-publish"));
 const holdBeforePublish = process.argv.includes("--hold-before-publish");
 const queuedHold = process.argv.includes("--queued-hold");
-if (queuedHold) assert.ok(holdBeforePublish);
+if (queuedHold || delayedLoss) assert.ok(holdBeforePublish);
 let deliveryReport;
 if (holdBeforePublish) assert.ok(managed && process.argv.includes("--cancel-before-publish"));
 let scanner, workerReport, platform, reportLoss, holdVerified = false;
@@ -359,6 +367,26 @@ async function recordInstallation(host, reservation) {
   const delivery = await attest();
   assert.equal(delivery.receipt.opening_ref,reservation);
   assert.equal(host.publications.length,1);
+  const {servePublicationControl} = await import("../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/publication-control.mjs");
+  publicationDir = realpathSync(mkdtempSync(join(tmpdir(),"kc-")));
+  publicationService = await servePublicationControl({
+    directory:publicationDir, audience:catalog, publicKey:attestor.publicKey,
+    sourceForReceipt:async digest=>{
+      assert.equal(digest,contentDigest(delivery.receipt));
+      controlCheck.receipt_reads++;
+      if (controlOutage && controlCheck.receipt_reads === 1) throw Error("PLATFORM_LOOKUP_OFFLINE");
+      return {...platform, originalInstallation:async()=>structuredClone(delivery)};
+    },
+    sign:bytes=>{
+      controlCheck.signatures++;
+      return sign(null,bytes,attestor.privateKey);
+    },
+  });
+  publicationEnv = {
+    KIWI_CATALOG_OPENING_CONTROL_SOCKET:publicationService.path,
+    KIWI_CATALOG_OPENING_HOST_PUBLIC_KEY_HEX:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
+    KIWI_CATALOG_OPENING_ARTIFACT_DIGEST:release,
+  };
   deliverInstallation(release,delivery);
   const retry = await attest();
   assert.deepEqual(retry,delivery);
@@ -519,14 +547,45 @@ async function forward(input, init = {}) {
   }
   if (cancelBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/card-publications")) {
     assert.equal(result.status, 200);
-    if (holdBeforePublish) await reportLoss();
+    if (delayedLoss) platform.setManagement(false);
+    else if (holdBeforePublish) await reportLoss();
     else {
       await checkCancellation(false);
       canceled = true;
     }
   }
+  if (controlOutage && method === "POST" && /^\/v1\/agents\/[^/]+\/publish$/.test(url.pathname)) {
+    if (!deniedActivation) {
+      assert.equal(result.status,403);
+      assert.equal(JSON.parse(result.text).error,"OPENING_CONTROL_UNVERIFIED");
+      const original = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
+      assert.equal(original.status,"bound");
+      assert.equal(original.intent_digest,confirmed.intent_digest);
+      assert.equal(counts().listing,0);
+      deniedActivation = structuredClone(body);
+      console.log("PASS offline management lookup kept the original bound draft with no listings");
+    } else {
+      assert.equal(result.status,200);
+      assert.deepEqual(body,deniedActivation);
+      assert.equal(resumedActivation,false);
+      resumedActivation = true;
+      console.log("PASS fresh management lookup resumed the same initial card revision");
+    }
+  }
   if (holdBeforePublish && !canceled && method === "POST" && url.pathname.endsWith("/publish")) {
     assert.ok([403,409].includes(result.status));
+    if (delayedLoss) {
+      const stillBound = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
+      assert.equal(stillBound.status,"bound");
+      assert.equal(stillBound.control_review_required,undefined);
+      assert.equal(stillBound.intent_digest,confirmed.intent_digest);
+      assert.equal(controlCheck.receipt_reads,1);
+      assert.equal(controlCheck.signatures,0);
+      assert.equal(counts().listing,0);
+      controlCheck.denied_before_notice=true;
+      console.log("PASS first publication refused before a signed loss notification was even created");
+      await reportLoss();
+    }
     const original = await ownerAccount.protectedRequest("GET","/v1/accounts/store-openings/"+confirmed.opening_id);
     assert.equal(original.status,"needs_review");
     assert.equal(original.control_review_required,true);
@@ -2002,13 +2061,14 @@ async function run() {
       directoryOnly(directory);
     } else if (process.argv.includes("--find-store")) directoryOnly(await ownerAccount.lookup());
     if (holdBeforePublish) assert.equal(holdVerified,true);
+    if (managed) assert.deepEqual(controlCheck,{receipt_reads:delayedLoss?1:0,signatures:0,denied_before_notice:delayedLoss});
     console.log(JSON.stringify({result:"PASS",directory_checks:lookupResults,
       ...(deliveryReport ? {control_delivery:deliveryReport} : {}),
       ...(holdVerified ? {signed_control_loss:true, owner_review_flag_cleared_after_withdrawal:true, held_before_owner_action:true, first_publication_blocked:true} : {}),
       canceled_before_publish:true, draft_preserved:true, resume_held:true,
       ...(managed ? {original_cancellation_after_stop:true, directory_after_stop:"history"} : {}),
       ...(archiveReport ? {installed_runtime:installedReport} : {}),
-      ...(managed ? {worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
+      ...(managed ? {publication_control:controlCheck,worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
       published:false, restarted:true, store_products:0, decision_lost:decisionLost,
       original_decision_recovered:true, readonly_pending:true, readonly_canceled:true, ...counts()}));
@@ -2023,6 +2083,12 @@ async function run() {
   if (managed) {
     const status = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
     assert.equal(status.status,"published");
+    assert.deepEqual(controlCheck,{receipt_reads:controlOutage?3:2,signatures:1,denied_before_notice:false});
+    if (controlOutage) {
+      assert.equal(resumedActivation,true);
+      assert.deepEqual(counts(),{device:1,binding:1,card:1,listing:0});
+    }
+    console.log("PASS live installation control signed exactly one first publication challenge");
     assert.equal(status.intent_digest, confirmed.intent_digest);
     assert.equal(reviewCount,1);
     assert.equal(events.filter(e => e.route === "/v1/accounts/store-openings" && e.method === "POST").length, 1);
@@ -2880,7 +2946,8 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
-      ...(managed ? {catalog_center:true, worker:workerReport, platform:platform.report(), independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(managed ? {catalog_center:true,publication_control:controlCheck, worker:workerReport, platform:platform.report(), independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(controlOutage ? {same_card_after_control_outage:resumedActivation} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       ...(resumePreparation ? { prepared_host_exited:true, original_preparation_recovered:true,
         credential_stores:credentialStores, same_deployment_digest:true, reservations:1 } : {}),
@@ -2980,6 +3047,8 @@ try {
   ownerPassword?.fill(0);
   if (adapter && adapter.exitCode === null) adapter.kill();
   await stop();
+  await publicationService?.close();
+  if (publicationDir) rmSync(publicationDir,{recursive:true,force:true});
   globalThis.fetch = systemFetch;
   if (managed && ownerAccount) await ownerAccount.closeSession();
   if (installedRuntime) rmSync(artifact, { recursive: true, force: true });
