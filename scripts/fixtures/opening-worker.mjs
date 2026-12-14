@@ -1,0 +1,121 @@
+/** Disposable local signer for the production worker protocol. The worker
+ * receives public verification settings and a private socket path, never a seed. */
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {sign} from "node:crypto";
+import {once} from "node:events";
+import {mkdtempSync,realpathSync,rmSync} from "node:fs";
+import {createServer} from "node:net";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createInterface} from "node:readline";
+import {setTimeout as delay} from "node:timers/promises";
+import {canonicalize} from "../../dist/negotiation/jcs.js";
+
+export function testOpeningWorker({python, catalogRepo, db, issuer, host, release, key}) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "kw-")));
+  const socket = join(home, "issuer.sock");
+  const env = {
+    HOME: home, PATH: process.env.PATH, PYTHONPATH: catalogRepo, PYTHONDONTWRITEBYTECODE: "1",
+    KIWI_CATALOG_PUBLIC_BASE_URL: "https://catalog.example",
+    KIWI_CATALOG_OPENING_PUBLIC_KEY_HEX: issuer,
+    KIWI_CATALOG_OPENING_HOST_PUBLIC_KEY_HEX: host,
+    KIWI_CATALOG_OPENING_ARTIFACT_DIGEST: release,
+  };
+  const records = [];
+  let worker, closed, error, signatures = 0, starts = 0;
+  const signer = createServer(connection => {
+    connection.on("error", () => {});
+    connection.setTimeout(5000, () => connection.destroy());
+    const lines = createInterface({input:connection});
+    lines.once("line", line => {
+      try {
+        const proposal = JSON.parse(line);
+        assert.equal(canonicalize(proposal), line);
+        assert.equal(proposal.purpose, "kiwi.catalog-opening.v1");
+        assert.equal(proposal.approval.purpose, "kiwi.open-new-store.v1");
+        assert.equal(proposal.approval.audience, "https://catalog.example");
+        assert.deepEqual(proposal.approval.actions, ["runtime:bind","card:publish","heartbeat"]);
+        assert.doesNotMatch(line, /device_code|token|password|sharecode|private-local|\.xlsx/);
+        signatures++;
+        connection.end(sign(null, Buffer.from(line), key).toString("hex") + "\n");
+      } catch (problem) {
+        error = problem;
+        connection.destroy();
+      }
+    });
+  });
+  async function waitFor(predicate) {
+    const deadline = Date.now() + 15000;
+    do {
+      if (error) throw error;
+      if (records.some(predicate)) return;
+      assert.ok(worker.exitCode === null && worker.signalCode === null, "worker exited unexpectedly");
+      await delay(50);
+    } while(Date.now() < deadline);
+    throw Error("worker observation timed out");
+  }
+  async function start() {
+    records.length = 0;
+    starts++;
+    worker = spawn(python, ["-m","kiwi_catalog.scripts.opening_worker","--db",db,
+      "--signer-socket",socket,"--interval","0.5","--page-size","1"], {
+      env, cwd:catalogRepo, stdio:["ignore","pipe","ignore"], timeout:300000,
+    });
+    closed = once(worker,"exit");
+    createInterface({input:worker.stdout}).on("line", line => {
+      try {
+        const data = JSON.parse(line);
+        assert.doesNotMatch(line,/sha256:|opn_|enr_|mkt_|https:|signature|secret|cookie/);
+        records.push(data);
+      } catch (problem) { error = problem; }
+    });
+    await waitFor(data => data.event === "opening_worker_ready");
+  }
+  async function stop() {
+    if (!worker) return;
+    worker.kill("SIGTERM");
+    const result = await closed;
+    worker = undefined;
+    assert.deepEqual(result,[0,null]);
+  }
+  return {
+    start,
+    async waiting() {
+      await waitFor(data => data.awaiting_device === 1);
+      assert.equal(signatures,0);
+    },
+    async recover(checkOwnerState) {
+      // An unavailable signer must never trigger fallback to local signing.
+      await waitFor(data => data.event === "signer_unavailable");
+      assert.equal(signatures,0);
+      await checkOwnerState();
+      await stop();
+      await start();
+      await waitFor(data => data.event === "signer_unavailable");
+      signer.listen(socket);
+      await once(signer,"listening");
+      await waitFor(data => data.issued === 1);
+      await stop();
+      // A new process scanning the same DB must find nothing left to issue.
+      await start();
+      await delay(750);
+      await stop();
+      assert.equal(signatures,1);
+      assert.equal(starts,3);
+      if (error) throw error;
+      return { worker_starts:starts, external_signatures:signatures, outage_recovered:true };
+    },
+    async close() {
+      try {
+        await stop();
+      } finally {
+        if (signer.listening) {
+          signer.close();
+          await once(signer,"close");
+        }
+        rmSync(home,{recursive:true,force:true});
+      }
+    },
+  };
+}

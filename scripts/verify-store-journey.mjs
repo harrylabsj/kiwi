@@ -242,24 +242,21 @@ async function interruptReview(providers, request) {
 // release, installation and public Runtime card. No intercepted enrollment
 // request, account database ID or browser consent payload is used.
 const attestor = generateKeyPairSync("ed25519");
-function installationWorker(release, payload) {
-  const result = spawnSync(python, [join(repo,"scripts/fixtures/opening-center.py")], {
+function deliverInstallation(release, payload) {
+  const result = spawnSync(python, ["-m","kiwi_catalog.scripts.opening_receipt","--db",config.db], {
     cwd:catalogRepo, timeout:20000, encoding:"utf8",
-    env:{PATH:process.env.PATH, PYTHONPATH:catalogRepo, PYTHONDONTWRITEBYTECODE:"1", HOME:root},
-    input:JSON.stringify({
-      db:config.db, issuer:config.openingPublicKey, release,
-      host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
-      ...payload,
-    }),
+    env:{
+      PATH:process.env.PATH, PYTHONPATH:catalogRepo, PYTHONDONTWRITEBYTECODE:"1", HOME:root,
+      KIWI_CATALOG_PUBLIC_BASE_URL:catalog, KIWI_CATALOG_OPENING_PUBLIC_KEY_HEX:config.openingPublicKey,
+      KIWI_CATALOG_OPENING_HOST_PUBLIC_KEY_HEX:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
+      KIWI_CATALOG_OPENING_ARTIFACT_DIGEST:release,
+    },
+    input:JSON.stringify(payload),
   });
   assert.equal(result.status,0,result.stderr);
-  return result.stdout.trim();
+  assert.deepEqual(JSON.parse(result.stdout),{status:"recorded"});
 }
-function scanInstallations(release) {
-  return JSON.parse(installationWorker(release, {
-    mode:"scan", testSeed:Buffer.from(authority.privateKey.export({format:"jwk"}).d,"base64url").toString("hex"),
-  }));
-}
+let scanner, workerReport;
 async function recordInstallation(host, reservation) {
   const deployment = await host.providers.verifiedDeployment();
   assert.equal(deployment.installState,"installed");
@@ -288,9 +285,9 @@ async function recordInstallation(host, reservation) {
     artifact_digest:host.release.artifactSha256, running_digest:running.artifact_sha256,
     issued_at:now, expires_at:now+240,
   };
-  const delivery = {mode:"record",evidence,
+  const delivery = {receipt:evidence,
     signature:sign(null,Buffer.from(canonicalize(evidence)),attestor.privateKey).toString("hex")};
-  for (let n=0;n<2;n++) assert.equal(installationWorker(host.release.artifactSha256,delivery),"recorded");
+  for (let n=0;n<2;n++) deliverInstallation(host.release.artifactSha256,delivery);
   console.log("PASS signed installation recorded twice without a device identifier or an issuer private key");
 }
 function grant() {
@@ -1279,6 +1276,15 @@ async function run() {
   const receiptAfterDevice = process.argv.includes("--device-first");
   const host = await hostFixture(root, origin,
     stagedProgram ? () => stagedProgram : developmentProgram, providers);
+  if (managed) {
+    const { testOpeningWorker } = await import("./fixtures/opening-worker.mjs");
+    scanner = testOpeningWorker({
+      python, catalogRepo, db:config.db, issuer:config.openingPublicKey, key:authority.privateKey,
+      host:Buffer.from(attestor.publicKey.export({format:"jwk"}).x,"base64url").toString("hex"),
+      release:host.release.artifactSha256,
+    });
+    await scanner.start();
+  }
   if (process.argv.includes("--recovery-proof")) {
     const original = host.providers.verifiedApplication;
     host.providers.verifiedApplication = async () => {
@@ -1410,7 +1416,7 @@ async function run() {
       host.deployed.installState = "installed";
       if (managed && !receiptAfterDevice) {
         await recordInstallation(host, reservedRef);
-        assert.deepEqual(scanInstallations(host.release.artifactSha256), {next:0,awaiting_device:1});
+        await scanner.waiting();
         assert.equal(counts().device,0);
         console.log("PASS no early authorization before signed device enrollment");
       }
@@ -1731,14 +1737,14 @@ async function run() {
     assert.deepEqual(counts(), {device:1, binding:0, card:0, listing:0});
   }
   if (managed) {
-    const release = host.release.artifactSha256;
-    if (receiptAfterDevice) {
-      assert.deepEqual(scanInstallations(release),{next:0});
-      await recordInstallation(host,reservedRef);
-    }
-    assert.deepEqual(scanInstallations(release),{next:0,issued:1});
-    assert.deepEqual(scanInstallations(release),{next:0});
-    console.log("PASS independent Catalog worker matched one original device and issued once after restart");
+    if (receiptAfterDevice) await recordInstallation(host,reservedRef);
+    workerReport = await scanner.recover(async () => {
+      const snapshot = await ownerAccount.protectedRequest("GET", "/v1/accounts/store-openings/" + confirmed.opening_id);
+      assert.equal(snapshot.status, "awaiting_device");
+      assert.equal(counts().binding,0);
+      assert.equal(counts().listing,0);
+    });
+    console.log("PASS private worker resumed after signer outage and restart, exactly one external signature");
   } else grant();
   if (cancelBeforePublish) {
     await later(() => canceled && events.some((event) => event.route.endsWith("/publish") && event.status >= 400));
@@ -1777,7 +1783,7 @@ async function run() {
     assert.equal(existsSync(join(desktop, "first-excel.enc")), true);
     assert.equal(read(join(state, "products.json")).products.length, 0);
     console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
-      ...(managed ? {independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
+      ...(managed ? {worker:workerReport, independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
       published:false, restarted:true, store_products:0, decision_lost:decisionLost,
       original_decision_recovered:true, readonly_pending:true, readonly_canceled:true, ...counts()}));
@@ -2604,7 +2610,7 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
-      ...(managed ? {catalog_center:true, independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(managed ? {catalog_center:true, worker:workerReport, independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       one_call: !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,
       ...(staleArtifact ? {same_version_mismatch_held:true, original_program_restored:true,
@@ -2694,6 +2700,7 @@ try {
   );
   process.exitCode = 1;
 } finally {
+  await scanner?.close();
   ownerPassword?.fill(0);
   if (adapter && adapter.exitCode === null) adapter.kill();
   await stop();
