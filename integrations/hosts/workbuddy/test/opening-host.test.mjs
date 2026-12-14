@@ -1409,6 +1409,56 @@ test("no owner decision, mismatched original reservation, withdrawal and file re
   }
 });
 
+for (const [change, code] of [
+  ["existing", "EXISTING_STORE"], ["incomplete", "ACCOUNT_STORES_UNVERIFIED"],
+  ["account", "ACCOUNT_STORES_UNVERIFIED"], ["file", "CHECK_FILE"],
+]) {
+  test("Catalog rechecks before creating the intent after release verification: " + change, async () => {
+    const { f, stats, input } = await catalogReviewFixture();
+    const lookup = f.providers.verifiedAccountStores;
+    let changed = false;
+    f.providers.verifiedAccountStores = async () => {
+      const snapshot = structuredClone(await lookup());
+      if (changed && change === "existing") snapshot.storeInventory.existingStores = 1;
+      if (changed && change === "incomplete") snapshot.storeInventory.complete = false;
+      if (changed && change === "account") snapshot.accountScope = "sha256:" + "7".repeat(64);
+      return snapshot;
+    };
+    const verify = f.providers.verifiedRelease;
+    f.providers.verifiedRelease = async () => {
+      const release = await verify();
+      changed = true;
+      if (change === "file") writeFileSync(input.workbook, "replaced before consent");
+      return release;
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.deepEqual(stats, { created: 0, reviews: 0, reservations: 0 });
+    assert.deepEqual(result, { status: "blocked", code });
+    assert.equal(f.publications.length + f.custody.length, 0);
+  });
+}
+
+for (const change of ["file", "canceled", "expired"]) {
+  test("Catalog rechecks before reserving after the final owner lookup: " + change, async () => {
+    const { f, stats, input, settings, read } = await catalogReviewFixture();
+    const ownerFetch = settings.ownerFetch;
+    let reads = 0;
+    settings.ownerFetch = async (url, options) => {
+      if (options.method === "GET" && stats.reviews && ++reads === 3) {
+        if (change === "file") writeFileSync(input.workbook, "replaced after consent");
+        if (change === "canceled") read().status = "canceled";
+        if (change === "expired") read().consent_expires_at = Math.floor(Date.now()/1000) - 1;
+      }
+      return ownerFetch(url, options);
+    };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(reads, 3);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 0 });
+    assert.deepEqual(result, { status: "blocked", code: change === "file" ? "CHECK_FILE" : "CHECK_ORIGINAL_OPENING" });
+    assert.equal(f.publications.length + f.custody.length, 0);
+  });
+}
+
 test("only the private host accepts a scoped Catalog operation and serializes the same conversation", async () => {
   const {f, stats, input} = await catalogReviewFixture();
   const host = f.open();
