@@ -34,6 +34,9 @@ import {
 import { tmpdir } from "node:os";
 import { developmentProgram, installCloud, packDevelopmentProgram, startCloud } from "./fixtures/installed-cloud.mjs";
 import { verifyWorkbookForm } from "./fixtures/workbook-form.mjs";
+import { createInstallationAttestor } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/installation-receipt.mjs";
+import { openingPlatform } from "./fixtures/opening-platform.mjs";
+import { createPlatformInventory } from "../integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-host.mjs";
 import { fixtureScope, hostFixture, openingFactory } from "./fixtures/opening-host.mjs";
 import { aggregate, sha256 } from "./lib/npm-shipping.mjs";
 import { namedWorkbook } from "./fixtures/worksheet-selection.mjs";
@@ -308,38 +311,27 @@ function deliverInstallation(release, payload) {
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(JSON.parse(result.stdout),{status:"recorded"});
 }
-let scanner, workerReport;
+let scanner, workerReport, platform;
 async function recordInstallation(host, reservation) {
-  const deployment = await host.providers.verifiedDeployment();
-  assert.equal(deployment.installState,"installed");
-  assert.equal(deployment.digest,host.publications[0]);
-  assert.equal(deployment.accountScope,fixtureScope);
-  assert.equal(deployment.appId,host.app.appId);
-  assert.equal(deployment.origin,origin);
+  const release = host.release.artifactSha256;
+  const attest = createInstallationAttestor({
+    ...platform, audience:catalog, artifactDigest:release, publicKey:attestor.publicKey,
+    async observeRuntime(target) {
+      assert.equal(target.origin,origin);
+      const response = await local(base + "/.well-known/agent-card.json", {redirect:"error"});
+      assert.equal(response.status,200);
+      return {...platform.inspectProgram(artifact), card:await response.json()};
+    },
+    sign: bytes => sign(null,bytes,attestor.privateKey),
+  });
+  const delivery = await attest();
+  assert.equal(delivery.receipt.opening_ref,reservation);
   assert.equal(host.publications.length,1);
-  const running = read(join(artifact,"build-manifest.json"));
-  assert.equal(running.artifact_sha256,host.release.artifactSha256);
-  assert.equal(sha256(readFileSync(join(artifact,"app/cloud/bootstrap.js"))),
-    running.files.find(row=>row.path==="app/cloud/bootstrap.js").sha256);
-  const response = await local(base + "/.well-known/agent-card.json");
-  assert.equal(response.status,200);
-  const card = await response.json();
-  assert.equal(card.url,origin);
-  const now = Math.floor(Date.now()/1000);
-  const evidence = {
-    purpose:"kiwi.workbuddy-installation.v1", audience:catalog, opening_ref:reservation,
-    merchant_id:host.providers.catalogOpening.merchantId, app_id:deployment.appId,
-    deployment_id:deployment.digest.slice(7), runtime_origin:deployment.origin,
-    key_thumbprint:publicKeyThumbprint(card.securitySchemes["kiwi-signature"].publicKeyPem),
-    card_digest:contentDigest(card), generation:1, service_epoch:1,
-    inventory_scope:"account", inventory_complete:true, prior_stores:0,
-    control_verified:deployment.reused, installed:true,
-    artifact_digest:host.release.artifactSha256, running_digest:running.artifact_sha256,
-    issued_at:now, expires_at:now+240,
-  };
-  const delivery = {receipt:evidence,
-    signature:sign(null,Buffer.from(canonicalize(evidence)),attestor.privateKey).toString("hex")};
-  for (let n=0;n<2;n++) deliverInstallation(host.release.artifactSha256,delivery);
+  deliverInstallation(release,delivery);
+  const retry = await attest();
+  assert.deepEqual(retry,delivery);
+  deliverInstallation(release,retry);
+  console.log("PASS original managed application and full program checked before and after attestation");
   console.log("PASS signed installation recorded twice without a device identifier or an issuer private key");
 }
 function grant() {
@@ -1289,7 +1281,14 @@ async function run() {
       directory, version: stagedProgram.runtime_version, artifactSha256: stagedProgram.artifact_sha256,
     });
     assert.ok(process.argv.includes("--recovery-proof") && process.argv.includes("--inline-receipt"));
-    providers.verifiedAccountStores = async () => ({
+    if (managed) {
+      platform = openingPlatform({accountScope:fixtureScope,merchantId:ownerAccount.merchantId,origin,
+        lookupCatalog:async()=>({accountScope:fixtureScope,...await ownerAccount.lookup()})});
+      const inventory = process.env.KIWI_TEST_OPENING_HOST
+        ? (await import(pathToFileURL(process.env.KIWI_TEST_OPENING_HOST).href)).createPlatformInventory
+        : createPlatformInventory;
+      Object.assign(providers,inventory(platform));
+    } else providers.verifiedAccountStores = async () => ({
       accountScope: fixtureScope,
       storeInventory: {
         scope:"account", complete:true, existingStores:0, accountScope:fixtureScope,
@@ -1313,6 +1312,7 @@ async function run() {
           confirmed.merchant_id, confirmed.opening_id, confirmed.intent_digest]));
         assert.equal(reservedRef, undefined);
         reservedRef = request.openingRef;
+        platform.reserve(reservedRef,confirmed.consent_expires_at,confirmed.profile);
         allocated.resolve({status:"ready_for_reservation", uploaded:false});
         return prepared.promise;
       };
@@ -1335,9 +1335,12 @@ async function run() {
     assert.deepEqual(counts(), {device:0,binding:0,card:0,listing:0});
     console.log("PASS preflight completed before simulated application reservation or desktop writes");
   }
+  const applicationCheck = providers.verifiedApplication;
   const host = await hostFixture(root, origin,
     stagedProgram ? () => stagedProgram : developmentProgram, providers);
   if (managed) {
+    platform.attach(host);
+    providers.verifiedApplication = applicationCheck;
     const { testOpeningWorker } = await import("./fixtures/opening-worker.mjs");
     scanner = testOpeningWorker({
       python, catalogRepo, db:config.db, issuer:config.openingPublicKey, key:authority.privateKey,
@@ -1346,14 +1349,13 @@ async function run() {
     });
     await scanner.start();
   }
-  if (process.argv.includes("--recovery-proof")) {
+  if (!managed && process.argv.includes("--recovery-proof")) {
     const original = host.providers.verifiedApplication;
     host.providers.verifiedApplication = async () => {
       const verified = await original();
       if (verified.newStore) {
         const status = await ownerAccount.lookup();
         verified.storeInventory.catalog = {accountScope:verified.accountScope, ...status};
-        if (managed) verified.openingRef = reservedRef;
       }
       return verified;
     };
@@ -1435,6 +1437,7 @@ async function run() {
     assert.equal(request.storeName, shop);
     assert.equal(request.publishFirstWorkbook, !onlyStore);
     assertPrivateValuesAbsent(JSON.stringify(request));
+    if (managed) platform.submit(request);
     await publish(request);
     delete host.deployed.ready;
     host.deployed.installState = "pending";
@@ -1479,6 +1482,7 @@ async function run() {
       for (const key of ["storage", "identity", "policy"])
         assert.equal(readiness.checks[key].ok, true);
       host.deployed.installState = "installed";
+      if (managed) platform.installed();
       if (managed && !receiptAfterDevice) {
         await recordInstallation(host, reservedRef);
         await scanner.waiting();
@@ -1889,7 +1893,7 @@ async function run() {
     assert.equal(read(join(state, "products.json")).products.length, 0);
     console.log(JSON.stringify({result:"PASS", canceled_before_publish:true, draft_preserved:true, resume_held:true,
       ...(archiveReport ? {installed_runtime:installedReport} : {}),
-      ...(managed ? {worker:workerReport, independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
+      ...(managed ? {worker:workerReport, platform:platform.report(), independent_installation:true, device_first:receiptAfterDevice, protected_reviews:reviewCount,
         no_captured_device:true, review_process_restarted:resumeReview} : {}),
       published:false, restarted:true, store_products:0, decision_lost:decisionLost,
       original_decision_recovered:true, readonly_pending:true, readonly_canceled:true, ...counts()}));
@@ -2741,7 +2745,7 @@ async function run() {
       result: "PASS",
       ...(installedReport ? { installed_runtime: installedReport } : {}),
       ...(csv ? {csv:true,original_receipt:true,private_column_omitted:true} : {}),
-      ...(managed ? {catalog_center:true, worker:workerReport, independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
+      ...(managed ? {catalog_center:true, worker:workerReport, platform:platform.report(), independent_installation:true, no_captured_device:true, device_first:receiptAfterDevice, browser_review:browserReview, protected_reviews:reviewCount, visible_sheet:confirmed.batch?.visible_sheet} : {}),
       ...(resumeReview ? { prior_review_recovered:true } : {}),
       ...(resumePreparation ? { prepared_host_exited:true, original_preparation_recovered:true,
         credential_stores:credentialStores, same_deployment_digest:true, reservations:1 } : {}),

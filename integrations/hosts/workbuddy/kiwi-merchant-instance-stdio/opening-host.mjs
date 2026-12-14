@@ -1,6 +1,7 @@
 /** Private host library. No CLI entry point, account lookup, deployment or
  * permission issuance. The platform integration owns all of those decisions.
  * A workspace marker alone has no authority, even if every local hash matches. */
+export { createPlatformInventory } from "./opening-inventory.mjs";
 import { publishedRelease } from "./opening-release.mjs";
 import { catalogSession } from "./opening-catalog.mjs";
 import { spawnSync } from "node:child_process";
