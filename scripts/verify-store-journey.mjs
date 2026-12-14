@@ -1227,12 +1227,12 @@ async function run() {
   );
   save(configFile, config);
   ownerAccount = await account();
-  if (process.argv.includes("--upgrade-excel")) {
-    assert.equal(process.argv.length, 4, "Use --upgrade-excel <original 0.12.40, 0.12.43 or 0.12.48 npm archive> alone");
-    assert.equal(process.argv[2], "--upgrade-excel");
+  if (process.argv.includes("--upgrade-excel") || process.argv.includes("--upgrade-return")) {
+    assert.equal(process.argv.length, 4, "Use --upgrade-excel or --upgrade-return with a single original 0.12.40, 0.12.43 or 0.12.48 npm archive");
+    assert.ok(["--upgrade-excel","--upgrade-return"].includes(process.argv[2]));
     const { verifyUpgradedWorkbook } = await import("./fixtures/upgraded-workbook.mjs");
     const evidence = await verifyUpgradedWorkbook({
-      archive: resolve(process.argv[3]), root, state, origin, catalog, port, base, args, env, local,
+      archive: resolve(process.argv[3]), roundTrip:process.argv[2]==="--upgrade-return", root, state, origin, catalog, port, base, args, env, local,
       ownerAccount, counts, transport, bridge, verifyOriginalEndpoint, verifyBuyer,
     });
     console.log(JSON.stringify({result:"PASS", upgraded_excel:evidence, ...counts()}));
@@ -2882,7 +2882,7 @@ try {
     error.name,
     error.stack
       .split("\n")
-      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("upgraded-workbook.mjs:") || l.includes("authorized-workbook.mjs:") || l.includes("original-json.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
+      .filter((l) => l.includes("verify-store-journey.mjs:") || l.includes("upgraded-workbook.mjs:") || l.includes("legacy-cutover.mjs:") || l.includes("authorized-workbook.mjs:") || l.includes("original-json.mjs:") || l.includes("bulk-rule.mjs:") || l.includes("inventory-check.mjs:"))
       .slice(0, 2),
     {
       ...(installedRuntime
