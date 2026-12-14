@@ -81,6 +81,8 @@ const resumePreparation = process.argv.includes("--lost-preparation");
 if (resumePreparation) assert.ok(managed);
 const resumeReview = process.argv.includes("--lost-catalog-review");
 const lostCustody = process.argv.includes("--lost-custody");
+const interruptPublication = process.argv.includes("--interrupt-publication-review");
+if (interruptPublication) assert.ok(lostCustody && process.argv.includes("--named-worksheet"));
 if (lostCustody) assert.ok(managed && !resumePreparation && !resumeReview);
 const lostReservation = process.argv.includes("--lost-reservation");
 if (lostReservation) assert.ok(managed && !resumePreparation && !resumeReview);
@@ -1665,8 +1667,10 @@ async function run() {
   const switched = process.argv.includes("--switch-owner");
   const missingUI = process.argv.includes("--owner-ui-unavailable");
   let credentialStores = 0, vaultReceipt, originalBuffer, vaultReads = 0;
+  let platformReviews = 0, vaultUnavailable = false, changedAtFinalRead = false;
   if (lostCustody) host.providers.readCredentialReceipt = async () => {
     vaultReads++;
+    if (vaultUnavailable) throw Error("isolated vault read unavailable");
     return vaultReceipt;
   };
   host.providers.storeCredential = async (target, bytes, metadata) => {
@@ -1965,6 +1969,40 @@ async function run() {
     assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
     assert.equal(credentialStores, 1);
     assert.equal(host.publications.length + presentations, 0);
+    if (interruptPublication) {
+      const authorize = providers.authorizePublication;
+      const verify = providers.verifiedApplication;
+      const original = readFileSync(workbook);
+      providers.authorizePublication = async request => {
+        assert.equal(request.digest, credentialTarget.digest);
+        assert.equal(await authorize(request), true);
+        platformReviews++;
+        if (platformReviews === 1) vaultUnavailable = true;
+        return true;
+      };
+      providers.verifiedApplication = async () => {
+        const application = await verify();
+        if (platformReviews === 2 && !changedAtFinalRead) {
+          changedAtFinalRead = true;
+          writeFileSync(workbook, sampleWorkbook("39.90"));
+        }
+        return application;
+      };
+      for (const code of ["OWNER_CUSTODY_REQUIRED", "FILE_CHANGED"]) {
+        const result = await host.open().openCatalogStore(requestedStore);
+        assert.deepEqual(result, { status: "blocked", code });
+        assert.equal(existsSync(join(dir, "submitted.json")), false);
+        assert.deepEqual(readFileSync(ready), journal);
+        assert.equal(host.publications.length + presentations, 0);
+        assert.deepEqual(counts(), { device: 0, binding: 0, card: 0, listing: 0 });
+        vaultUnavailable = false;
+      }
+      assert.ok(changedAtFinalRead);
+      assert.equal(platformReviews, 2);
+      assert.notEqual(sha256(readFileSync(workbook)), confirmed.batch.digest);
+      writeFileSync(workbook, original);
+      console.log("PASS unavailable vault after approval and changed workbook during final account lookup held both submissions");
+    }
     managedLaunch = host.open().openCatalogStore(requestedStore);
     console.log("PASS lost vault reply recovered by receipt alone, separate host exited before publication approval");
   }
@@ -1982,7 +2020,8 @@ async function run() {
   } else opened = await launch;
   if (lostCustody) {
     assert.equal(credentialStores, 1);
-    assert.equal(vaultReads, 2);
+    assert.equal(vaultReads, interruptPublication ? 7 : 3);
+    if (interruptPublication) assert.equal(platformReviews, 3);
     assert.equal(openingPosts, 1);
     assert.equal(reservations, 1);
     assert.equal(reviewCount, 1);
@@ -3293,6 +3332,8 @@ async function run() {
       ...(changeBeforeReservation ? { changed_price_held_before_reservation: true, opening_posts: openingPosts } : {}),
       ...(lostReservation ? { reservation_reply_lost: true, reservation_host_exited: true, reservations, opening_posts: openingPosts,
         recovered_without_allocator: true, credential_stores: credentialStores } : {}),
+      ...(interruptPublication ? { publication_reviews: platformReviews, unavailable_vault_held: true,
+        changed_at_final_read_held: changedAtFinalRead, held_without_submission_claim: true } : {}),
       ...(lostCustody ? { custody_reply_lost: true, credential_stores: credentialStores, custody_receipt_reads: vaultReads,
         custody_worker_exited: true, same_deployment_digest: true, opening_posts: openingPosts, reservations } : {}),
       one_call: !lostCustody && !lostReservation && !changeBeforeReservation && !redeployAtReturn && !redeployAtDispatch && !revokeAtDispatch && !resumePreparation && !resumeReview && !correctBeforeDeployment && !recheckOwner && !staleRuntime,

@@ -1706,6 +1706,79 @@ test("vault reply lost: a later retry still requires the original vault record",
   assert.equal(f.publications.length, 0);
 });
 
+for (const change of ["missing", "removed", "wrong", "unavailable", "management", "withdrawal", "file"]) {
+  test("final publication review rechecks the protected opening: " + change, async () => {
+    const { f, stats, input, vault, platform, read, prepared, bytes } = await interruptedCustody();
+    let allowed = false, attempts = 0;
+    const original = f.providers.readCredentialReceipt;
+    f.providers.readCredentialReceipt = async () => {
+      if (allowed) {
+        if (change === "unavailable") throw Error("lost after approval");
+        if (change === "management") platform.row.canManage = false;
+        if (change === "withdrawal") read().status = "canceled";
+      }
+      return original();
+    };
+    const application = f.providers.verifiedApplication;
+    f.providers.verifiedApplication = async () => {
+      const result = await application();
+      if (allowed && change === "file") writeFileSync(input.workbook, "replaced during final check");
+      return result;
+    };
+    f.providers.authorizePublication = async () => {
+      allowed = true;
+      if (change === "missing") delete f.providers.readCredentialReceipt;
+      if (change === "removed") vault.receipt.status = "removed";
+      if (change === "wrong") vault.receipt.preparationRef = "sha256:" + "1".repeat(64);
+      return true;
+    };
+    f.providers.publishOriginal = async () => { attempts++; throw Error("unexpected submission"); };
+    f.providers.verifiedDeployment = async () => { throw Error("not installed"); };
+    const result = await f.open().openCatalogStore(input);
+    assert.ok(allowed);
+    assert.equal(attempts, 0);
+    assert.equal(existsSync(join(f.privateDir, "opening", "submitted.json")), false);
+    assert.equal(readFileSync(prepared, "utf8"), bytes);
+    assert.equal(vault.writes, 1);
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+    assert.deepEqual(result, { status: "blocked", code: change === "file" ? "FILE_CHANGED"
+      : ["management", "withdrawal"].includes(change) ? "CHECK_ORIGINAL_OPENING" : "OWNER_CUSTODY_REQUIRED" });
+  });
+}
+
+for (const change of ["removed", "journal"]) {
+  test("final publication review protects a newly prepared application: " + change, async () => {
+    const { f, input, stats } = await reservationFixture();
+    const journal = join(f.privateDir, "opening", "prepared.json");
+    let receipt, writes = 0, attempts = 0, approvals = 0;
+    f.providers.readCredentialReceipt = async () => receipt;
+    f.providers.storeCredential = async (_target, _bytes, metadata) => {
+      writes++;
+      receipt = { status: "stored", preparationRef: metadata.preparationRef };
+      return true;
+    };
+    const verify = f.providers.verifiedApplication;
+    f.providers.verifiedApplication = async () => {
+      if (change === "journal" && existsSync(journal)) {
+        const record = JSON.parse(readFileSync(journal, "utf8"));
+        delete record.requireCustodyReceipt;
+        writeFileSync(journal, JSON.stringify(record));
+      }
+      return verify();
+    };
+    f.providers.authorizePublication = async () => { approvals++; receipt = null; return true; };
+    f.providers.publishOriginal = async () => { attempts++; throw Error("unexpected submission"); };
+    f.providers.verifiedDeployment = async () => { throw Error("not installed"); };
+    const result = await f.open().openCatalogStore(input);
+    assert.equal(attempts, 0);
+    assert.equal(approvals, change === "journal" ? 0 : 1);
+    assert.equal(writes, 1);
+    assert.equal(existsSync(join(f.privateDir, "opening", "submitted.json")), false);
+    assert.equal(result.status, "blocked");
+    assert.deepEqual(stats, { created: 1, reviews: 1, reservations: 1 });
+  });
+}
+
 async function interruptedPreparation(withBatch = true) {
   const sample = await catalogReviewFixture();
   const { f, input, stats, catalog } = sample;
