@@ -2,7 +2,7 @@
 // deploy or read a real shop. The original and candidate use one disposable store.
 import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import assert from "node:assert/strict";
-import { contentDigest } from "../dist/negotiation/jcs.js";
+import { canonicalize, contentDigest } from "../dist/negotiation/jcs.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import {seedOwnerDecisions,verifyOwnerDecisions} from "./fixtures/owner-decisions.mjs";
 import {verifyApprovalInterruption} from "./fixtures/approval-interruption.mjs";
@@ -10,7 +10,7 @@ import {verifyApprovalRecovery} from "./fixtures/approval-recovery.mjs";
 import { verifyResumeDecision } from "./fixtures/resume-decision.mjs";
 import { verifyWeixinCutover } from "./fixtures/weixin-cutover.mjs";
 import { verifyWeixinContinuity } from "./fixtures/weixin-continuity.mjs";
-import { execFileSync, execFile } from "node:child_process";
+import { execFileSync, execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { seedLinkedApprovals,verifyLinkedApprovals,seedPromotions, verifyPromotionDecisions, verifyChatPromotions } from "./fixtures/promotion-decision.mjs";
 import { AdapterTokenStore } from "../dist/workbuddy-adapter/token-store.js";
@@ -31,7 +31,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { tmpdir } from "node:os";
-import { installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
+import { developmentProgram, installCloud, installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
+import { deploymentPlan } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import { buildBindingClaims } from "../dist/trust/binding/claims.js";
 import { publicKeyThumbprint } from "../dist/trust/binding/thumbprint.js";
@@ -42,8 +43,10 @@ import { FixedInstanceMcpClient } from "../dist/workbuddy-adapter/mcp-client.js"
 const baseline = "ae38aa2871980b955c83e5db2776773dc143c0dd";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
+const signedDevices = args[0] === "--signed-devices";
+if (signedDevices) args.shift();
 if (args.length && !(args.length === 2 && ["--history", "--cloud-tgz"].includes(args[0])))
-  throw Error("Optional: --history original-git-repo OR --cloud-tgz <0.12.43 or 0.12.48 npm archive>");
+  throw Error("Optional: [--signed-devices] --history original-git-repo OR --cloud-tgz <0.12.43 or 0.12.48 npm archive>");
 const published = args[0] === "--cloud-tgz";
 // Keep disposable store data on a persistent volume, as required by the cloud
 // runtime. Isolate the published program from the checkout's node_modules.
@@ -66,6 +69,38 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const load = (from, path) => import(pathToFileURL(join(from, published && from === old ? "app" : "dist", path + ".js")).href);
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 const save = (file, value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+// A dedicated synthetic identity verifier. The store and private receiver
+// get its public key only. This key is unrelated to the Catalog fixture.
+let receiverRoot, receiverProgram, receiver;
+function installReceiver(){
+  receiverRoot=mkdtempSync(join(tmpdir(),"kiwi-device-verifier-"));
+  const source=join(receiverRoot,"source"),artifact=join(receiverRoot,"program");
+  for(const dir of [source,artifact])mkdirSync(dir,{mode:0o700});
+  const manifest=developmentProgram(source);
+  const files=deploymentPlan(source,artifact,manifest.runtime_version,manifest.artifact_sha256);
+  files.copyTo(artifact);
+  const report=installCloud({artifact,root:receiverRoot});
+  files.verifyInstalled(artifact);
+  receiver=join(artifact,"app/cloud/receive-device-decision.js");
+  for(const name of ["app/cloud/device-authority.js","app/cloud/receive-device-decision.js"])
+    assert.equal("sha256:"+digest(join(artifact,name)),manifest.files.find(row=>row.path===name).sha256);
+  receiverProgram={program_digest:report.program_digest,installed:report.installed,entrypoint_verified:true};
+  console.log("PASS private receiver installed offline outside source tree",report.installed);
+}
+const deviceVerifier = generateKeyPairSync("ed25519");
+const devicePublic = Buffer.from(deviceVerifier.publicKey.export({format:"jwk"}).x,"base64url").toString("hex");
+function deliverDevice(grant, action="authorize", tamper) {
+  const decision={purpose:"kiwi.owner-device-decision.v1",action,grant};
+  const signature=sign(null,Buffer.from(canonicalize(decision)),deviceVerifier.privateKey).toString("hex");
+  const input=canonicalize({decision:tamper?{...decision,grant:{...grant,...tamper}}:decision,signature});
+  const reply=spawnSync(process.execPath,["--no-global-search-paths",receiver,"--data-dir",data],
+    {cwd:receiverRoot,env:{PATH:process.env.PATH,HOME:receiverRoot},input,encoding:"utf8",timeout:10000});
+  assert.equal(reply.status,tamper?1:0);
+  const result=JSON.parse(reply.stdout);
+  assert.deepEqual(Object.keys(result),["status"]);
+  assert.ok(["unverified","recorded","withdrawn","completed"].includes(result.status));
+  return result.status;
+}
 const issuer = generateKeyPairSync("ed25519");
 const signing = { keyid: "local-rehearsal", algorithm: "ed25519", privateKey: issuer.privateKey };
 const thumbprint = publicKeyThumbprint(issuer.publicKey);
@@ -197,6 +232,7 @@ async function boot(from, options = {}) {
       ...(from === root
         ? {
             KIWI_WORKBUDDY_FIRST_DEVICE_GRANT_FILE: deviceFile,
+            ...(signedDevices ? {KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX:devicePublic} : {}),
             KIWI_WORKBUDDY_EXCEL_PUBLISH: "1",
             KIWI_WORKBUDDY_ACTIVITY_RECORD: "1",
             KIWI_BUYER_FOLLOWUPS: "1",
@@ -364,7 +400,7 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
     verifyDesktop(auth, bindingRef, undefined, register ? ["device", "register"] : ["device"]);
   assert.equal((await readDevice()).device_state, "authorization_required");
   const code = randomBytes(32).toString("base64url");
-  save(deviceFile, {
+  const grant = {
     purpose: "kiwi.first-owner-device.v1",
     origin,
     merchant_id: owner,
@@ -373,7 +409,16 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
     code_sha256: createHash("sha256").update(code).digest("hex"),
     issued_at: now(),
     expires_at: new Date(Date.now() + 240000).toISOString(),
-  });
+  };
+  save(deviceFile, grant);
+  const withdrawnCode = randomBytes(32).toString("base64url");
+  const withdrawnGrant = {...grant,code_sha256:createHash("sha256").update(withdrawnCode).digest("hex")};
+  if (signedDevices) {
+    assert.equal((await readDevice()).device_state,"authorization_required");
+    assert.equal(deliverDevice(grant,"authorize",{merchant_id:"other"}),"unverified");
+    assert.equal(deliverDevice(withdrawnGrant),"recorded");
+    assert.equal(deliverDevice(withdrawnGrant),"recorded");
+  }
   const link = await readDevice(true);
   assert.deepEqual(link, {
     status: "awaiting_owner",
@@ -405,6 +450,18 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
     assert.equal(refused.status, 503);
     assert.match(await refused.text(), /CONFIRMATION_CHANNEL_UNAVAILABLE/);
   }
+  if(signedDevices){
+    const previous=await post("options",{},withdrawnCode);
+    assert.equal(previous.status,201);
+    const challenge=await previous.json();
+    const pending=testCredential(challenge.options);
+    assert.equal(deliverDevice(withdrawnGrant,"withdraw"),"withdrawn");
+    assert.equal(deliverDevice(withdrawnGrant),"withdrawn");
+    assert.ok((await post(challenge.registration_id+"/verify",pending.build(),withdrawnCode)).status>=400);
+    assert.equal((await readDevice()).device_state,"authorization_required");
+    assert.equal(deliverDevice(grant),"recorded");
+    console.log("PASS independent first-device authorization, no unsigned fallback, stale challenge held after withdrawal");
+  }
   const start = await post("options", {}, code);
   assert.equal(start.status, 201);
   const { registration_id, options } = await start.json();
@@ -424,6 +481,7 @@ async function registerFirstDevice({ auth, bindingRef, cookie, session }) {
   const result = await post(finish, build(), code);
   assert.equal(result.status, 201);
   assert.equal((await result.json()).credential_id, credentialId);
+  if (signedDevices) assert.equal(deliverDevice(grant,"withdraw"),"completed");
   assert.ok((await post(finish, build(), code)).status >= 400);
   assert.ok((await post("options", {}, code)).status >= 400);
   assert.deepEqual(await readDevice(true), { status: "verified", device_state: "registered", credential_count:1 });
@@ -817,6 +875,7 @@ async function prepareBaseline() {
 async function rehearse() {
   for (const dir of [old, data, app]) mkdirSync(dir, { mode: 0o700 });
   const baselineProgram = await prepareBaseline();
+  if(signedDevices)installReceiver();
   console.log("PASS prepared", baselineProgram.version, "baseline", baselineProgram.source);
   const weixin = await verifyWeixinContinuity({ old, root, scratch, load });
   const { writeAdminCredentials } = await load(old, "auth/merchant-sessions");
@@ -1792,7 +1851,7 @@ async function rehearse() {
   const approvalRecovery=await verifyApprovalRecovery({
     owner,actor,origin,cookie,session,request,login,verifyDesktop,bindingRef,auth:desktopAuth,signChallenge,
     testCredential,signOneDecision,save,grantFile,stop,check,checkRead,mode:()=>mode(granted),
-    backupReceipt:backup.receiptRef,
+    backupReceipt:backup.receiptRef,deliver:signedDevices?deliverDevice:undefined,
     database:join(data,"state.sqlite"),Store:(await load(root,"http/merchant-management/webauthn-confirmation")).WorkbenchConfirmationStore,
     boot:()=>boot(root,{...pilot,KIWI_WORKBUDDY_DEVICE_RECOVERY_GRANT_FILE:grantFile}),rollback:()=>boot(old),
   });
@@ -1859,6 +1918,8 @@ async function rehearse() {
       first_device_from_empty: true,
       interrupted_approvals:interrupted,
       approval_recovery:approvalRecovery,
+      ...(signedDevices?{signed_device_verifier:{receiver:receiverProgram,first_withdrawal:true,old_challenge_held:true,
+        legacy_file_ignored:true,late_withdrawal_kept_credential:true}}:{}),
       backup_device:{active:2,old_signature_required:true,staged_not_active:true,cross_session_denied:true,
         replay_denied:true,backup_signed_product_rejection:true,both_retained_on_rollback:true,rechecked_after_upgrade:true,conversation_login:true},
       registration_independent_grant: true,
@@ -1917,6 +1978,7 @@ try {
 } finally {
   await stop();
   globalThis.fetch = localFetch;
+  if (receiverRoot) rmSync(receiverRoot,{recursive:true,force:true});
   if (published) rmSync(programRoot, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });
 }
