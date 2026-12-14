@@ -83,11 +83,12 @@ writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
 const deploymentLockPath = path.join(out, "deployment-lock.json");
 if (existsSync(deploymentLockPath)) throw new Error("SHIPPING_DEPLOYMENT_LOCK_CONFLICT");
 renameSync(lockPath, deploymentLockPath);
-// 本地 smoke fixture；生产商家需替换身份、商品表和策略文件。
-mkdirSync(path.join(out, "app", "cloud-sample"), { recursive: true });
+// Sample data belongs to the npm package only. Every file below app/ must
+// survive non-sample preparation for the host and Runtime digest checks.
+mkdirSync(path.join(out, "cloud-sample"), { recursive: true });
 const merchant = "merchant-001";
 writeFileSync(
-  path.join(out, "app", "cloud-sample", "merchant.yaml"),
+  path.join(out, "cloud-sample", "merchant.yaml"),
   [
     "# 本地冒烟夹具；生产商家必须替换 profile 和商品数据。",
     "runtime_version: 0.6.0",
@@ -120,7 +121,7 @@ writeFileSync(
   ].join("\n"),
 );
 writeFileSync(
-  path.join(out, "app", "cloud-sample", "products.json"),
+  path.join(out, "cloud-sample", "products.json"),
   `${JSON.stringify(
     {
       schema_version: "0.1.2",

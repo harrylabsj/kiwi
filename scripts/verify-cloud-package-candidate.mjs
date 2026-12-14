@@ -4,9 +4,11 @@ import { cloudModuleGraph } from "./lib/cloud-module-graph.mjs";
 import { supportsMerchantOpening } from "./lib/merchant-opening-package.mjs";
 import { packRecord } from "./lib/npm-pack-record.mjs";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   aggregate,
   assertBudget,
@@ -109,6 +111,32 @@ const packed = verifyTarball(readFileSync(tgz), [
 if (packed.integrity !== plan.integrity || packed.compressed_bytes !== plan.size)
   throw new Error("SHIPPING_CLOUD_PACK_SRI_MISMATCH");
 stage("tarball-verified");
+// Exercise the actual packed CLI. A valid npm archive can still lose files
+// during non-sample preparation and no longer match its approved digest.
+const temporary = mkdtempSync(path.join(tmpdir(), "kiwi-opening-pack-"));
+try {
+  execFileSync("tar", ["-xzf", tgz, "-C", temporary]);
+  const extracted = path.join(temporary, "package");
+  const target = path.join(temporary, "prepared");
+  const prepared = spawnSync(process.execPath, [
+    path.join(extracted, "prepare.mjs"), "--out", target, "--skip-install",
+    "--origin", "https://kiwi-fixture.app.workbuddy.host", "--catalog-url", "https://catalog.example",
+    "--merchant-name", "隔离开店验证", "--open-store", "wbapp_fixture", "--admin-bootstrap",
+  ], {
+    cwd: extracted, env: { KIWI_PRIVATE_BOOTSTRAP_FD: "3" },
+    stdio: ["ignore", "ignore", "ignore", "pipe"], timeout: 90000,
+  });
+  prepared.output?.[3]?.fill(0);
+  assert.equal(prepared.status, 0, "packed opening preparation failed");
+  for (const file of ["app/cloud-sample", "cloud-sample", "pilot/products.json"])
+    assert(!existsSync(path.join(target, file)), "non-sample deployment contains sample data");
+  const { openingArtifact } = await import(pathToFileURL(path.join(target, "app/cloud/opening-artifact.js")));
+  assert.equal(openingArtifact(target, pkg.version), manifest.artifact_sha256,
+    "prepared runtime does not match the verified cloud archive");
+  stage("prepared-opening-verified");
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}
 console.log(
   JSON.stringify({
     name: pkg.name,

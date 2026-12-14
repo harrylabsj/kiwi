@@ -12,6 +12,7 @@
   "files": [
     "app",
     "contracts",
+    "cloud-sample",
     "index.js",
     "runtime-package.json",
     "prepare.mjs",
