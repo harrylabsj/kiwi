@@ -1187,6 +1187,79 @@ describe("file listing publication core", () => {
     } finally { lookup.mockRestore(); }
   });
 
+  it("信号去重表超限只逐出最旧键：近期已上报信号不因容量清空而重发", async () => {
+    const fixture = createFixture();
+    const db = new DatabaseSync(":memory:");
+    const probes = new StoreInquiryTests(db);
+    const signals: Array<Record<string, unknown>> = [];
+    const skuListing = new Map<string, string>();
+    const digest = "d".repeat(64);
+    let inquirySeq = 0;
+    const service = newService(fixture, {
+      discoveryOnly: true,
+      sentSignalLimit: 4,
+      reserveTest: (id, sender) => { probes.reserve(id, sender); },
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === `/v1/agents/${CATALOG_AGENT}/listings`) {
+          // 空店起步：基础桩的既有 listings 会让多 SKU 预览命中 LISTING_INACTIVE。
+          return Response.json({ ok: true, slots: { used: 0, total: 5, enabled: true }, results: [], next_cursor: null });
+        }
+        if (url.pathname.endsWith("/launch-signals")) {
+          if (new Headers(init?.headers).has("x-kiwi-binding-jws")) signals.push(JSON.parse(String(init?.body)));
+          return Response.json({ ok: true });
+        }
+        if (url.pathname === "/v1/listings/publish") {
+          const sku = (JSON.parse(String(init?.body)) as { source_product_ref: string }).source_product_ref;
+          const response = await fixture.fetchImpl(input, init);
+          const result = await response.json() as { listing: { listing_id: string; listing_digest: string } };
+          result.listing.listing_digest = digest;
+          skuListing.set(sku, result.listing.listing_id);
+          return Response.json(result);
+        }
+        if (url.pathname === "/v1/listings/search") {
+          const q = url.searchParams.get("q");
+          const call = fixture.stub.publishCalls.find(p => p.body["title"] === q);
+          const when = new Date().toISOString();
+          return Response.json({ results: [{
+            listing: { ...call!.body, listing_id: skuListing.get(String(call!.body["source_product_ref"])), listing_digest: digest,
+              publication_state: "ACTIVE", listing_freshness_state: "FRESH", published_at: when, updated_at: when, fresh_until: "2030-01-01" },
+            merchant: { merchant_id: MERCHANT, display_name: "Fixture" },
+            agent: { catalog_agent_id: CATALOG_AGENT, verification_level: "commerce_verified", freshness_state: "fresh", administrative_state: "active" },
+            authority: "discovery_projection", requires_direct_confirmation: true, listing_freshness_state: "FRESH",
+          }] });
+        }
+        if (url.pathname.endsWith("/public-inquiry")) {
+          if (init?.method !== "POST") return Response.json({ available: true, catalog_agent_id: CATALOG_AGENT });
+          inquirySeq += 1;
+          const rpc = JSON.parse(String(init.body));
+          return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { task: { id: `task-${inquirySeq}`, status: { state: "working",
+            message: { role: "agent", messageId: `reply-${inquirySeq}`, parts: [{ text: "仅本次查看的单价回复" }] } } } } });
+        }
+        return fixture.fetchImpl(input, init);
+      },
+    });
+    const draft = await service.preview([SEL("SKU-A"), SEL("SKU-B"), SEL("SKU-C")]);
+    await service.commit(draft.draft_id, draft.digest);
+    const check = (sku: string, send = false) => service.checkBuyer!(draft.draft_id, sku, send);
+    const found = (sku: string) => ({ event: "found", listing_id: skuListing.get(sku), digest });
+    const received = (sku: string) => ({ event: "received", listing_id: skuListing.get(sku), digest });
+    const lookup = vi.spyOn(dns, "lookup").mockResolvedValue([{ address: "1.1.1.1", family: 4 }] as never);
+    try {
+      // found×2 → send(A) 的 found 命中去重被抑制、received 入表 → send(B) 同理 →
+      // found(C) 入表时容量 4 满：只逐出最旧键（found-A），不得整集清空。
+      expect(await check("SKU-A")).toMatchObject({ search: "found", inquiry: "not_sent" });
+      expect(await check("SKU-B")).toMatchObject({ search: "found", inquiry: "not_sent" });
+      expect(await check("SKU-A", true)).toMatchObject({ search: "found", inquiry: "received", receipt: "task-1" });
+      expect(await check("SKU-B", true)).toMatchObject({ search: "found", inquiry: "received", receipt: "task-2" });
+      expect(await check("SKU-C")).toMatchObject({ search: "found", inquiry: "not_sent" });
+      // 复核 A：found-A 是被正常逐出的最旧键，允许补发一次；但 received-A 仍在表内，禁止重发
+      // （旧实现在 found-C 入表时整集清空，会把 received-A 一并重发）。
+      expect(await check("SKU-A")).toMatchObject({ search: "found", inquiry: "received", historical: true });
+      expect(signals).toEqual([found("SKU-A"), found("SKU-B"), received("SKU-A"), received("SKU-B"), found("SKU-C"), found("SKU-A")]);
+    } finally { lookup.mockRestore(); db.close(); }
+  });
+
   it("工作台仅发送五项发现字段；库存、价格、介绍、规格、交易链接保留本机", async () => {
     const fixture = createFixture();
     const table = productTable(OWNER);

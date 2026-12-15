@@ -112,6 +112,8 @@ export interface FileListingPublicationOptions {
   reserveTest?: (messageId: string, identity: string) => void;
   /** fresh_until 窗口（天；缺省/上限均为 30，另受商品有效期约束）。 */
   freshDays?: number;
+  /** 已上报信号去重表容量（条；缺省 1000；超限逐出最旧键而非整集清空）。 */
+  sentSignalLimit?: number;
 }
 
 export interface FileListingSelection {
@@ -402,8 +404,12 @@ export function createFileListingPublicationService(options: FileListingPublicat
   const now = options.now ?? (() => new Date());
   const previewTtlMs = options.previewTtlMs ?? 15 * 60_000;
   const freshDays = Math.min(options.freshDays ?? MAX_FRESH_DAYS, MAX_FRESH_DAYS);
+  const sentSignalLimit = options.sentSignalLimit ?? 1000;
   if (!Number.isFinite(previewTtlMs) || previewTtlMs <= 0) {
     throw new FileListingPublicationError("INVALID_OPTIONS", "previewTtlMs 必须是正数");
+  }
+  if (!Number.isInteger(sentSignalLimit) || sentSignalLimit <= 0) {
+    throw new FileListingPublicationError("INVALID_OPTIONS", "sentSignalLimit 必须是正整数");
   }
   const client = new CatalogClient({ baseUrl: options.catalogUrl, ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}) });
 
@@ -500,21 +506,30 @@ export function createFileListingPublicationService(options: FileListingPublicat
   type ActiveBinding = Awaited<ReturnType<typeof requireActiveBinding>>;
 
   type Signal = Parameters<CatalogClient["reportLaunchSignal"]>[2];
-  const sentSignals = new Set<string>();
+  // Bounded dedupe: evict the oldest key when over capacity instead of clearing
+  // the whole set — a full clear would re-report signals that were already sent.
+  const sentSignals = new Map<string, true>();
+  function rememberSentSignal(key: string): void {
+    while (sentSignals.size >= sentSignalLimit) {
+      const oldest = sentSignals.keys().next();
+      if (oldest.done) break;
+      sentSignals.delete(oldest.value);
+    }
+    sentSignals.set(key, true);
+  }
   async function report(binding: ActiveBinding, signal: Signal): Promise<boolean> {
     const key = [binding.bindingId, signal.event, signal.listing_id, signal.digest].join("|");
     if (sentSignals.has(key)) return true;
-    if (sentSignals.size > 1000) sentSignals.clear();
     // Activation may occur while an earlier inquiry is in flight. Only a positive
     // acknowledgement may suppress later inquiries, regardless of response order.
     const customer = signal.event === "customer_inquiry";
-    if (!customer) sentSignals.add(key);
+    if (!customer) rememberSentSignal(key);
     try {
       const receipt = await client.reportLaunchSignal({
         catalogAgentId:binding.agentId, merchantId:binding.merchantId,
         bindingId:binding.bindingId, keyId:binding.keyId,
       },binding.signingIdentity,signal);
-      if (customer && receipt.launchStarted) sentSignals.add(key);
+      if (customer && receipt.launchStarted) rememberSentSignal(key);
       return true;
     } catch {
       if (!customer) sentSignals.delete(key);
