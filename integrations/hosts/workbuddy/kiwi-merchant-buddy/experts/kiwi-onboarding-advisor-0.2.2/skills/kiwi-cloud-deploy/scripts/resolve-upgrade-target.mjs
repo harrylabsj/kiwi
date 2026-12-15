@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
@@ -124,6 +125,75 @@ export function resolveUpgradeTarget(options) {
     throw new Error("TARGET_VERSION_UNAVAILABLE");
   }
   return { ...target, version };
+}
+
+const digest = data => "sha256:" + createHash("sha256").update(data).digest("hex");
+
+export function restoredReceiptPath(target) {
+  const root = path.join(target.workspace, ".kiwi-upgrades");
+  const state = lstatSync(root, { throwIfNoEntry: false });
+  if (state && (!state.isDirectory() || (state.mode & 0o077) ||
+      (process.getuid && state.uid !== process.getuid()))) throw new Error("PRIVATE_WORKSPACE_STATE_REQUIRED");
+  if (root === target.local_dir || isInside(root, target.local_dir)) throw new Error("TARGET_STATE_OVERLAP");
+  const key = digest(JSON.stringify([target.app_id, target.origin, target.local_dir])).slice(7);
+  return path.join(root, "restored-" + key + ".json");
+}
+
+export function checkRestoredIdentity(target) {
+  const file = restoredReceiptPath(target);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new Error("ADOPTION_RECEIPT_REQUIRED");
+  if (!stat.isFile() || stat.size > 8192) throw new Error("ADOPTION_RECEIPT_INVALID");
+  let doc;
+  try { doc = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error("ADOPTION_RECEIPT_INVALID"); }
+  if (doc?.schema !== "kiwi.workbuddy.restored-export/1" ||
+      doc.app_id !== target.app_id || doc.origin !== target.origin ||
+      doc.directory !== target.local_dir || !Array.isArray(doc.files) ||
+      doc.files.length !== 2 || doc.digest !== digest(JSON.stringify(doc.files))) {
+    throw new Error("ADOPTION_RECEIPT_INVALID");
+  }
+  if (!lstatSync(path.join(target.local_dir, "pilot")).isDirectory()) throw new Error("TARGET_IDENTITY_UNAVAILABLE");
+  for (const [index, name] of ["cloud.config.json","pilot/merchant.yaml"].entries()) {
+    const hash = digest(readRegularFile(path.join(target.local_dir, name), "TARGET_IDENTITY_UNAVAILABLE"));
+    if (doc.files[index]?.path !== name || doc.files[index]?.sha256 !== hash) throw new Error("PRESERVED_IDENTITY_CHANGED");
+  }
+}
+
+// Only an intact two-file restore can stand in for a missing local version.
+export function discoverUpgradeTarget(options) {
+  const target = locateUpgradeTarget(options);
+  if (lstatSync(path.join(target.local_dir, "package.json"), { throwIfNoEntry: false })) {
+    return { ...resolveUpgradeTarget(options), local_program: "present" };
+  }
+  checkRestoredIdentity(target);
+  const entries = readdirSync(target.local_dir);
+  const pilot = readdirSync(path.join(target.local_dir, "pilot"));
+  if (entries.length !== 2 || pilot.length !== 1) throw new Error("ADOPTION_DIRECTORY_NOT_CONFIG_ONLY");
+  return { ...target, local_program: "absent" };
+}
+
+/**
+ * Optional Catalog installation receipt projection (readStoreOpeningInstallation).
+ * Cross-checks the published original store against this exact app and origin.
+ * Never grants permission and never reads cookies or signatures; the file must
+ * come from the merchant's own read-only Catalog session.
+ */
+export function checkCatalogInstallation(file, target) {
+  if (file === undefined) return;
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!path.isAbsolute(file) || !stat?.isFile() || stat.size > 8192) throw new Error("CATALOG_INSTALLATION_INVALID");
+  let doc;
+  try { doc = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error("CATALOG_INSTALLATION_INVALID"); }
+  const installation = doc?.installation;
+  if (doc?.status !== "published" || typeof doc?.deploymentRef !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(doc.deploymentRef) ||
+      typeof installation?.deployment_id !== "string" || !installation.deployment_id || installation.deployment_id.length > 160 ||
+      !Number.isSafeInteger(installation.generation) || installation.generation < 1 ||
+      !Number.isSafeInteger(installation.service_epoch) || installation.service_epoch < 1 ||
+      typeof installation.artifact_digest !== "string" || !installation.artifact_digest || installation.artifact_digest.length > 160 ||
+      installation.app_id !== target.app_id || workBuddyOrigin(installation?.runtime_origin) !== target.origin) {
+    throw new Error("CATALOG_INSTALLATION_MISMATCH");
+  }
 }
 
 export function targetGuidance(code) {

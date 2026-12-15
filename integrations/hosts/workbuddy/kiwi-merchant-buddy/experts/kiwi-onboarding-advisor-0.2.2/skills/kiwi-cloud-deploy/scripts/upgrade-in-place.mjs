@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
 import { deploymentPlan, hashFile } from "./deployment-files.mjs";
-import { locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
+import { checkRestoredIdentity, discoverUpgradeTarget, checkCatalogInstallation, locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
 import { ensureNoDowngrade } from "./transaction.mjs";
 import { HISTORY_SCOPE, PRODUCT_HISTORY_SCOPE, inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
 
@@ -25,6 +25,7 @@ function parse(argv) {
   if (args.includes("--publish-dir")) throw new Error("OPEN_BOUND_WORKSPACE");
   const values = {};
   const fields = ["--workspace", "--app-id", "--origin", ...ACTIONS[action]];
+  if (action === "prepare") fields.push("--catalog-installation");
   if (action === "reconcile") fields.push("--staged", "--installed", "--before-store", "--after-store", "--before-products", "--after-products");
   while (args.length) {
     const key = args.shift();
@@ -109,9 +110,10 @@ function replaceFiles(target, row, plan) {
   const savedIdentity = identity(row.backup);
   if (savedIdentity.config !== row.config_hash || savedIdentity.profile !== row.profile_hash) throw new Error("BACKUP_IDENTITY_CHANGED");
   const scope = { workspace: target.workspace, appId: target.app_id, origin: target.origin };
-  const again = target.adopted ? locateUpgradeTarget(scope) : resolveUpgradeTarget(scope);
-  if (again.local_dir !== row.directory || (!target.adopted && again.version !== row.from_version)) throw new Error("REGISTERED_TARGET_CHANGED");
+  const again = target.adopted ? discoverUpgradeTarget(scope) : resolveUpgradeTarget(scope);
+  if (again.local_dir !== row.directory || (again.version !== undefined && again.version !== row.from_version)) throw new Error("REGISTERED_TARGET_CHANGED");
   checkIdentity(row);
+  if (target.adopted && again.local_program !== "absent") throw new Error("ADOPTION_DIRECTORY_NOT_CONFIG_ONLY");
   mkdirSync(path.join(row.backup, ".swapping"));
   for (const { name, existed } of JSON.parse(row.layout)) {
     const live = path.join(row.directory, name);
@@ -133,21 +135,24 @@ function replaceFiles(target, row, plan) {
 }
 
 function prepare(request) {
-  // --adopted-config: the directory was restored from a workbench export into a
-  // platform-bound empty directory. There is no previous local program to compare;
-  // the online version still comes from the merchant workbench via --from-version.
+  // --adopted-config is only for a directory restored by restore-export with no
+  // local program. A directory that still has a program keeps the ordinary
+  // version check, adopted flag or not; the online version always comes from
+  // the merchant workbench via --from-version.
   const adopted = request.values["--adopted-config"] === true;
-  const target = { ...(adopted ? locateUpgradeTarget(request) : resolveUpgradeTarget(request)), adopted };
+  const target = adopted ? discoverUpgradeTarget(request) : resolveUpgradeTarget(request);
+  target.adopted = target.local_program === "absent";
   const v = request.values;
   const pin = { from: v["--from-version"], to: v["--version"], digest: v["--artifact-sha256"] };
   ensureNoDowngrade(pin.to, pin.from);
   const stage = stageDirectory(v["--staged"], target);
   const plan = deploymentPlan(stage, target.local_dir, pin.to, pin.digest);
   const kept = identity(target.local_dir);
+  checkCatalogInstallation(v["--catalog-installation"], target);
   if (v["--dry-run"]) {
-    if (!adopted && target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
+    if (target.version !== undefined && target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
     return { status: "dry_run", app_id: target.app_id, origin: target.origin, version: { from: pin.from, to: pin.to },
-      artifact_sha256: pin.digest, files: plan.names, kept, backup_dir: null, local_program: adopted ? "absent" : "present" };
+      artifact_sha256: pin.digest, files: plan.names, kept, backup_dir: null, local_program: target.local_program ?? "present" };
   }
   const layout = plan.names.map(name => ({ name, existed: existsSync(path.join(target.local_dir, name)) }));
   return withJournal(target, true, db => {
@@ -286,6 +291,9 @@ function operation(request) {
         if (row.state !== "prepared") throw new Error("RECONCILE_BEFORE_PUBLISH");
         const plan = deploymentPlan(stageDirectory(v["--staged"], target), row.directory, row.target_version, row.digest);
         verifyPrepared(plan, row);
+        if (JSON.parse(row.layout).some(item => item.name === "package.json" && !item.existed)) {
+          checkRestoredIdentity(target);
+        }
         confirmDirectory();
         setState(db, row, "submission_reserved");
         break;

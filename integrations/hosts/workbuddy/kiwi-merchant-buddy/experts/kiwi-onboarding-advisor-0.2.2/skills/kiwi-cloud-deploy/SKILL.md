@@ -226,7 +226,7 @@ node <技能目录>/scripts/recover-source.mjs restore <本次源工作区> <已
 node <技能目录>/scripts/recover-source.mjs restore-export <本次源工作区> <已核验appId> <原origin> <导出文件.json> <独立保存的digest>
 ```
 
-导出文件逐文件复核 SHA-256 与组合摘要，并核对 `public_origin` 等于原 origin；摘要不符、身份不符或目录非空时停止。恢复只写入这两份配置，程序仍由验签包提供；随后按「原发布渠道维护」流程执行，prepare 加 `--adopted-config`。导出文件与独立摘要分开放置，只由店主本人保管；它不是授权凭证，不能替代平台更新权限与工作台身份核验。
+导出文件逐文件复核 SHA-256 与组合摘要，并核对 `public_origin` 等于原 origin；摘要不符、身份不符或目录非空时停止。恢复只写入这两份配置，程序仍由验签包提供；恢复同时在工作区私有目录写入按应用和目录隔离的恢复回执（`restored-<摘要>.json`，不含配置正文），随后先运行 `discover-target.mjs`（纯配置目录返回 `config_restored`），再按「原发布渠道维护」流程执行，prepare 加 `--adopted-config`。恢复回执缺失、配置被换或应用身份不符时，prepare/claim 均拒绝。导出文件与独立摘要分开放置，只由店主本人保管；它不是授权凭证，不能替代平台更新权限与工作台身份核验。没有导出接口的老实例不要停在这里：有 `recover-source.mjs save` 私有备份时用 `restore` 恢复完整源文件后走普通升级，有存活发布目录时走普通原地升级；都不可用时停止，不新建同名应用、不手工拼配置。
 
 ### 更新原应用与结果对账
 
