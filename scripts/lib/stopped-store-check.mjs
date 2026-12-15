@@ -12,7 +12,7 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 function check(condition, reason) {
   if (!condition) throw new Error(reason);
@@ -39,6 +39,58 @@ function identity(stat) {
     stat.mtimeNs,
   ].join("/");
 }
+function fileDigest(path, info, buffer) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = fstatSync(fd, { bigint: true });
+    check(before.isFile() && identity(before) === identity(info), "changed_during_check");
+    const hash = createHash("sha256");
+    let size = 0n;
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null);
+      if (count === 0) break;
+      size += BigInt(count);
+      check(size <= before.size, "changed_during_check");
+      hash.update(buffer.subarray(0, count));
+    }
+    check(
+      size === before.size && identity(fstatSync(fd, { bigint: true })) === identity(info),
+      "changed_during_check",
+    );
+    return hash.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// prepare.mjs normally places pilot/merchant.yaml outside the state volume.
+// A profile pair must represent two independent files, not a second read of
+// the live profile. Store contents and digests never leave this module.
+function profileFile(path, source, copy, privateCopy) {
+  check(typeof path === "string" && isAbsolute(path) && resolve(path) === path, "invalid_profile");
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  check(info?.isFile() && info.size > 0n && info.nlink === 1n &&
+    realpathSync(path) === path, "invalid_profile");
+  check(!path.startsWith(source + sep) && !path.startsWith(copy + sep), "overlap");
+  check(info.uid === BigInt(process.geteuid()), "wrong_owner");
+  if (privateCopy) {
+    root(dirname(path));
+    check(!(info.mode & 0o077n), "permissions");
+  }
+  return info;
+}
+
+function compareProfiles(pair, source, copy, buffer) {
+  const a = profileFile(pair?.profile, source, copy, false);
+  const b = profileFile(pair?.copyProfile, source, copy, true);
+  check(a.dev !== b.dev || a.ino !== b.ino, "overlap");
+  const digest = fileDigest(pair.profile, a, buffer);
+  check(digest === fileDigest(pair.copyProfile, b, buffer), "profile_changed");
+  return () => {
+    check(identity(a) === identity(profileFile(pair.profile, source, copy, false)) &&
+      identity(b) === identity(profileFile(pair.copyProfile, source, copy, true)), "changed_during_check");
+  };
+}
 function measure(dir, privateCopy, buffer) {
   const entries = new Map();
   const stats = new Map();
@@ -55,28 +107,8 @@ function measure(dir, privateCopy, buffer) {
       for (const name of readdirSync(path)) visit(join(relative, name));
       return;
     }
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const before = fstatSync(fd, { bigint: true });
-      check(before.isFile() && identity(before) === identity(info), "changed_during_check");
-      const hash = createHash("sha256");
-      let size = 0n;
-      for (;;) {
-        const count = readSync(fd, buffer, 0, buffer.length, null);
-        if (count === 0) break;
-        size += BigInt(count);
-        check(size <= before.size, "changed_during_check");
-        hash.update(buffer.subarray(0, count));
-      }
-      check(
-        size === before.size && identity(fstatSync(fd, { bigint: true })) === identity(info),
-        "changed_during_check",
-      );
-      entries.set(relative, hash.digest("hex"));
-      files++;
-    } finally {
-      closeSync(fd);
-    }
+    entries.set(relative, fileDigest(path, info, buffer));
+    files++;
   }
   for (const name of [
     "merchant-identity.json",
@@ -101,7 +133,7 @@ function measure(dir, privateCopy, buffer) {
   };
 }
 
-export function checkStoppedStoreCopy(source, copy) {
+export function checkStoppedStoreCopy(source, copy, profiles) {
   const buffer = Buffer.alloc(128 * 1024);
   try {
     const a = root(source),
@@ -110,19 +142,24 @@ export function checkStoppedStoreCopy(source, copy) {
     const first = lstatSync(a, { bigint: true }),
       second = lstatSync(b, { bigint: true });
     check(first.dev !== second.dev || first.ino !== second.ino, "overlap");
+    const stableProfiles = profiles === undefined ? undefined : compareProfiles(profiles, a, b, buffer);
     const original = measure(a, false, buffer);
     const backup = measure(b, true, buffer);
     original.stable();
     backup.stable();
+    stableProfiles?.();
     check(original.entries.size === backup.entries.size, "file_set_changed");
     for (const [name, digest] of original.entries) {
       check(backup.entries.has(name), "file_set_changed");
       check(backup.entries.get(name) === digest, "contents_changed");
     }
-    return { status: "matched", files: original.files, private_copy: true };
+    return { status: "matched", files: original.files, private_copy: true,
+      ...(stableProfiles ? { profile_matched: true } : {}) };
   } catch (error) {
     const reasons = [
       "invalid_directory",
+      "invalid_profile",
+      "profile_changed",
       "overlap",
       "wrong_owner",
       "unsupported_entry",

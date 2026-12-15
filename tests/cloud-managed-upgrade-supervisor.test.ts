@@ -89,7 +89,7 @@ async function createScenario() {
   const port = address.port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
 
-  async function addBundle(version: string, opts: { changeReceiver?: boolean; deviceProof?: string | null; ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; loseFirstAck?: boolean; identity?: string; publishOnStop?: boolean } = {}) {
+  async function addBundle(version: string, opts: { changeReceiver?: boolean; deviceProof?: string | null; ready?: boolean; reportsVersion?: string; hangs?: boolean; dropActivationAck?: boolean; loseFirstAck?: boolean; identity?: string; publishOnStop?: boolean; dialogOnStop?: boolean } = {}) {
     await mkdir(path.join(root,version+"-program"),{recursive:true});
     await writeFile(path.join(root, version + ".mjs"), `
       import { createServer } from "node:http";
@@ -134,6 +134,9 @@ import { DatabaseSync } from "node:sqlite";
       await new Promise((resolve) => server.listen(Number(process.env.KIWI_CLOUD_PORT), "127.0.0.1", resolve));
       writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, version + ".listening"), version);
       const shutdown = () => {
+        if (${Boolean(opts.dialogOnStop)}) {
+          writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, "a2a", "idempotency", "inflight-test.json"), "busy", {mode:0o600});
+        }
         if (${Boolean(opts.publishOnStop)}) {
           const op = "d".repeat(64);
           writeFileSync(path.join(process.env.KIWI_CLOUD_DATA_DIR, "excel-publications", op + ".json"),
@@ -817,3 +820,54 @@ it("新选中版本独立计算同版恢复次数，旧版恢复记录不能消�
     }finally{await stop(parent);}
   }
 },20000);
+
+it("买家回复未知时阻止换版，恢复后重用申请，异常退出时只重启当前程序", async () => {
+  const instance = await createScenario();
+  await instance.addBundle("1.0.0");
+  await instance.addBundle("2.0.0");
+  const parent = instance.launch("2.0.0");
+  try {
+    const id = await instance.prepare();
+    const dir = path.join(instance.root,"a2a");
+    await mkdir(dir,{mode:0o700});
+    const file = path.join(dir,"reception-reply-outbox.json");
+    const state = (status:string) => JSON.stringify({version:1,records:[{response_id:"reply",status}]});
+    await writeFile(file, "{", {mode:0o600});
+    expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_DIALOG_STATE_UNVERIFIED"});
+    await writeFile(file, state("unknown"));
+    expect(await instance.request("apply",id)).toEqual({code:"UPGRADE_DIALOG_PENDING"});
+    expect((await instance.status(id)).operation?.state).toBe("prepared");
+    expect(await readFile(file,"utf8")).toBe(state("unknown"));
+    await writeFile(file,state("suppressed_unsent"));
+    await instance.request("apply",id);
+    await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="succeeded");
+    const identity = () => instance.request("identity") as Promise<{pid:number;version:string}>;
+    const before = await identity();
+    await writeFile(file,state("unknown"));
+    await instance.request("crash");
+    const after = await instance.waitFor(identity,v=>Number.isSafeInteger(v.pid)&&v.pid!==before.pid);
+    expect(after.version).toBe("2.0.0");
+    expect(await readFile(file,"utf8")).toBe(state("unknown"));
+    await writeFile(file,state("dispatched"));
+    await instance.request("crash");
+    const restored = await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="rolled_back");
+    expect(restored.runtimeVersion).toBe("1.0.0");
+  } finally { await stop(parent); }
+}, 15_000);
+
+it("旧服务退出时出现买家消息在途标记，不启动候选程序", async () => {
+  const instance = await createScenario();
+  await instance.addBundle("1.0.0",{dialogOnStop:true});
+  await instance.addBundle("2.0.0");
+  const dir = path.join(instance.root,"a2a","idempotency");
+  await mkdir(dir,{recursive:true,mode:0o700});
+  const parent = instance.launch("2.0.0");
+  try {
+    const id = await instance.prepare();
+    await instance.request("apply",id);
+    const result=await instance.waitFor(()=>instance.status(id),v=>v.operation?.state==="rolled_back");
+    expect(result).toMatchObject({runtimeVersion:"1.0.0",operation:{code:"UPGRADE_DIALOG_PENDING"}});
+    await expect(readFile(path.join(instance.root,"2.0.0.listening"))).rejects.toMatchObject({code:"ENOENT"});
+    expect(await readFile(path.join(dir,"inflight-test.json"),"utf8")).toBe("busy");
+  } finally { await stop(parent); }
+},12_000);

@@ -200,8 +200,8 @@ function historyCheck(row, item, values) {
   try { report = JSON.parse(result.stdout); } catch { throw new Error("STORE_HISTORY_UNVERIFIED"); }
   if (result.status !== 0 || report?.status !== "matched" || report.scope !== HISTORY_SCOPE) {
     const reason = report?.reason;
-    if (["products_changed", "orders_changed", "approvals_changed", "operations_changed",
-      "devices_changed", "collection_changed", "weixin_changed",
+    if (["products_changed", "orders_changed", "approvals_changed", "operations_changed", "publications_changed",
+      "devices_changed", "collection_changed", "weixin_changed", "dialogs_changed", "dialogs_unsettled",
       "identity_changed", "identity_unverified", "database_not_settled"].includes(reason)) {
       throw new Error("STORE_" + reason.toUpperCase());
     }

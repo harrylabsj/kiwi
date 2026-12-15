@@ -269,6 +269,21 @@ export function installCloud({ artifact, root }) {
   };
 }
 
+// Run upgrade rehearsals against an isolated npm installation. The archive is
+// produced by this test, never chosen from a merchant directory or user input.
+export function installPackedTrial(root, python) {
+  const { manifest, archive } = packDevelopmentProgram(root, python);
+  const artifact = join(root, "program");
+  mkdirSync(artifact, { mode: 0o700 });
+  const plan = deploymentPlan(join(root, "package"), artifact, manifest.runtime_version, manifest.artifact_sha256);
+  plan.copyTo(artifact);
+  const installed = installCloud({ artifact, root });
+  assert.equal(installed.program_digest, manifest.artifact_sha256);
+  const verify = () => plan.verifyInstalled(artifact);
+  verify();
+  return { artifact, manifest, archive, installed, verify };
+}
+
 export async function startCloud({ artifact, state, port, transport, report, testDevicePublicKey }) {
   if (testDevicePublicKey) assert.match(testDevicePublicKey, /^[a-f0-9]{64}$/);
   const child = spawn(

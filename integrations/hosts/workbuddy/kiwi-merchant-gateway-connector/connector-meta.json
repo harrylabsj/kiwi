@@ -2,9 +2,9 @@
   "name": "Kiwi 商家运营",
   "name_zh": "Kiwi 商家运营",
   "name_en": "Kiwi Merchant Operations",
-  "description": "连接 Kiwi 商家目录，起草公开资料、获取门户确认入口、查询与撤回资料，并查看匿名关注数及浏览量；采购专家可按商品词发现已发布商家。实际发布需商家在目录门户确认；不连接商家自有实例，不处理商品库存或实时询价。",
-  "description_zh": "连接 Kiwi 商家目录，记录首次开通进度，查看名片发布、买家验证与商品名额，起草公开资料、获取门户确认入口、查询与撤回资料，并查看匿名关注数及浏览量；采购专家可按商品词发现已发布商家。实际发布需商家在目录门户确认；不连接商家自有实例，不处理商品库存或实时询价。",
-  "description_en": "Connect to the Kiwi merchant catalog to record activation and check onboarding, listing publication, buyer verification and product quota; draft, review and withdraw public profiles; and view aggregate follower and page-view counts. Merchants must confirm publication in the catalog portal. This connector does not access merchant instances, inventory or live inquiries.",
+  "description": "核对商家账号、原店线索、名片和商品名额，查看开通及买家验证进度，管理目录公开资料和匿名统计。查到原店后需另行验证店主权限。库存、商品上架和实时询价由原店处理。",
+  "description_zh": "核对商家账号、原店线索、名片和商品名额，查看开通及买家验证进度，管理目录公开资料和匿名统计。查到原店后需另行验证店主权限。库存、商品上架和实时询价由原店处理。",
+  "description_en": "Check the catalog account, existing store records, public card, listing quota and buyer verification. Manage catalog profiles and aggregate statistics. Store access requires separate owner consent. Inventory, product publication and live inquiries stay with the original store.",
   "source": "kiwi-merchant",
   "type": "mcp",
   "auth_mode": "server-side",
@@ -17,16 +17,16 @@
       }
     }
   },
-  "version": "1.3.0",
+  "version": "1.3.2",
   "minWorkbuddyVersion": "4.24.0",
   "examples_zh": [
-    "我是新商家，怎么把商品发布到 Kiwi 目录让采购专家搜到？",
+    "我换了电脑，请先核对目录里的原店记录，不要新开店。",
     "帮我起草一条公开资料草稿，我要先在门户确认再发布",
     "我的资料现在是什么状态？有没有被撤回？",
     "我的服务上线了吗？心跳和商品名额是什么状态？"
   ],
   "examples_en": [
-    "I'm a new merchant — how do I publish my products to the Kiwi catalog so the sourcing expert can find me?",
+    "I changed computers. Check my existing catalog records without opening another store.",
     "Draft a catalog profile for me; I'll confirm and publish it in the portal",
     "What's the current status of my catalog profile? Was anything withdrawn?",
     "Is my service online? What are its heartbeat and product quota status?"

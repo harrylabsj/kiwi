@@ -5,7 +5,7 @@
  * 输出（默认写到本目录 out/，市场草稿写到本目录 market-draft/）：
  *   - industry-config.json：平台「导入配置」用（格式为项目经理从平台前端 importer 反推的
  *     近似格式，见 docs 项目推进-一键上云/30-平台配置模型发现.md；权威以实际导入结果为准）
- *   - icons/*.svg：模式 4 个 + 胶囊 26 个，线性图标、单色 #16A34A、48×48 viewBox、
+ *   - icons/*.svg：模式 4 个 + 胶囊 26 个，线性图标、随文字颜色切换、48×48 viewBox、
  *     无文字、无外部引用、单文件 <4KB，文件名与 JSON 的 iconFileName 一致
  *   - market.json：市场配置（专家/专家团/精选场景），与 market-draft/ 草稿同一内容源
  *   - platform-pack.zip：zip 导入验证用（<templateId>/industry-config.json + icons/ + market.json），
@@ -68,59 +68,60 @@ export const HOME_TITLE_SEPARATOR = "·";
 // 改这一个常量。
 export const ZIP_TEMPLATE_DIR = "cb_jU2kgRjXVRjE2gmSjgyH";
 
-const ICON_STROKE = "#16A34A";
+// Inline SVG inherits text color. External SVG images have their own root.
+const darkImage = '<style>@media (prefers-color-scheme:dark){svg:root{color:white}}</style>';
 const svgWrap = (body) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="${ICON_STROKE}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${darkImage}${body}</svg>`;
 
-// 统一风格：线性图标、单色 #16A34A、48×48、无文字、无外部引用。
+// WorkBuddy displays 16 px icons. 3.6 units in the 48-unit viewBox give a 1.2 px stroke.
 const ICONS = {
   // 工作模式（4：注册开通 / 商品报价 / 运营分析 / 审批磋商）
   "mode-onboarding.svg": svgWrap(
-    '<path d="M24 6c4 4 6 9 6 14v8H18v-8c0-5 2-10 6-14z"/><circle cx="24" cy="18" r="3"/><path d="M18 34l-5 8M30 34l5 8M24 34v8"/>',
+    '<path d="M24 5c6 5 9 10 9 18v6H15v-6c0-8 3-13 9-18z"/><circle cx="24" cy="18" r="3"/><path d="M15 22l-6 8v5l6-1M33 22l6 8v5l-6-1M24 36v6"/>',
   ),
   "mode-catalog.svg": svgWrap(
-    '<path d="M8 8h16l18 18-16 16L8 24z"/><circle cx="16" cy="16" r="3"/>',
+    '<path d="M8 17V8h16l18 18-16 16L8 24"/><circle cx="16" cy="16" r="3"/>',
   ),
   "mode-insights.svg": svgWrap(
-    '<path d="M6 40h36"/><path d="M12 40V26M21 40V14M30 40V22M39 40V28"/>',
+    '<path d="M6 41h36"/><path d="M9 33V22M19 33V8M29 33V15M39 33V26"/>',
   ),
   "mode-negotiation.svg": svgWrap(
-    '<path d="M6 8h36v22H22l-8 8v-8H6z"/><path d="M16 19l5 5 11-11"/>',
+    '<path d="M6 21V8h36v22H22l-8 8v-8H6"/><path d="M16 19l5 5 11-11"/>',
   ),
   // 注册开通（6）
   "cap-register.svg": svgWrap(
-    '<circle cx="20" cy="16" r="7"/><path d="M8 38c0-7 5-11 12-11s12 4 12 11"/><path d="M35 6v12M29 12h12"/>',
+    '<path d="M9 21V9q0-4 4-4h22q4 0 4 4v30q0 4-4 4H13q-4 0-4-4V30"/><path d="M17 14h14M17 24h.1M24 24h.1M31 24v10M17 34h.1M24 34h.1"/>',
   ),
   "cap-connect.svg": svgWrap(
     '<path d="M20 28l8-8"/><path d="M14 22l-4 4a8 8 0 0 0 11 11l4-4"/><path d="M34 26l4-4a8 8 0 0 0-11-11l-4 4"/>',
   ),
   "cap-golive.svg": svgWrap(
-    '<circle cx="24" cy="16" r="3"/><path d="M17 23a10 10 0 0 1 14 0M12 28a17 17 0 0 1 24 0"/><path d="M24 16v25M18 41h12"/>',
+    '<path d="M11 10a18 18 0 0 0 0 26M17 16a10 10 0 0 0 0 14M37 10a18 18 0 0 1 0 26M31 16a10 10 0 0 1 0 14M24 23v18M19 41h10"/>',
   ),
   "cap-email.svg": svgWrap(
-    '<rect x="6" y="10" width="36" height="28" rx="3"/><path d="M8 13l16 12 16-12"/>',
+    '<path d="M6 21v-8q0-3 3-3h30q3 0 3 3v22q0 3-3 3H9q-3 0-3-3v-5M7 13l17 12 17-12"/>',
   ),
   "cap-cloud.svg": svgWrap(
-    '<path d="M12 28a7 7 0 0 1 2-14 11 11 0 0 1 21 3 7 7 0 0 1 1 11z"/><path d="M24 40V28M19 33l5-5 5 5"/>',
+    '<path d="M12 30a8 8 0 0 1 2-16 11 11 0 0 1 21 2 7 7 0 0 1 1 14"/><path d="M24 42V22M17 29l7-7 7 7"/>',
   ),
   "cap-upgrade.svg": svgWrap(
     '<path d="M40 24a16 16 0 1 1-4.7-11.3"/><path d="M40 7v9h-9"/>',
   ),
   // 商品报价（6）
   "cap-products.svg": svgWrap(
-    '<rect x="8" y="10" width="32" height="28" rx="3"/><path d="M8 19h32M8 28h32M21 19v19"/>',
+    '<path d="M40 22V10q0-2-2-2H10q-2 0-2 2v26q0 2 2 2h10M8 18h32M18 18v20M25 32l6 6 11-12"/>',
   ),
   "cap-import.svg": svgWrap(
     '<path d="M8 28v10h32V28"/><path d="M24 6v20M16 19l8 7 8-7"/>',
   ),
   "cap-rules.svg": svgWrap(
-    '<path d="M8 16h32M8 32h32"/><circle cx="19" cy="16" r="5"/><circle cx="30" cy="32" r="5"/>',
+    '<path d="M6 16h8m10 0h18M6 32h19m10 0h7"/><circle cx="19" cy="16" r="5"/><circle cx="30" cy="32" r="5"/>',
   ),
   "cap-slots.svg": svgWrap(
     '<rect x="8" y="8" width="13" height="13" rx="2"/><rect x="27" y="8" width="13" height="13" rx="2"/><rect x="8" y="27" width="13" height="13" rx="2"/><path d="M33.5 27v13M27 33.5h13"/>',
   ),
   "cap-copy.svg": svgWrap(
-    '<path d="M32 8l8 8L18 38l-10 2 2-10z"/><path d="M28 12l8 8"/>',
+    '<path d="M21 19L32 8l8 8L18 38l-10 2 2-10 5-5"/><path d="M28 12l8 8"/>',
   ),
   "cap-search.svg": svgWrap('<circle cx="21" cy="21" r="13"/><path d="M31 31l9 9"/>'),
   // 运营分析（8）
@@ -131,19 +132,19 @@ const ICONS = {
     '<circle cx="16" cy="15" r="6"/><path d="M6 38c0-7 4.5-11 10-11 2.5 0 4.8.8 6.6 2.2"/><path d="M27 9h15v12h-7l-4 4v-4h-4z"/>',
   ),
   "cap-hot-questions.svg": svgWrap(
-    '<path d="M24 5c7 7 11 12 11 18a11 11 0 0 1-22 0c0-4 2-8 5-11c0 5 2 7 5 8c-2-6-1-10 1-15z"/>',
+    '<path d="M29 41c7-3 10-8 10-15 0-8-8-17-15-21 2 6 1 12-3 16-3-2-4-4-5-8-5 6-7 10-7 15 0 6 4 11 10 13"/>',
   ),
   "cap-followers.svg": svgWrap(
-    '<circle cx="18" cy="16" r="7"/><path d="M6 38c0-7 5-11 12-11 3 0 5 .7 7 2"/><circle cx="32" cy="19" r="5"/><path d="M30 38c0-6 4-9 9-9 4 0 7 2 8 6"/>',
+    '<circle cx="16" cy="15" r="7"/><path d="M5 39c0-7 5-11 11-11 3 0 5 .7 6 2"/><circle cx="34" cy="18" r="5"/><path d="M28 38c0-6 4-9 8-9s7 3 7 9"/>',
   ),
   "cap-reports.svg": svgWrap(
     '<rect x="8" y="8" width="32" height="32" rx="3"/><path d="M8 16h32M16 4v8M32 4v8"/><path d="M16 34v-8M24 34v-12M32 34v-5"/>',
   ),
   "cap-faq.svg": svgWrap(
-    '<path d="M8 10h32v22H22l-8 8v-8H8z"/><path d="M20 17a4 4 0 1 1 6 3.4c-1.6 1-2 1.8-2 3.3"/><circle cx="24" cy="27.5" r="1.2" fill="#16A34A" stroke="none"/>',
+    '<path d="M6 20V6h36v28H22l-8 8v-8H6V29"/><path d="M20 16a4 4 0 1 1 6 3.4c-1.6 1-2 1.8-2 2.6"/><path d="M24 28h.01"/>',
   ),
   "cap-scripts.svg": svgWrap(
-    '<path d="M10 6h20l8 8v28H10z"/><path d="M30 6v8h8"/><path d="M17 24h14M17 31h9"/>',
+    '<path d="M10 21V6h20l8 8v28H10V30"/><path d="M30 6v8h8"/><path d="M17 24h14M17 31h9"/>',
   ),
   "cap-mock.svg": svgWrap(
     '<path d="M6 6h24v16H16l-6 6v-6H6z"/><path d="M42 24v14h-4v5l-6-5H20v-8h10v-6h12z"/>',
@@ -153,19 +154,19 @@ const ICONS = {
     '<path d="M11 14l3 3 5-6M11 26l3 3 5-6M11 38l3 3 5-6"/><path d="M25 15h13M25 27h13M25 39h13"/>',
   ),
   "cap-observe.svg": svgWrap(
-    '<path d="M4 8h24v14H14l-6 6v-6H4z"/><path d="M32 18h12v12h-4v5l-5-5H22v-6"/>',
+    '<path d="M6 20h6l6-12 9 30 7-18h8"/>',
   ),
   "cap-discount.svg": svgWrap(
     '<circle cx="14" cy="14" r="6"/><circle cx="34" cy="34" r="6"/><path d="M38 10L10 38"/>',
   ),
   "cap-agreement.svg": svgWrap(
-    '<path d="M10 6h20l8 8v28H10z"/><path d="M30 6v8h8"/><path d="M16 27l5 5 11-11"/>',
+    '<path d="M10 21V6h20l8 8v28H10V30"/><path d="M30 6v8h8"/><path d="M16 27l5 5 11-11"/>',
   ),
   "cap-escalate.svg": svgWrap(
     '<circle cx="16" cy="14" r="7"/><path d="M4 38c0-7 5-12 12-12 2.8 0 5.3.8 7.3 2.2"/><path d="M28 38L40 26M40 26h-9M40 26v9"/>',
   ),
   "cap-rule-tuning.svg": svgWrap(
-    '<path d="M8 12h32M8 24h32M8 36h32"/><circle cx="30" cy="12" r="4" fill="#16A34A" stroke="none"/><circle cx="16" cy="24" r="4" fill="#16A34A" stroke="none"/><circle cx="26" cy="36" r="4" fill="#16A34A" stroke="none"/>',
+    '<path d="M8 12h18m8 0h6M8 24h4m8 0h20M8 36h14m8 0h10"/><circle cx="30" cy="12" r="4"/><circle cx="16" cy="24" r="4"/><circle cx="26" cy="36" r="4"/>',
   ),
 };
 
@@ -1658,6 +1659,15 @@ function validateSvg(name, svg) {
   }
   if (!svg.includes('viewBox="0 0 48 48"')) {
     errors.push(`${name}: 缺少 48×48 viewBox`);
+  }
+  if (!svg.includes('width="16" height="16" viewBox="0 0 48 48"') ||
+      !svg.includes('stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"')) {
+    errors.push(`${name}: 需要 16px 图标、1.2px 线宽和圆角`);
+  }
+  if (!svg.includes('fill="none" stroke="currentColor"') ||
+      !svg.includes(darkImage) ||
+      /\s(?:stroke|fill|color|style)\s*=|<style/i.test(svg.slice(svg.indexOf(">") + 1).replace(darkImage, ""))) {
+    errors.push(`${name}: 图标应为跟随文字颜色的线框，不能覆盖主题`);
   }
   const lower = svg.toLowerCase();
   const banned = ["<script", "<text", "<image", "<foreignobject", "href=", "xlink:", "url(", "<use", "data:", "javascript:", "@import"];

@@ -181,6 +181,8 @@ describe("工作台运行时升级入口", () => {
     { state: "succeeded", code: undefined, summary: "已升级，就绪检查通过" },
     { state: "rolled_back", code: "CANDIDATE_NOT_READY", summary: "候选启动失败，已恢复上一版本" },
     { state: "failed", code: "DOWNLOAD_FAILED", summary: "升级未完成" },
+    { state: "rolled_back", code: "UPGRADE_DIALOG_PENDING", summary: "买家消息仍在处理或回复结果未知" },
+    { state: "failed", code: "UPGRADE_DIALOG_STATE_UNVERIFIED", summary: "无法核对买家会话记录" },
     { state: "rolled_back", code: "UPGRADE_PUBLICATION_PENDING", summary: "暂缓换版，当前仍运行 1.0.0。商品预览" },
     { state: "failed", code: "UPGRADE_PUBLICATION_STATE_UNVERIFIED", summary: "无法核对原店商品发布记录" },
     { state: "failed", code: "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED", summary: "目标程序不支持本店已启用的设备签名核验" },

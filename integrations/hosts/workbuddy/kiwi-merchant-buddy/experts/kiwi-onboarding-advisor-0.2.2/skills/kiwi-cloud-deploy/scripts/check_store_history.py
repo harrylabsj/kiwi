@@ -1,5 +1,5 @@
 """Compare private stopped store copies without opening a writable SQLite connection."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from itertools import zip_longest
 from hashlib import sha256
 import json
@@ -181,6 +181,151 @@ def check_protected_state(left, right, owner, principal):
                 raise Hold("collection_changed")
 
 
+# Only persistent publication files. A version can create an empty directory
+# on first read, but it cannot silently add, remove or replace a receipt.
+PUBLICATION_DIRS = {
+    "excel-publications": {"receipts"},
+    "listing-publication": {"drafts", "receipts"},
+    "listing-operations": set(),
+}
+
+
+def record_files(root, directories):
+    stamps = {}
+    files = {}
+
+    def scan(directory, allowed):
+        stamps[directory] = private_stamp(directory, True)
+        for file in directory.iterdir():
+            if file.name in allowed:
+                scan(file, set())
+            else:
+                stamps[file] = private_stamp(file)
+                files[file.relative_to(root)] = stamps[file]
+
+    for name, children in directories.items():
+        directory = root / name
+        if os.path.lexists(directory):
+            scan(directory, children)
+    return files, stamps
+
+
+@contextmanager
+def open_record(file, expected):
+    # Never follow a substituted link or block on a substituted pipe. Only
+    # compare bytes in memory, including record order and unknown fields.
+    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != expected[:2]:
+            raise Hold("changed_during_check")
+        yield stream
+
+
+def record_digest(file, expected):
+    with open_record(file, expected) as stream:
+        digest = sha256()
+        remaining = expected[2]
+        while remaining:
+            block = stream.read(min(131072, remaining))
+            if not block:
+                raise Hold("changed_during_check")
+            digest.update(block)
+            remaining -= len(block)
+        if stream.read(1):
+            raise Hold("changed_during_check")
+        return digest.digest()
+
+
+def compare_files(before, after, left, right, reason):
+    if left.keys() != right.keys():
+        raise Hold(reason)
+    for name, a in left.items():
+        b = right[name]
+        if a[:2] == b[:2]:
+            raise Hold("overlap")
+        if a[2] != b[2] or record_digest(before / name, a) != record_digest(after / name, b):
+            raise Hold(reason)
+
+
+# The buyer conversation is separate from both the management DB and the
+# owner's Weixin chat. Do not compare process leases, metrics or nonce caches.
+DIALOG_DIRS = {"ledger": set(), "segments": {".redactions"}, "context-map": set(), "idempotency": set()}
+DIALOG_RECORDS = ("negotiation-approvals.json", "reception-conversations.json", "reception-reply-outbox.json")
+FOLLOWUP_DB = "buyer-followups.sqlite"
+FOLLOWUPS = {
+    "buyer_followup_case": {"merchant", "ref", "buyer", "negotiation", "message", "idx", "sku", "topic",
+                            "quantity", "digest", "status", "version", "answer", "created_at", "expires_at"},
+    "buyer_followup_event": {"merchant", "ref", "version", "actor", "event", "at"},
+}
+
+
+def dialog_files(root):
+    directory = root / "a2a"
+    if not os.path.lexists(directory):
+        return {}, {}
+    stamp = private_stamp(directory, True)
+    files, stamps = record_files(directory, DIALOG_DIRS)
+    stamps[directory] = stamp
+    if (os.path.lexists(directory / "negotiation-approvals.json.lock") or
+            any(path.name.startswith(DIALOG_RECORDS) and path.name.endswith(".tmp") for path in directory.iterdir()) or
+            any((path.parent.name == "idempotency" and path.name.startswith("inflight-")) or
+                path.name.endswith((".lock", ".tmp")) for path in files)):
+        raise Hold("dialogs_unsettled")
+    for name in DIALOG_RECORDS:
+        path = directory / name
+        if os.path.lexists(path):
+            files[Path(name)] = stamps[path] = private_stamp(path)
+    db = directory / FOLLOWUP_DB
+    settled(db)
+    if os.path.lexists(db):
+        stamps[db] = private_stamp(db)
+    return files, stamps
+
+
+def compare_dialogs(before, after, snapshots, owner):
+    left, right = before / "a2a", after / "a2a"
+    compare_files(left, right, snapshots[0][0], snapshots[1][0], "dialogs_changed")
+    # Equal copies can still share a reply whose delivery was never confirmed.
+    # Only inspect status after byte equality. Never send or mutate anything.
+    outbox = Path("reception-reply-outbox.json")
+    if outbox in snapshots[0][0]:
+        with open_record(left / outbox, snapshots[0][0][outbox]) as stream:
+            data = json.load(stream)
+        if data.get("version") != 1 or not isinstance(data.get("records"), list):
+            raise Hold("schema_unverified")
+        seen = set()
+        for row in data["records"]:
+            reply = row.get("response_id")
+            if not isinstance(reply, str) or not reply or reply in seen:
+                raise Hold("schema_unverified")
+            seen.add(reply)
+            if row.get("status") == "unknown":
+                raise Hold("dialogs_unsettled")
+            if row.get("status") not in ("dispatched", "suppressed_unsent"):
+                raise Hold("schema_unverified")
+    old = left / FOLLOWUP_DB in snapshots[0][1]
+    new = right / FOLLOWUP_DB in snapshots[1][1]
+    if not new:
+        if old:
+            raise Hold("dialogs_changed")
+        return
+    with closing(connect(right, FOLLOWUP_DB)) as b:
+        for name, required in FOLLOWUPS.items():
+            schema = columns(b, name)
+            if not schema or not required.issubset(schema[0]):
+                raise Hold("schema_unverified")
+            if b.execute(f'SELECT 1 FROM "{name}" WHERE merchant IS NOT ? LIMIT 1', (owner,)).fetchone():
+                raise Hold("identity_unverified")
+            # First use may initialize empty tables, never new business rows.
+            if not old and b.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone():
+                raise Hold("dialogs_changed")
+        if old:
+            with closing(connect(left, FOLLOWUP_DB)) as a:
+                for name, required in FOLLOWUPS.items():
+                    compare_table(a, b, name, required, "dialogs")
+
+
 def weixin_files(root, owner):
     parent = root / "weixin-workbench"
     directory = parent / sha256(owner.encode()).hexdigest()
@@ -248,6 +393,10 @@ def compare(before, after, profile):
     check_profile(profile, owner, principal)
     # A nested channel file may change without changing the store root's mtime.
     channels = weixin_files(before, owner), weixin_files(after, owner)
+    publications = record_files(before, PUBLICATION_DIRS), record_files(after, PUBLICATION_DIRS)
+    dialogs = dialog_files(before), dialog_files(after)
+    compare_files(before, after, publications[0][0], publications[1][0], "publications_changed")
+    compare_dialogs(before, after, dialogs, owner)
     products = (before / "products.json").read_bytes()
     if products != (after / "products.json").read_bytes():
         raise Hold("products_changed")
@@ -267,6 +416,10 @@ def compare(before, after, profile):
     compare_weixin(*channels, principal)
     if channels != (weixin_files(before, owner), weixin_files(after, owner)):
         raise Hold("changed_during_check")
+    if publications != (record_files(before, PUBLICATION_DIRS), record_files(after, PUBLICATION_DIRS)):
+        raise Hold("changed_during_check")
+    if dialogs != (dialog_files(before), dialog_files(after)):
+        raise Hold("changed_during_check")
     if initial != (inspect(before), inspect(after)):
         raise Hold("changed_during_check")
 
@@ -280,4 +433,4 @@ if __name__ == "__main__":
         reason = str(error) if isinstance(error, Hold) else "unverified"
         print(json.dumps({"status": "hold", "reason": reason}))
         sys.exit(1)
-    print(json.dumps({"status": "matched", "scope": "business_devices_channels_v1"}))
+    print(json.dumps({"status": "matched", "scope": "business_devices_channels_publications_dialogs_v3"}))

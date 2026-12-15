@@ -35,8 +35,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { tmpdir } from "node:os";
-import { developmentProgram, installCloud, installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
-import { deploymentPlan } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
+import { installPackedTrial, installHistoricalCloud } from "./fixtures/installed-cloud.mjs";
 import { testDevices } from "./fixtures/test-devices.mjs";
 import { buildBindingClaims } from "../dist/trust/binding/claims.js";
 import { publicKeyThumbprint } from "../dist/trust/binding/thumbprint.js";
@@ -82,19 +81,14 @@ const save = (file, value) => writeFileSync(file, JSON.stringify(value), { mode:
 let receiverRoot, receiverProgram, receiver;
 function installReceiver(){
   receiverRoot=mkdtempSync(join(tmpdir(),"kiwi-device-verifier-"));
-  const source=join(receiverRoot,"source"),artifact=join(receiverRoot,"program");
-  for(const dir of [source,artifact])mkdirSync(dir,{mode:0o700});
-  const manifest=developmentProgram(source);
-  const files=deploymentPlan(source,artifact,manifest.runtime_version,manifest.artifact_sha256);
-  files.copyTo(artifact);
-  const report=installCloud({artifact,root:receiverRoot});
-  files.verifyInstalled(artifact);
+  const { artifact, manifest, archive, installed:report } =
+    installPackedTrial(receiverRoot, process.env.KIWI_CATALOG_PYTHON ?? "python3");
   assert.equal(supportsDeviceAuthority(artifact,manifest.runtime_version),true);
   assert.equal(supportsDeviceAuthority(artifact,"0.0.0"),false);
   receiver=join(artifact,"app/cloud/receive-device-decision.js");
   for(const name of ["app/cloud/device-authority.js","app/cloud/receive-device-decision.js"])
     assert.equal("sha256:"+digest(join(artifact,name)),manifest.files.find(row=>row.path===name).sha256);
-  receiverProgram={program_digest:report.program_digest,installed:report.installed,entrypoint_verified:true};
+  receiverProgram={program_digest:report.program_digest,installed:report.installed,entrypoint_verified:true,archive};
   console.log("PASS private receiver installed offline outside source tree",report.installed);
 }
 const deviceVerifier = generateKeyPairSync("ed25519");

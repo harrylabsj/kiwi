@@ -1,0 +1,9 @@
+{
+  "schema": "kiwi.workbuddy.chat-preview.v1",
+  "version": "1.8.4-preview.3",
+  "source_config": "1.8.3",
+  "expert_suite": "0.3.95",
+  "store_skill": "0.2.107",
+  "local_preview": true,
+  "platform_import": false
+}

@@ -14,7 +14,7 @@ import {
 } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
 import { buildMarketCandidate, teamCoordinator } from "../kiwi-merchant-buddy/platform/chat-experts.mjs";
 import { singleSheetXlsx } from "../../../../dist/fs/office-xml.js";
-import { buildChatExperts, validateChatCard } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
+import { buildChatExperts, validateChatCard, verifyAdvisorArchive } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
 const root = fileURLToPath(new URL("../kiwi-merchant-buddy/platform/", import.meta.url));
 const read = (p) => JSON.parse(readFileSync(p, "utf8"));
 const local = read(join(root, "out/industry-config.json"));
@@ -151,6 +151,16 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
       execFileSync("unzip", ["-q", archive, "-d", dir]);
       const manifest = read(join(dir, ".codebuddy-plugin/plugin.json"));
       assert.equal(manifest.version, summary.version);
+      if (["kiwi-onboarding-advisor", "kiwi-launch-team"].includes(manifest.name)) {
+        assert.equal(item.deployment, "host-only");
+        assert.equal(item.scripts["skills/kiwi-store/scripts/merchant.mjs"], summary.cli_sha256);
+        assert.ok(!existsSync(join(dir, "skills/kiwi-cloud-deploy")));
+        const modified = join(tmp, "unexpected-" + item.file);
+        writeFileSync(join(dir, "unexpected.mjs"), "// test");
+        execFileSync("zip", ["-q", "-r", modified, "."], { cwd: dir });
+        assert.throws(() => verifyAdvisorArchive(modified, join(dir, "skills/kiwi-store")), /未登记的脚本/);
+        rmSync(join(dir, "unexpected.mjs"));
+      }
       validateChatCard(manifest);
       assert.equal(manifest.dependencies,undefined);
       assert.equal(existsSync(join(dir,".mcp.json")),false);

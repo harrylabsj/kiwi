@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { verifyChatDelivery } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/portfolio-chat.mjs";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +35,28 @@ function patternFor(product) {
   return new RegExp(`^${escaped}$`);
 }
 
+// Preserve the original platform identity and verify the bytes users would
+// import. A matching ZIP name alone cannot distinguish old routing instructions.
+async function verifyMerchantConnector(product, releaseDir, allFiles) {
+  const source = new URL("../integrations/hosts/workbuddy/kiwi-merchant-gateway-connector/", import.meta.url);
+  const meta = JSON.parse(await readFile(new URL("connector-meta.json", source), "utf8"));
+  const prefix = "workbuddy/kiwi-merchant-gateway-connector-";
+  const name = prefix + meta.version + ".zip";
+  assert.equal(product.version, meta.version, "Merchant connector version mismatch");
+  assert.equal(product.platform_asset_id, "oc_0053ad85c92a6587", "Merchant connector asset mismatch");
+  assert.equal(product.artifact, "release/" + name, "Unexpected merchant connector artifact");
+  assert.deepEqual(allFiles.filter(file => file.startsWith(prefix)), [name], "Stale merchant connector archive");
+  const archive = path.resolve(releaseDir, name);
+  const files = ["connector-meta.json", "icon.svg", "mcp.json"];
+  const entries = execFileSync("unzip", ["-Z1", archive], {encoding: "utf8"}).trimEnd().split("\n");
+  assert.deepEqual(entries.sort(), files, "Unexpected merchant connector entries");
+  for (const entry of files) {
+    const expected = await readFile(new URL(entry, source));
+    const actual = execFileSync("unzip", ["-p", archive, entry]);
+    assert(expected.equals(actual), "Merchant connector archive differs from source: " + entry);
+  }
+}
+
 function sourceRepository(product) {
   if (product.repository) return product.repository;
   if (product.version_source?.scope === "central") return "harrylabsj/kiwi";
@@ -57,6 +81,8 @@ export async function buildPortfolioReleaseIndex({ catalog, releaseDir }) {
     if (pattern !== null && matched.length === 0) {
       throw new Error(`${product.id}: artifact pattern matched no files: ${product.artifact}`);
     }
+    if (product.id === "workbuddy-merchant-app") verifyChatDelivery(product, releaseDir, allFiles);
+    if (product.id === "workbuddy-merchant-connector") await verifyMerchantConnector(product, releaseDir, allFiles);
     const artifacts = [];
     for (const file of matched) {
       const bytes = await readFile(path.join(releaseDir, file));

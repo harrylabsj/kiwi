@@ -53,8 +53,8 @@ beforeEach(() => {
   expect(result.status, result.stderr).toBe(0);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
-function verify(from = source, to = copy) {
-  const result = spawnSync(process.execPath, [script, "--data-dir", from, "--copy-dir", to], {
+function verify(from = source, to = copy, extra: string[] = []) {
+  const result = spawnSync(process.execPath, [script, "--data-dir", from, "--copy-dir", to, ...extra], {
     encoding: "utf8",
   });
   expect(result.stderr).toBe("");
@@ -149,4 +149,63 @@ it("rejects extra flags without echoing their values", () => {
   expect(result.status).toBe(2);
   expect(result.stderr).not.toContain(token);
   expect(result.stdout).toBe("");
+});
+
+function withProfiles() {
+  const profile = join(root, "original.yaml");
+  const saved = join(root, "backup.yaml");
+  for (const path of [profile, saved]) writeFileSync(path, token, { mode: 0o600 });
+  return {
+    profile,
+    saved,
+    check: (from = profile, to = saved) =>
+      verify(source, copy, ["--profile", from, "--copy-profile", to]),
+  };
+}
+it("includes both external profiles without mutating them or reporting file digests", () => {
+  const { profile, saved, check } = withProfiles();
+  const files = () => [profile, saved].map(path => lstatSync(path, { bigint: true }).ctimeNs);
+  const before = files();
+  expect(check()).toEqual({ status: "matched", files: 9, private_copy: true, profile_matched: true });
+  expect(files()).toEqual(before);
+  writeFileSync(saved, "different fixture");
+  expect(verify().status).toBe("matched");
+  expect(check()).toEqual({ status: "hold", reason: "profile_changed" });
+  writeFileSync(saved, token);
+  writeFileSync(join(copy, "state.sqlite-wal"), "changed");
+  expect(check()).toEqual({ status: "hold", reason: "contents_changed" });
+});
+it("refuses missing, relative, empty and non-independent profile files", () => {
+  const { profile, saved, check } = withProfiles();
+  const invalid = { status: "hold", reason: "invalid_profile" };
+  expect(check("relative")).toEqual(invalid);
+  expect(check(profile, profile)).toEqual({ status: "hold", reason: "overlap" });
+  expect(check(profile, join(source, "products.json"))).toEqual({ status: "hold", reason: "overlap" });
+  expect(check(join(copy, "products.json"))).toEqual({ status: "hold", reason: "overlap" });
+  writeFileSync(saved, "");
+  expect(check()).toEqual(invalid);
+  unlinkSync(saved);
+  expect(check()).toEqual(invalid);
+  symlinkSync(profile, saved);
+  expect(check()).toEqual(invalid);
+  unlinkSync(saved);
+  linkSync(profile, saved);
+  expect(check()).toEqual(invalid);
+});
+it("holds a readable backup profile or non-private profile directory", () => {
+  const { saved, check } = withProfiles();
+  chmodSync(saved, 0o644);
+  expect(check()).toEqual({ status: "hold", reason: "permissions" });
+  chmodSync(saved, 0o600);
+  chmodSync(root, 0o755);
+  expect(check()).toEqual({ status: "hold", reason: "permissions" });
+});
+it("requires a pair of profile flags and never silently downgrades to state-only mode", () => {
+  for (const flags of [["--profile", token], ["--copy-profile", token], ["--profile", token, "--profile", token]]) {
+    const out = spawnSync(process.execPath,
+      [script, "--data-dir", source, "--copy-dir", copy, ...flags], { encoding: "utf8" });
+    expect(out.status).toBe(2);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).not.toContain(token);
+  }
 });

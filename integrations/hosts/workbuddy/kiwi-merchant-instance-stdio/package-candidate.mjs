@@ -30,7 +30,7 @@ try {
   for (const file of inspectors) copyFileSync(new URL(file, deployment), join(stage, file));
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.106",
+    version: "0.2.107",
     private: true,
     type: "module",
     license: "Apache-2.0",
@@ -43,7 +43,9 @@ try {
   copyFileSync(join(repo, "LICENSE"), join(stage, "LICENSE"));
   copyFileSync(fileURLToPath(new URL("mcp-excel.json", import.meta.url)), join(stage, "mcp-excel.json"));
   copyFileSync(fileURLToPath(new URL("README.md", import.meta.url)), join(stage, "README.md"));
+  // Resolve source comments from the checkout, independent of the caller’s directory.
   await build({
+    absWorkingDir: repo,
     entryPoints: [join(repo, "src/workbuddy-adapter/cli.ts")],
     outfile: join(stage, "cli.mjs"),
     bundle: true,
@@ -55,6 +57,7 @@ try {
   // The private host module belongs only in the adapter distribution, never
   // the model-visible skill or expert. It has no shell command or auto-run path.
   await build({
+    absWorkingDir: repo,
     entryPoints:[fileURLToPath(new URL("opening-host.mjs",import.meta.url))],
     outfile:join(stage,"opening-host.mjs"), bundle:true,platform:"node",target:"node22.19",format:"esm",
   });

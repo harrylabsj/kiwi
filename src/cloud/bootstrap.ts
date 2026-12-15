@@ -2477,7 +2477,7 @@ export async function bootstrapCloudRuntime(
       // a new desktop observation. A broken receipt must not disable recovery.
       try{desktop.leave(requestedPilot!==profile.owner_id||pilotStatus==="desktop_read_required"||
         pilotStatus==="approval_recovery_required"||pilotStatus==="approval_in_progress"||
-        pilotStatus==="device_authority_unverified"||pilotStatus==="pending_reconciliation"||
+        pilotStatus==="device_authority_unverified"||pilotStatus==="pending_reconciliation"||pilotStatus==="check_unavailable"||
         pilotStatus==="desktop_authorization_required"||pilotStatus==="binding_not_verified"||pilotStatus==="public_card_unverified"||pilotStatus==="protected_channel_in_use");}catch{log("[kiwi-cloud] 无法核实迁移凭据，保留原入口。\n");}
     }
     if(installed){

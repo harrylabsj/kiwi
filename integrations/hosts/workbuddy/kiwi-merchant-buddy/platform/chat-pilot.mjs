@@ -3,6 +3,7 @@
  * Keep all existing scene IDs, expert assignments, connector, auth and model settings.
  * A real skill asset is required before an importable configuration is generated.
  */
+import { verifyIconBindings } from "./review-icons.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { convertToPlatformImport } from "../../../../../scripts/export-workbuddy-config.mjs";
@@ -87,6 +88,10 @@ const scenes = {
   "cap-copy": ["编辑商品", "Edit product", products],
   "cap-search": ["搜索词", "Search terms", "根据真实商品名称、类目和用途提出建议。"],
 };
+const insightTitles = {
+  "cap-overview": ["订单与计划", "Orders and plans"],
+  "cap-reports": ["经营报告", "Business reports"],
+};
 const templates = {
   "cap-cloud": [
     [
@@ -115,25 +120,10 @@ const templates = {
     ],
   ],
   "cap-connect": [
-    ["查看店铺", "Show my store", "我现在连接的是哪家店？", "Which store is connected?"],
-    [
-      "查看商品",
-      "Show products",
-      "列出店里的商品及在架状态。",
-      "Show my products and their listing status.",
-    ],
-    [
-      "检查接待",
-      "Check reception",
-      "我的店现在能接待新询价吗？",
-      "Can my store receive new inquiries?",
-    ],
-    [
-      "检查权限",
-      "Check access",
-      "我能直接发 Excel 上架商品吗？",
-      "Can I publish a workbook from chat?",
-    ],
+    ["查看店铺", "Show my store", "核对原店、接待状态和我的权限，只查看。", "Check the original store, reception and my permissions without making changes."],
+    ["查看商品", "Show products", "列出店里的商品及在架状态。", "Show my products and their listing status."],
+    ["收款方式", "Collection settings", "帮我打开本店支付宝收款设置，我自己核对。", "Open the store’s Alipay settings for my review."],
+    ["店主微信", "Owner WeChat", "我要连接店主微信，帮我打开原店设置。", "Open my store’s owner WeChat settings."],
   ],
   "cap-import": [
     [
@@ -207,9 +197,9 @@ const overrides = {
     "按本店已授权的公开规则估算可让利范围，不改规则。",
     "Estimate a discount under current public rules without changing them.",
   ],
-  t3: ["收款方式", "Collection settings", "帮我打开本店支付宝收款设置，我自己核对。", "Open the store’s Alipay settings for my review."],
-  t4: ["店主微信", "Owner WeChat", "我要连接店主微信，帮我打开原店设置。", "Open my store’s owner WeChat settings."],
-  t2: ["已有账号", "Existing account", "我有账号，核对原店开通进度。", "Check my existing store."],
+  t2: ["按数量试算", "Quantity estimate", "按我给的单价和数量试算总价，不发报价。", "Estimate the total from my price and quantity without sending a quote."],
+  t3: ["核对单位", "Check units", "帮我确认计价单位和数量是否一致，只做试算。", "Check the pricing unit and quantity for a simulation only."],
+  t4: ["估算运费", "Estimate shipping", "按我给的运费试算到手价，未知费用分开列出。", "Estimate the delivered price using my shipping cost. List unknown fees separately."],
   t21: ["升级云端接待", "Upgrade my service", "核对原店接待版本，帮我打开本店升级确认入口。", "Check the original service version and open its owner upgrade page."],
   t22: ["当前版本", "Current version", "查一下本店接待服务现在运行的版本和商品数量，不升级。", "Read the service version and product counts without upgrading."],
   t23: ["升级后核对", "Check after upgrade", "核对原店升级后的运行版本、接待、名片和商品数量。", "Check the original runtime, reception, card and product counts after upgrading."],
@@ -258,7 +248,7 @@ const overrides = {
     "起草审批意见，先不执行。",
     "Draft a decision without applying it.",
   ],
-  t68: [
+  t50: [
     "登记线下订单",
     "Log offline order",
     "帮我把一笔线下订单记入本店，缺少的明细一次问我。",
@@ -330,6 +320,9 @@ const overrides = {
     "更新商品类目，保留名称、售价和库存。",
     "Update the product category and preserve other fields.",
   ],
+  t52: ["核对订单", "Check order", "只核对我指定的订单和记录来源，询价不算成交。", "Check the selected order and record source. Inquiries are not sales."],
+  t68: ["今日概况", "Today", "只看今天的经营数据和接待状态，标明数据时间。", "Show today's business and reception status with timestamps."],
+  t69: ["浏览变化", "Traffic trends", "对比两个相同时长的浏览统计，标出缺失数据。", "Compare traffic across two equal periods and identify missing data."],
   t51: [
     "创建计划",
     "Create plan",
@@ -348,7 +341,7 @@ const overrides = {
     "看一下各商品的经营计划及有效期。",
     "Show my product plans and effective dates.",
   ],
-  t69: [
+  t49: [
     "订单记录",
     "Order records",
     "列出订单状态，区分人工申报和已核实记录。",
@@ -417,6 +410,8 @@ function composeChat(source, storeSkillId) {
     for (const scene of mode.scenes) {
       found.add(scene.id);
       const spec = scenes[scene.id];
+      if (mixed && insightTitles[scene.id])
+        [scene.title, scene.titleEn] = insightTitles[scene.id];
       if (spec) [scene.title, scene.titleEn, scene.systemPromptAppend] = spec;
       else if (mixed) scene.systemPromptAppend = supportTasks.has(scene.id)
         ? supportGuidance + supportTasks.get(scene.id)
@@ -438,8 +433,8 @@ function composeChat(source, storeSkillId) {
   const header = output.ui.nav.items[0].config.header;
   header.title = "Kiwi商家智能体·对话开店";
   header.titleEn = "Kiwi Merchant Agent·Open your shop in chat";
-  output.ui.chatInput.placeholder = "帮我开店，或把这份 Excel 里的商品上架";
-  output.ui.chatInput.placeholderEn = "Open my store or publish products from this Excel file";
+  output.ui.chatInput.placeholder = "试算一件商品、开店并上架、继续原店或查看待办";
+  output.ui.chatInput.placeholderEn = "Try a quote, open and list, resume my store or review pending tasks";
   if (/工作台|手动配对|配对码|workbench|pairing code/i.test(JSON.stringify(output.ui))) {
     throw Error("仍有旧操作入口，请检查源配置");
   }
@@ -510,7 +505,7 @@ export function renderPlatformChat(base, local) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [source, storeSkillId, out] = process.argv.slice(2);
+  const [source, storeSkillId, out, flag, iconDir] = process.argv.slice(2);
   if (!source || !storeSkillId || !out) throw Error("需要原平台导出、已核实的技能 ID 和新输出路径");
   const base = JSON.parse(readFileSync(source, "utf8"));
   const local = JSON.parse(
@@ -519,5 +514,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!base.brand || !base.i18n?.source?.["zh-CN"])
     throw Error("需要平台原始导出，不能使用本地场景源");
   const draft = renderPlatformChat(base, createChatPilot(local, storeSkillId));
+  verifyIconBindings(draft, flag === "--icon-dir" ? iconDir : undefined);
   writeFileSync(out, JSON.stringify(draft, null, 2) + "\n", { flag: "wx" });
 }

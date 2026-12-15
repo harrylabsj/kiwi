@@ -8,6 +8,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
+import { ReceptionReplyOutbox } from "../../../../dist/a2a/reception/reply-outbox.js";
+import { BuyerFollowups } from "../../../../dist/merchant-core/support/buyer-followups.js";
 import { AlipayCollectionStore } from "../../../../dist/merchant-core/collection/alipay-store.js";
 import { deviceAuthority } from "../../../../dist/cloud/device-authority.js";
 import { seedWeixinHistory } from "../../../../scripts/fixtures/weixin-continuity.mjs";
@@ -323,7 +325,7 @@ test("protected history allows a newly introduced empty device table but not new
     INSERT INTO workbench_device_operations(operation_digest,merchant_id,actor_id,kind,expires_at)
     VALUES('fixture-operation','fixture-shop','original-shop','recovery','2099-01-01T00:00:00Z')`);
   assert.equal(f.compare(false, {}, busy).code, "STORE_DEVICES_CHANGED");
-  assert.equal(f.compare(true).history_scope, "business_devices_channels_v1");
+  assert.equal(f.compare(true).history_scope, "business_devices_channels_publications_dialogs_v3");
 });
 
 test("protected history distinguishes unconfigured collection from missing collection records", () => {
@@ -337,7 +339,7 @@ test("protected history distinguishes unconfigured collection from missing colle
   assert.equal(f.compare(false).code, "STORE_COLLECTION_CHANGED");
   changeHistoryFile(path.join(f.after, "state.sqlite"),
     "DELETE FROM alipay_collection_audit_changes; DELETE FROM alipay_collection_audit; DELETE FROM alipay_collection_config");
-  assert.equal(f.compare(true).history_scope, "business_devices_channels_v1");
+  assert.equal(f.compare(true).history_scope, "business_devices_channels_publications_dialogs_v3");
   const second = historyFixture();
   for (const dir of [second.before, second.after]) changeHistoryFile(path.join(dir, "state.sqlite"), remove);
   assert.equal(second.compare(true).history_check, "matched");
@@ -372,9 +374,189 @@ test("protected history compares offline Weixin records without touching them", 
   copyStoppedStore(f.before, original);
   const verified = f.compare(true, {}, original);
   assert.equal(verified.history_check, "matched");
-  assert.equal(f.status().history_scope, "business_devices_channels_v1");
+  assert.equal(f.status().history_scope, "business_devices_channels_publications_dialogs_v3");
   assert.deepEqual(inventory(f.before), before);
   assert.deepEqual(inventory(original), before);
+});
+
+test("buyer history holds a lost follow-up, altered answer or event even with the original listing", () => {
+  const f = historyFixture();
+  const dir = path.join(f.before, "a2a");
+  const cases = new BuyerFollowups(dir, "fixture-shop", () => "2026-12-14T13:00:00.000Z");
+  const { case_ref: ref } = cases.create({ buyer: "private-buyer", negotiation: "private-dialog",
+    message: "message", index: 0, sku: "private-sku", topic: "stock", wireDigest: "private-digest" });
+  cases.changeOwner("original-shop", ref, 1, { kind: "claim" });
+  cases.changeOwner("original-shop", ref, 2, { kind: "answer", answer: "private-answer" });
+  const first = inventory(f.before);
+  assert.equal(f.compare(false).code, "STORE_DIALOGS_CHANGED");
+  assert.equal(f.reconcile({ running_digest: f.digest }, false).code, "STORE_HISTORY_REQUIRED");
+  for (const [name, change, expected = "STORE_DIALOGS_CHANGED"] of [
+    ["event", db => changeHistoryFile(db, "DELETE FROM buyer_followup_event WHERE version=2")],
+    ["answer", db => changeHistoryFile(db, "UPDATE buyer_followup_case SET answer='changed'")],
+    ["journal", db => writeFileSync(db + "-wal", "pending"), "STORE_DATABASE_NOT_SETTLED"],
+    ["permissions", db => chmodSync(db, 0o644), "STORE_HISTORY_UNVERIFIED"],
+    ["missing-table", db => changeHistoryFile(db, "DROP TABLE buyer_followup_event"), "STORE_HISTORY_UNVERIFIED"],
+  ]) {
+    const copy = path.join(f.before, "..", "dialog-" + name);
+    copyStoppedStore(f.before, copy);
+    change(path.join(copy, "a2a", "buyer-followups.sqlite"));
+    const saved = inventory(copy);
+    const result = f.compare(false, {}, copy);
+    assert.equal(result.code, expected);
+    assert.doesNotMatch(JSON.stringify(result), /private-|buyer-followups|qa_|fixture-shop/);
+    assert.deepEqual(inventory(copy), saved);
+  }
+  const complete = path.join(f.before, "..", "dialog-complete");
+  copyStoppedStore(f.before, complete);
+  changeHistoryFile(path.join(complete, "a2a", "buyer-followups.sqlite"), "VACUUM");
+  assert.equal(f.compare(true, {}, complete).history_check, "matched");
+  assert.deepEqual(inventory(f.before), first);
+});
+
+test("buyer history checks ledger, reply outbox, approval and replay records in stopped copies", () => {
+  const f = historyFixture();
+  const files = ["ledger/test.jsonl", "segments/sample.json", "segments/.redactions/sample.json",
+    "context-map/context.json", "idempotency/idem-1.json", "negotiation-approvals.json",
+    "reception-conversations.json", "reception-reply-outbox.json"];
+  for (const file of files) putPublication(f.before, "a2a/" + file,
+    file === "reception-reply-outbox.json" ? '{"version":1,"records":[]}' : '{"value":"private-old"}');
+  const snapshot = inventory(f.before);
+  for (const [i, file] of files.entries()) {
+    const copy = path.join(f.before, "..", "dialog-file-" + i);
+    copyStoppedStore(f.before, copy);
+    putPublication(copy, "a2a/" + file, '{"value":"private-new"}');
+    const saved = inventory(copy);
+    const result = f.compare(false, {}, copy);
+    assert.equal(result.code, "STORE_DIALOGS_CHANGED", file);
+    assert.doesNotMatch(JSON.stringify(result), /private-|ledger|idempotency|\.json/);
+    assert.deepEqual(inventory(copy), saved);
+  }
+  const ok = path.join(f.before, "..", "intact");
+  copyStoppedStore(f.before, ok);
+  assert.equal(f.compare(true, {}, ok).history_check, "matched");
+  assert.deepEqual(inventory(f.before), snapshot);
+});
+
+test("buyer history permits a newly initialized empty follow-up store but no new case", () => {
+  const f = historyFixture();
+  const cases = new BuyerFollowups(path.join(f.after, "a2a"), "fixture-shop", () => "2026-12-14T13:00:00.000Z");
+  cases.listOwner();
+  const empty = path.join(f.before, "..", "empty");
+  copyStoppedStore(f.after, empty);
+  cases.create({ buyer: "private-buyer", negotiation: "private-dialog", message: "message",
+    index: 0, sku: "private-sku", topic: "stock", wireDigest: "private-digest" });
+  assert.equal(f.compare(false).code, "STORE_DIALOGS_CHANGED");
+  assert.equal(f.compare(true, {}, empty).history_check, "matched");
+});
+
+test("buyer history holds unfinished work even when both copies have identical in-flight markers", () => {
+  const f = historyFixture();
+  for (const root of [f.before, f.after]) putPublication(root, "a2a/idempotency/inflight-abc.json", '{"message":"private"}');
+  assert.equal(f.compare(false).code, "STORE_DIALOGS_UNSETTLED");
+  assert.equal(f.status().history_check, "required");
+  assert.equal(f.reconcile({ running_digest: f.digest }, false).code, "STORE_HISTORY_REQUIRED");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+});
+
+test("buyer history keeps uncertain replies on hold even when both outboxes match", () => {
+  const f = historyFixture();
+  const emit = root => {
+    const dir = path.join(root, "a2a");
+    mkdirSync(dir, { mode: 0o700 });
+    const outbox = new ReceptionReplyOutbox({ file:path.join(dir, "reception-reply-outbox.json"),
+      now: () => "2026-12-15T00:00:00Z" });
+    outbox.record({ merchantId:"fixture-shop", identity:"private-buyer", contextId:"private-dialog",
+      response_id:"private-reply", reply_seq:1, text_digest:"fixture", dispatch_class:"automatic", status:"unknown" });
+  };
+  emit(f.before);
+  emit(f.after);
+  const before = inventory(f.before), after = inventory(f.after);
+  const result = f.compare(false);
+  assert.equal(result.code, "STORE_DIALOGS_UNSETTLED");
+  assert.doesNotMatch(JSON.stringify(result), /private-|outbox|fixture-shop/);
+  assert.deepEqual(inventory(f.before), before);
+  assert.deepEqual(inventory(f.after), after);
+  assert.equal(f.status().history_check, "required");
+});
+
+test("buyer history requires distinct original reply IDs even when the two copies match", () => {
+  const f = historyFixture();
+  const reply = {response_id:"duplicate", status:"dispatched"};
+  for (const rows of [[{status:"dispatched"}], [reply,reply], [{...reply,status:"future"}]]) {
+    for (const root of [f.before, f.after])
+      putPublication(root, "a2a/reception-reply-outbox.json", JSON.stringify({version:1,records:rows}));
+    assert.equal(f.compare(false).code, "STORE_HISTORY_UNVERIFIED");
+    assert.equal(f.status().history_check, "required");
+  }
+});
+
+test("buyer history accepts settled replies and rejects an unfinished conversation write", () => {
+  const f = historyFixture();
+  for (const root of [f.before, f.after])
+    putPublication(root, "a2a/reception-reply-outbox.json", JSON.stringify({ version:1, records:[
+      {response_id:"r1", status:"dispatched"}, {response_id:"r2",status:"suppressed_unsent"}] }));
+  const busy = path.join(f.before, "..", "unfinished");
+  copyStoppedStore(f.after, busy);
+  putPublication(busy, "a2a/reception-conversations.json.tmp", "private");
+  assert.equal(f.compare(false, {}, busy).code, "STORE_DIALOGS_UNSETTLED");
+  assert.equal(f.compare(true).history_check, "matched");
+});
+
+function putPublication(root, relative, value) {
+  const file = path.join(root, relative);
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, value, { mode: 0o600 });
+}
+
+for (const [name, relative] of [
+  ["Excel batch", "excel-publications/" + "a".repeat(64) + ".json"],
+  ["listing preview", "listing-publication/drafts/example.json"],
+  ["per-SKU receipt", "listing-publication/receipts/example.receipts.json"],
+  ["visibility operation", "listing-operations/" + "f".repeat(64) + ".json"],
+]) {
+  test("upgrade compares the complete " + name + " without exporting contents", () => {
+    const f = historyFixture();
+    const prefix = "private-synthetic-".repeat(9000);
+    putPublication(f.before, relative, prefix + "1");
+    putPublication(f.after, relative, prefix + "2");
+    const before = inventory(f.before), after = inventory(f.after);
+    const result = f.compare(false);
+    assert.equal(result.code, "STORE_PUBLICATIONS_CHANGED");
+    assert.doesNotMatch(JSON.stringify(result), /private-synthetic|\.json|[a-f0-9]{64}/);
+    assert.deepEqual(inventory(f.before), before);
+    assert.deepEqual(inventory(f.after), after);
+    putPublication(f.after, relative, prefix + "1");
+    assert.equal(f.compare(true).history_scope, "business_devices_channels_publications_dialogs_v3");
+  });
+}
+
+test("empty publication directories are compatible but new records and links stop reconciliation", () => {
+  const f = historyFixture();
+  const receipts = path.join(f.after, "listing-publication", "receipts");
+  mkdirSync(receipts, { recursive: true, mode: 0o700 });
+  const file = path.join(receipts, "example.receipts.json");
+  writeFileSync(file, "{}", { mode: 0o600 });
+  assert.equal(f.compare(false).code, "STORE_PUBLICATIONS_CHANGED");
+  renameSync(file, path.join(f.dir, "removed-receipt"));
+  symlinkSync(path.join(f.dir, "removed-receipt"), file);
+  assert.equal(f.compare(false).code, "STORE_HISTORY_UNVERIFIED");
+  renameSync(file, path.join(f.dir, "removed-link"));
+  assert.equal(f.compare(true).status, "observed_complete");
+});
+
+test("lost Excel receipt blocks reconciliation even when products and orders match", () => {
+  const f = historyFixture();
+  const receipt = "excel-publications/receipts/" + "b".repeat(64) + ".json";
+  const value = JSON.stringify("a".repeat(64));
+  putPublication(f.before, receipt, value);
+  const result = f.compare(false);
+  assert.equal(result.code, "STORE_PUBLICATIONS_CHANGED");
+  assert.equal(f.status().history_check, "required");
+  assert.equal(f.reconcile({ running_digest: f.digest }, false).code, "STORE_HISTORY_REQUIRED");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  putPublication(f.after, receipt, value);
+  assert.equal(f.compare(true).status, "observed_complete");
+  assert.equal(f.status().history_scope, "business_devices_channels_publications_dialogs_v3");
 });
 
 test("history comparison cannot be dropped after a discrepancy, including across CLI restarts", () => {
@@ -404,6 +586,12 @@ test("history comparison cannot be dropped after a discrepancy, including across
   assert.deepEqual(inventory(f.after), original);
   const legacy = new DatabaseSync(path.join(f.workspace, ".kiwi-upgrades", "operations.sqlite"));
   try {
+    legacy.exec("UPDATE upgrade_check_scope SET scope='business_devices_channels_publications_v2'");
+    assert.equal(f.status().history_scope, "business_devices_channels_publications_v2");
+    legacy.exec("UPDATE upgrade_check_scope SET scope='business_devices_channels_v1'");
+    assert.equal(f.status().history_scope, "business_devices_channels_v1");
+    legacy.exec("UPDATE upgrade_check_scope SET scope='unknown_future_coverage'");
+    assert.equal(f.status().history_scope, "unrecorded");
     legacy.exec("ALTER TABLE upgrade_check_scope RENAME TO previous_scope");
     assert.equal(f.status().history_check, "matched");
     assert.equal(f.status().history_scope, "unrecorded");

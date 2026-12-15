@@ -2,6 +2,23 @@
 
 > **最新平台版本快照：**请先查看 [平台发布版本台账](platform-release-ledger.md)。下方表格与历史发布段落保留当时基线，不能当作当前 registry 或 WorkBuddy 实时状态。
 
+## 2026 年 12 月 15 日 · 商家 Buddy 组合交付
+
+组合内的商家应用改为离线预览。三个版本独立维护，[预览版本清单](../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/chat-delivery.json)记录配置预览 1.8.4-preview.3、专家套件 0.3.95 与商家技能 0.2.107。1.8.3 仅保留为场景源和 V8 历史对照。预览版本不指定平台审核序号，不改变 Kiwi、Catalog 或云端程序版本。
+
+本地构建入口使用新目录。示例中的路径由操作者替换。两个命令都不发起平台操作。
+
+```sh
+APP=integrations/hosts/workbuddy/kiwi-merchant-buddy/platform
+node "$APP/portfolio-chat.mjs" /private/tmp/kiwi-buddy-preview/workbuddy
+node "$APP/portfolio-chat.mjs" --check /private/tmp/kiwi-buddy-preview/workbuddy/kiwi-merchant-buddy-1.8.4-preview.3
+```
+
+- 组合目录含应用预览、场景和市场文案、文件清单、说明、五位专家、一个开店团队及独立技能。应用预览提供双语首页提示、默认模式和 30 个内联 SVG，场景按图标文件名对应。没有真实应用授权、私有宿主或正式导入文件。
+- 建索引前逐项核对应用、市场、脚本、卡片及归档摘要。旧 Buddy 配置、遗漏文件、额外导入文件、跨版本组合或专家与独立技能使用不同命令均停止构建。原有生产签名和人工审批条件不变。
+- 组合索引和离线预览检查均重新读取开通顾问及开店团队归档。经营脚本与独立技能匹配，核价脚本与源码匹配，同时复核清单中的两项摘要。
+- 单独下载离线预览时，解压至空目录，在对应该次构建的源码中用 `--check` 核对。完整组合还要验证清单和正式来源。不得用内部预览替换线上 Buddy，也不能把该包的验证结果当作真实托管凭证。
+
 ## 发布、部署与线上验收
 
 1. 按下文发布步骤完成签名候选校验、受保护环境审批、npm/PyPI 正式发布和 registry 字节核验。此时台账状态为 **已发布，待部署验收**。
@@ -36,11 +53,11 @@ node scripts/verify-release-acceptance.mjs --file "$POST_DEPLOY_RECEIPT"
 | `hermes-plugin-kiwi` | Hermes 仓库 `plugin.json` | GitHub 插件仓库 + Hermes 上游目录 | 仓库 tag v1.3.1（pin `@harrylabsj/kiwi@0.12.32`）；目录 pin 走单独 SHA-bump PR | 固定仓库 SHA、插件校验、新会话冒烟、上游目录 PR |
 | `kiwi-catalog-admin` | 私有仓库 `pyproject.toml` | 私有 Git tag，不发 PyPI | v0.2.0 已打 tag；生产部署待完成 | Catalog 0.5.x 兼容、Ruff/mypy/pytest、私有仓库 CI |
 | `workbuddy-procurement-expert` | 专家包 `.codebuddy-plugin/plugin.json` | WorkBuddy 专家审核 | 本地候选 1.1.0；平台最近记录 v1.0.0 | 打包校验、WorkBuddy 预览和平台审核 |
-| `workbuddy-merchant-app` | `buddy-app.config.json` | WorkBuddy App Builder | [1.8.3 导入文件](workbuddy-first-product.md)，已比对原应用并回读 V8 配置，审核进度见[平台台账](platform-release-ledger.md) | 应用级授权/回调、预览和平台审核 |
-| `workbuddy-merchant-connector` | `connector-meta.json` | WorkBuddy 连接器审核 | v1.3.0 候选包，含 8 个工具，尚未上传 | 专用测试账号、OAuth/MCP 预览和平台审核 |
+| `workbuddy-merchant-app` | `platform/chat-delivery.json` | WorkBuddy App Builder | [配置预览 1.8.4-preview.3](merchant-buddy/buddy-review-2026-12-15.md)，仅限离线核对。历史 V8 已驳回 | 核对原应用、图标、技能、专家及真实托管，单独审批 |
+| `workbuddy-merchant-connector` | `connector-meta.json` | WorkBuddy 连接器审核 | 本地 1.3.2 候选，8 个工具，原资产的 1.3.1 仅作历史对照，未上传新包 | 专用测试账号、OAuth/MCP 预览和平台审核 |
 | `workbuddy-kiwi-sourcing-connector` | WorkBuddy 平台现有资产 | WorkBuddy 连接器更新 | v1.0.0，资产 `oc_bd73f860e3e2b5d3` 已发布；本地没有源包，runtime pin 仍记为 Kiwi 0.8.0 | 先恢复可维护源码，验证升级兼容后再申请平台更新 |
 
-WorkBuddy 的状态依据本地平台核验记录，构建候选不代表已上传、审核通过或发布。Buddy 配置 JSON 是人工配置草稿，不是 WorkBuddy 官方导出文件。`kiwi-rfq-workbench` 是另一个尚未列入这十种产品的测试/工作台连接器，不随这份基线自动发布。
+WorkBuddy 的状态依据本地平台核验记录，构建候选不代表已上传、审核通过或发布。历史 Buddy 配置 JSON 仅供人工核对。当前组合交付上文所述的会话预览目录。`kiwi-rfq-workbench` 是另一个尚未列入这十种产品的测试/工作台连接器，不随这份基线自动发布。
 
 2026-09-29 组合发布落地：npm/PyPI 五个通道（Kiwi 0.12.0、merchant-cloud 0.12.0、DSH 插件 0.1.2、Catalog 0.5.2、shopping-cli 3.2.6）均已与各自 registry 对齐。其中 DSH 插件跳过 0.1.1 —— 该版本因 `package.json` 缺 `repository` 字段未通过 npm 的 sigstore provenance 校验（`422 Unprocessable Entity - Error verifying sigstore provenance bundle`），registry 未接受，故以 0.1.2 重新发布。新包走 OIDC 前，`package.json` 必须声明与 provenance 源仓库一致的 `repository.url`。
 
@@ -49,8 +66,8 @@ WorkBuddy 的状态依据本地平台核验记录，构建候选不代表已上�
 每次 Portfolio dry-run 构建都生成一个有签名和 SHA-256 清单的 release bundle，并在 `portfolio-release-index.json` 中逐一登记十一种产品的版本、渠道、审批状态、制品路径与摘要。除 npm/PyPI 制品外还包含 `portfolio.lock.json`（固定 Kiwi / Catalog / shopping-cli / 契约来源）及：
 
 - WorkBuddy 采购专家 ZIP；
-- WorkBuddy 商家连接器 ZIP；
-- WorkBuddy 商家 App 配置快照；
+- WorkBuddy 商家连接器 ZIP，按原资产、实际版本、目录中唯一候选和压缩包内三个文件逐项核对。
+- WorkBuddy 商家会话版预览目录，包含应用、专家和商家技能的独立版本与文件摘要。
 - 固定 SHA 的 Hermes 插件源码归档；
 - Catalog Admin 私有仓库的版本与 commit 引用；
 - 已发布但本地无源码的 Kiwi 采购询价连接器的平台版本和 runtime pin 状态；

@@ -70,7 +70,8 @@ function mountRuntimeUpgrade(sequence) {
     actions.appendChild(b);
   }
   function heldForStoreWork(code) {
-    return ["UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED",
+    return ["UPGRADE_DIALOG_PENDING", "UPGRADE_DIALOG_STATE_UNVERIFIED",
+      "UPGRADE_PUBLICATION_PENDING", "UPGRADE_PUBLICATION_STATE_UNVERIFIED",
       "UPGRADE_APPROVAL_PENDING", "UPGRADE_APPROVAL_STATE_UNVERIFIED",
       "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED", "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED"].includes(code);
   }
@@ -80,6 +81,8 @@ function mountRuntimeUpgrade(sequence) {
       bootstrap_required: "首次授权码无效，请向部署者核对。",
       account_mismatch: "当前 WorkBuddy 账号与本店绑定的账号不符。",
       binding_mismatch: "当前商家身份与已登记的升级授权不符。",
+      UPGRADE_DIALOG_PENDING: "买家消息仍在处理或回复结果未知，请核对原会话，勿重复发送。",
+      UPGRADE_DIALOG_STATE_UNVERIFIED: "无法核对买家会话记录，请保留原程序和回执，暂缓换版。",
       UPGRADE_PUBLICATION_PENDING: "商品预览尚有效，或有未办结的发布、上下架操作。请核对原批次结果，勿重复提交。仅预览可等到过期后再升级。",
       UPGRADE_PUBLICATION_STATE_UNVERIFIED: "无法核对原店商品发布记录，请保留原程序和原始回执，暂缓换版。",
       UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED: "目标程序不支持本店已启用的设备签名核验，请保留原程序。",
