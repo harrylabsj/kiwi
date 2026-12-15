@@ -1,6 +1,18 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署均为 2026-12-12（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-12-15（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+
+## 2026-12-15 kiwi 0.12.49 / Catalog 0.5.35 发布与生产部署
+
+- 发布：受保护 portfolio run [49446702027](https://github.com/harrylabsj/kiwi/actions/runs/49446702027)（`workflow_dispatch`，ref `6b42384ff4b479629b55ea1ba431feba936c2d7c`）成功；发布 npm `@harrylabsj/kiwi` 0.12.49、`@harrylabsj/kiwi-merchant-cloud` 0.12.49、PyPI `kiwi-catalog` 0.5.35 和 `@harrylabsj/kiwi-dsh-plugin` 0.1.6，`shopping-cli` 未选。registry 回读确认上述版本。
+- 部署（kiwi-hk，2026-12-15 11:00–11:03 北京时间，部署完成 03:05Z）：
+  - 部署前快照 `/home/kiwi-merchant-v2/backups/pre-0.12.49-final-20261215T030052Z.tgz`（data + config）；网关 oauth 备份 `/opt/kiwi-gateway/data/oauth-pre-0.12.49-20261215T030052Z.sqlite`；catalog 快照 `/opt/kiwi-catalog-backups/catalog-pre-0.5.35-20261215T030052Z.sqlite`（user_version 64，quick_check ok）。
+  - 运行时 `releases/kiwi-0.12.49-20261215T030052Z` 与工作台 `releases/kiwi-0.12.49-workbench-20261215T030052Z`（npm `@harrylabsj/kiwi@0.12.49`）；drop-in `10-kiwi-runtime-0.12.49.conf` / `10-kiwi-workbench-0.12.49.conf`，旧 0.12.47 配置改名 `.disabled-20261215T030052Z` 保留回滚。
+  - 网关 `/opt/kiwi-gateway/app` 由 0.12.49 tarball 解包并 `npm install --omit=dev` 后原子切换，旧版保留 `app.prev-20261215T030052Z`。
+  - Catalog 新增 `/opt/kiwi-catalog-0.5.35-admin-0.2.35`（PyPI 0.5.35 + 从源提交 621837b 构建的私有 admin 0.2.35 wheel），drop-in `9999999999999999999999999999999-package-0.5.35-admin-0.2.35.conf`；schema user_version 64 → 66，quick_check ok。私有 tag v0.2.35 尚未创建。
+  - shopping-api 3.2.13 未动。
+- 验证：五个服务 active；网关 `/health`、两个 OAuth metadata，Catalog `/health` 与 `/portal/dashboard`，`https://veyquo.com/merchant/`、Veyquo agent-card 均 200，`/a2a` 405（预期）；重启后各服务 error 级日志为空。
+- 部署后验收：从已发布的 npm 0.12.49 包运行 Veyquo `VQ-001` 2 个的签名非约束链路（search → catalog_card → quote → negotiation → preaccept → agreement_terms → agreement → handoff）全部通过，agreement `agreement-01a277ab-0d3c-736c-a2e6-d1b0ccf2c49c`；`verify-release-acceptance` 通过；未下单、未付款、未锁库存。
 
 ## 2026-12-15 · 商家会话版发行准备与提审
 
