@@ -20,6 +20,43 @@
 export const managedUpgradePanel = '<section class="card" id="runtime-upgrade"><h2>运行时升级</h2>' +
   '<p id="runtime-upgrade-status" role="status">正在读取升级状态…</p><div id="runtime-upgrade-actions" class="row"></div></section>';
 
+/** 部署配置导出：所有已配置实例可用（含未启用受管升级的实例），仅直接管理员可见。 */
+export const deploymentConfigExportPanel = '<section class="card" id="deployment-config-export"><h2>部署配置导出</h2>' +
+  '<p class="muted">导出 cloud.config.json 与 pilot/merchant.yaml 及独立摘要，用于在平台重新绑定的工作区升级原应用，无需原发布目录。导出不含凭据，操作记入审计。</p>' +
+  '<div class="row"><button type="button" class="act" id="deployment-config-export-button">导出部署配置</button></div>' +
+  '<p id="deployment-config-export-status" role="status"></p></section>';
+
+export const deploymentConfigExportClientScript = String.raw`
+function mountDeploymentConfigExport(sequence) {
+  var panel = $("deployment-config-export");
+  if (!panel) return;
+  var button = $("deployment-config-export-button"), status = $("deployment-config-export-status");
+  button.onclick = function () {
+    if (sequence !== viewSequence) return;
+    button.disabled = true;
+    status.textContent = "正在导出…";
+    refreshCsrf().then(function () {
+      return call("POST", "/deployment-config/export", {});
+    }).then(function (result) {
+      if (sequence !== viewSequence) return;
+      var blob = new Blob([JSON.stringify(result, null, 2) + "\n"], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement("a");
+      link.href = url;
+      link.download = "kiwi-deployment-config-" + String(result.digest).replace(/^sha256:/, "").slice(0, 12) + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      status.textContent = "已导出。独立摘要：" + result.digest + "。请将此文件保存在只有你自己可访问的位置。";
+    }).catch(function (error) {
+      if (sequence !== viewSequence) return;
+      status.textContent = "导出未完成：" + (error && error.message ? error.message : "请稍后重试或查询审计记录。");
+    }).finally(function () { button.disabled = false; });
+  };
+}
+`;
+
 export const managedUpgradeClientScript = (conversation = false) => String.raw`
 function mountRuntimeUpgrade(sequence) {
   var panel = $("runtime-upgrade");

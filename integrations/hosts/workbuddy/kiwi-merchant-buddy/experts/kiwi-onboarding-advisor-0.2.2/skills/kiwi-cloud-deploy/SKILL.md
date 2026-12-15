@@ -3,10 +3,10 @@ name: kiwi-cloud-deploy
 display_name: Kiwi 云端接待部署
 display_name_en: Kiwi Cloud Reception Deploy
 description: Deploy or in-place upgrade the Kiwi merchant reception runtime to the merchant's own WorkBuddy cloud app (resolve a release once and verify the locked package → back up and preserve identity → publish through capabilities explicitly present in the current WorkBuddy session → self-check → guide owner confirmation) with no-forgery rules. Use for 一键开通云端接待、升级云端接待服务、云端接待部署排障；不用于自有服务器部署。
-description_zh: 首次部署、升级已有商家或在换电脑后恢复已绑定的发布目录。核对当前账号和组织的原应用、验签制品、保留商家身份，并从原工作台核验结果。
-description_en: Deploy the merchant reception runtime to the merchant's own cloud app step by step, self-check, and guide the go-live confirmation.
+description_zh: 首次部署、升级已有商家或在换电脑后恢复已绑定的发布目录。升级默认走本店工作台的受管升级，不依赖原发布目录；核对当前账号和组织的原应用、验签制品、保留商家身份，并从原工作台核验结果。
+description_en: Deploy the merchant reception runtime to the merchant's own cloud app step by step, self-check, and guide the go-live confirmation. Upgrades default to the in-workbench managed path, which needs no original publish directory.
 category: 商业服务 > 软件/建站/技术开发
-version: 0.3.9
+version: 0.4.0
 author: harrylabsj
 ---
 
@@ -179,20 +179,24 @@ curl -sS <origin>/.well-known/agent-card.json
 
 ## 升级已有商家（同账号、可换电脑）
 
+**默认路径（0.4.0）：已启用后台升级的实例，一律走本店工作台的受管升级，不依赖原发布目录。** 原发布目录（含 `.wbapp_<appId>.genie` 绑定标记、本地备份、`.kiwi-upgrades/` 本地账本）归档、移动、丢失或换电脑都不影响该路径。平台发布渠道仅用于还没有后台升级入口的老实例首次接管，或必须走原生发布的场景。
+
+**身份信息不从旧会话目录获取。** 原应用 ID、origin 与更新权限来自当前账号及组织的 WorkBuddy 官方应用管理记录；当前运行版本与业务基线来自原域名商家工作台的运行状态；店名到 origin 的发现可借助 Kiwi Catalog 名片。不得在当前或旧会话目录里翻找 appId、绑定标记、升级记录或配置文件作为身份来源；会话目录里找不到这些信息时，转向上述平台、工作台与 Catalog 来源，而不是停止。
+
 **B 电脑没有 A 发布目录时，先打开本店工作台。** 从已登录的 Kiwi 商家后台点「打开本店工作台」，或由当前 WorkBuddy 账号及组织的官方应用管理进入原商家的域名。请店主在「服务状态 → 运行时升级」验证 A 安装时绑定的同一 WorkBuddy 账号，检查官方版本，再确认升级。绑定码、OAuth 回调、Cookie 或密钥只在店主自己的安全界面处理。工作台从原实例的持久状态取得制品和回执，B 无需复制源目录或绑定文件。提交结果不明时在原工作台查询。核对原域名、目标 Runtime、就绪项与既有业务。此路径更新 Kiwi 程序，WorkBuddy 原生发布修订独立记录。
 
-已发布的老实例若还没有后台升级入口，由原部署者在原应用渠道一次性安装支持该协议的版本和私有配置，并用 A 的 WorkBuddy 身份完成绑定。首次接管保留原配置、商家身份和数据目录。此前只有本机记录的旧应用，无法仅凭账号名、appId 或空目录接管。平台未提供所需的持久卷、私有 OAuth 配置、工具链或原生更新能力时，报告缺少的具体条件。
+已发布的老实例若还没有后台升级入口，由原部署者在原应用渠道一次性安装支持该协议的版本和私有配置，并用 A 的 WorkBuddy 身份完成绑定。首次接管保留原配置、商家身份和数据目录。原发布目录已丢失时，按[一次性接管清单](references/managed-runtime-upgrades.md)执行导出配置恢复与 `--adopted-config` 接管。此前只有本机记录的旧应用，无法仅凭账号名、appId 或空目录接管。平台未提供所需的持久卷、私有 OAuth 配置、工具链或原生更新能力时，报告缺少的具体条件。
 
-### 原发布渠道维护或首次接管
+### 原发布渠道维护或首次接管（兜底路径）
 
 发布前先核对原应用在当前工作区有独立的发布目录。遇到 `TARGET_DIRECTORY_CONFLICT`（多个应用指向同一目录或包含关系）或 `TARGET_BINDINGS_UNVERIFIED`（另一个原生标记无法核实），停止替换文件、恢复源文件和提交发布。请通过 WorkBuddy 应用管理核实原绑定，不要改写或删除标记，不要新建应用代替。已提交的原操作仍可用 `status` 和 `reconcile` 核对原回执。
 
 
-1. 从当前登录的 WorkBuddy 账号及组织的官方应用管理记录确认对目标应用有更新权限，取得选中应用的 appId 和不含查询串的 HTTPS origin。允许同账号在另一台电脑发起。多个同名商家并列显示已获准维护的店名和域名。只有人工选择入口时，由商家在平台自己的界面选择并继续。账号归属、更新权限和平台提交结果都须来自平台。Kiwi Catalog 可帮助已绑定商家找到工作台，升级无需重新注册、配对或发布名片。
+1. 从当前登录的 WorkBuddy 账号及组织的官方应用管理记录确认对目标应用有更新权限，取得选中应用的 appId 和不含查询串的 HTTPS origin。允许同账号在另一台电脑发起。多个同名商家并列显示已获准维护的店名和域名。只有人工选择入口时，由商家在平台自己的界面选择并继续。账号归属、更新权限和平台提交结果都须来自平台。Kiwi Catalog 可帮助已绑定商家找到工作台，升级无需重新注册、配对或发布名片。店铺经过 Catalog 会话开店时，可用 `GET /v1/accounts/store-openings/current`（店主本人 Catalog 会话）返回的 `installation` 只读投影交叉核对 app_id、runtime_origin、deployment_id 与 artifact_digest；投影与平台记录不符或缺失时停止核对，不凭名片快照推断当前运行版本。
 2. 从原应用卡打开平台实际绑定的**源工作区**。关联任务可能指向另一个源工作区。只读运行 `node <技能目录>/scripts/discover-target.mjs <本次源工作区> <已核验appId> <已核验origin>`。在源工作区内可省略第一个参数。可使用平台已恢复绑定的工作区，或从员工电脑进入商家已绑定的固定发布工作区。仅在该工作区能选中原应用、能完成原生确认时使用。目录缺失、为空、指向工作区外或域名不符时，返回「待恢复绑定」，引导「设置 → 数据管理 → 应用」及官方工作区恢复入口。不要让员工手输旧电脑路径、复制或改写绑定标记、扫描其他任务，也不要在空目录试发布。
 3. 从 B 接续固定工作区时，按[接续步骤](references/fallback-prompt.md)打开已经绑定的同一任务，先查最近的升级记录。只有首次发起时才锁定新制品。在原域名「商家工作台 → 服务状态 → 运行状态」读取 Runtime 和业务基线。用第 1 步取包流程的 `stage`/`verify`/`resume` 锁定目标版本、来源、SHA-512 和 `tree.aggregate`。固定工作区由执行端核验同一份制品。若原应用已在目标版本，先核对发布记录及就绪/数据状态，结束或转入待核验，不重复发布。版本、原域名、执行位置及原生确认对员工可见。
-4. 本机 `cloud.config.json` 和 `pilot/merchant.yaml` 必须是该商家的原文件。升级仅替换程序及现有的配套发行元数据，状态目录、商品源和商家身份沿用原配置。旧程序与这两份配置备份在发布目录旁。云端数据库、账本和商品源需另行核对恢复能力。涉及不兼容的数据变更时先验证可恢复快照并取得对应授权。
-5. 在已核验工作区运行下列命令。`--staged` 取本次验签成功的 `<sessionDirectory>/node_modules/@harrylabsj/kiwi-merchant-cloud`，版本和摘要取同一份验证回执。先 dry-run，继而执行同一命令去掉 `--dry-run`。已有商家不调用首次开通的 prepare。
+4. 本机 `cloud.config.json` 和 `pilot/merchant.yaml` 必须是该商家的原文件，或来自本店工作台「导出部署配置」的导出副本（含独立摘要）。升级仅替换程序及现有的配套发行元数据，状态目录、商品源和商家身份沿用原配置。旧程序与这两份配置备份在发布目录旁。云端数据库、账本和商品源需另行核对恢复能力。涉及不兼容的数据变更时先验证可恢复快照并取得对应授权。本机没有这两份文件时，不得从旧会话目录、聊天记录或不明备份中拼凑；已启用后台升级的实例直接改走受管升级。必须走平台渠道时，由店主在工作台导出部署配置，用下面的 `restore-export` 恢复到平台绑定的空目录；导出能力不可用或摘要不符时，保持「待恢复绑定」并如实报告缺少的条件。
+5. 在已核验工作区运行下列命令。`--staged` 取本次验签成功的 `<sessionDirectory>/node_modules/@harrylabsj/kiwi-merchant-cloud`，版本和摘要取同一份验证回执。先 dry-run，继而执行同一命令去掉 `--dry-run`。已有商家不调用首次开通的 prepare。**目录由 `restore-export` 恢复、本机没有旧程序时，增加 `--adopted-config`**：此时不比较本机程序版本，`--from-version` 仍以原店工作台读取的线上版本为准，防降级不变；dry-run 回执的 `local_program` 为 `absent`。普通原地升级不要加该标志。
 
 ```sh
 node <技能目录>/scripts/upgrade-in-place.mjs prepare \
@@ -201,7 +205,7 @@ node <技能目录>/scripts/upgrade-in-place.mjs prepare \
   --version <锁定目标版本> --artifact-sha256 <tree.aggregate> --dry-run
 ```
 
-6. `prepared` 表示本机已备妥，记下 `operation_id`。任务状态在源工作区私有的 `.kiwi-upgrades/`，位于上传目录之外。重复请求关联同一笔准备操作。用 `status --workspace … --app-id … --origin …` 查询。出现 `preparing` 或 `needs_recovery` 时先排除仍有准备进程，核对旧程序备份；确认本次尚未平台提交后可用 `restore-local --operation <id>` 加同一组目标参数恢复本机程序。该命令不回退线上实例。
+6. `prepared` 表示本机已备妥，记下 `operation_id`。任务状态在源工作区私有的 `.kiwi-upgrades/`，位于上传目录之外；它只是本机操作投影，权威记录以云实例持久状态与平台发布记录为准，该目录丢失不影响已提交操作的对账。重复请求关联同一笔准备操作。用 `status --workspace … --app-id … --origin …` 查询。出现 `preparing` 或 `needs_recovery` 时先排除仍有准备进程，核对旧程序备份；确认本次尚未平台提交后可用 `restore-local --operation <id>` 加同一组目标参数恢复本机程序。该命令不回退线上实例。
 
 ### 备份及恢复已经绑定的空发布目录
 
@@ -213,6 +217,16 @@ node <技能目录>/scripts/recover-source.mjs restore <本次源工作区> <已
 ```
 
 恢复入口仅接收平台已绑定、位于选定工作区且目前为空的发布目录。它核对 appId、域名、版本、备份摘要和复制结果，再原子替换空目录。目录不空时保全现有文件。平台绑定丢失或仍指向工作区外时，先走官方恢复或回固定工作区。恢复后重新运行目标发现和正常升级预检。发布目录备份不包含云端运行数据。
+
+### 用工作台导出配置恢复（无原发布目录）
+
+原发布目录丢失且本机没有源文件备份时，店主在原店工作台「服务状态 → 部署配置导出」导出 `cloud.config.json` 与 `pilot/merchant.yaml` 及独立摘要（导出不含凭据，操作记入审计）。在平台**重新绑定的全新空目录**上执行：
+
+```sh
+node <技能目录>/scripts/recover-source.mjs restore-export <本次源工作区> <已核验appId> <原origin> <导出文件.json> <独立保存的digest>
+```
+
+导出文件逐文件复核 SHA-256 与组合摘要，并核对 `public_origin` 等于原 origin；摘要不符、身份不符或目录非空时停止。恢复只写入这两份配置，程序仍由验签包提供；随后按「原发布渠道维护」流程执行，prepare 加 `--adopted-config`。导出文件与独立摘要分开放置，只由店主本人保管；它不是授权凭证，不能替代平台更新权限与工作台身份核验。
 
 ### 更新原应用与结果对账
 
@@ -264,3 +278,4 @@ node <技能目录>/scripts/recover-source.mjs restore <本次源工作区> <已
 11. 把"域名没变"或"应用 ID 没变"当数据保留证据 → 数据保留要看 `readyz` 的 identity/storage/products 三项语义，商品与账本仍须商家本人在工作台核对。
 12. 安装超时后"清理并重建临时取包目录"再试 → 删掉的是唯一的 `npm-cache`，慢网下让重试从零开始；应保留目录并用 `resume` 续装，不得已要删也须商家明确同意。
 13. 遇到 WorkBuddy 的「批量删除 1949 项」拦截就换成别的删除方式绕开 → 不要绕开平台确认；先核对目标路径与备份是否就绪，再让商家本人（或经其授权的操作者）确认。
+14. 升级时在旧会话目录里翻找 appId、绑定标记、升级记录或原配置 → 这些身份信息的权威来源是平台应用管理记录、原店工作台和 Kiwi Catalog，不是任何会话目录；找不到本地文件时转向上述来源，已启用后台升级的实例直接走受管升级，不依赖原发布目录。

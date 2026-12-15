@@ -131,7 +131,7 @@ export function targetGuidance(code) {
     return "请从 WorkBuddy 应用管理核对原应用的独立发布目录。不要删除或改写绑定标记，不要另建应用。";
   }
   if (code === "TARGET_CONFIG_UNAVAILABLE" || code === "TARGET_VERSION_UNAVAILABLE") {
-    return "在官方应用管理核对本次源工作区。如果平台绑定仍在且发布目录为空，可用本店的受控源文件备份及独立保存的摘要执行 recover-source.mjs restore，再重新核对。";
+    return "在官方应用管理核对本次源工作区。如果平台绑定仍在且发布目录为空，可用本店的受控源文件备份及独立保存的摘要执行 recover-source.mjs restore，或用本店工作台导出的部署配置及独立摘要执行 recover-source.mjs restore-export，再重新核对。导出配置恢复后本机没有旧程序，prepare 需加 --adopted-config，线上版本仍以原店工作台为准。";
   }
   if (code === "TARGET_ORIGIN_MISMATCH" || code === "TARGET_MARKER_MISMATCH") {
     return "在当前账号及组织的官方应用列表重新选择原商家，核对应用 ID 和原域名。";

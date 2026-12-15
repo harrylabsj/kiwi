@@ -32,7 +32,7 @@ const advisorVersion = bundleManifest.assets
   })[0];
 assert.ok(advisorVersion, "No candidate onboarding advisor is declared");
 const assets = [
-  ["skill", "os_1ea25f81ce98fea3", "0.3.9", "kiwi-cloud-deploy"],
+  ["skill", "os_1ea25f81ce98fea3", "0.4.0", "kiwi-cloud-deploy"],
   ["advisor", "oe_eee5ab6349f00203", advisorVersion, "kiwi-onboarding-advisor/skills/kiwi-cloud-deploy"],
   ["team", "oe_a1da12ace3d9c62c", "0.1.6", "kiwi-launch-team/skills/kiwi-cloud-deploy"],
 ];
@@ -131,6 +131,47 @@ test("empty directory, missing binding, migrated absolute path and legacy calls 
   write(fresh, "." + id + ".genie", "appId: " + id + "\nlocalDir: " + f.live + "\n");
   assert.equal(run([fresh, id, origin], false, "discover-target").code, "TARGET_PATH_OUTSIDE_WORKSPACE");
   assert.equal(run([f.workspace, id, "https://other.app.workbuddy.host"], false, "discover-target").code, "TARGET_ORIGIN_MISMATCH");
+});
+
+test("restores a workbench config export into a bound empty directory and adopts it for upgrade", () => {
+  const f = fixture();
+  const hashText = value => "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
+  const configText = readFileSync(path.join(f.live, "cloud.config.json"), "utf8");
+  const profileText = readFileSync(path.join(f.live, "pilot/merchant.yaml"), "utf8");
+  const files = [
+    { path: "cloud.config.json", content: configText, sha256: hashText(configText) },
+    { path: "pilot/merchant.yaml", content: profileText, sha256: hashText(profileText) },
+  ];
+  const digest = hashText(JSON.stringify(files.map(file => ({ path: file.path, sha256: file.sha256 }))));
+  const exported = path.join(f.dir, "export.json");
+  write(f.dir, "export.json", { format: "kiwi-deployment-config-export/1", files, digest });
+  // The original publish directory is gone; only the platform binding remains.
+  rmSync(f.live, { recursive: true });
+  mkdirSync(f.live);
+  assert.equal(run(["restore-export", f.workspace, id, origin, exported, "sha256:" + "0".repeat(64)], false, "recover-source").code, "EXPORT_DIGEST_MISMATCH");
+  assert.equal(run(["restore-export", f.workspace, id, "https://other.app.workbuddy.host", exported, digest], false, "recover-source").code, "EXPORT_IDENTITY_MISMATCH");
+  const tampered = JSON.parse(readFileSync(exported, "utf8"));
+  tampered.files[0].content = tampered.files[0].content.replace(origin, "https://evil.app.workbuddy.host");
+  write(f.dir, "tampered.json", tampered);
+  assert.equal(run(["restore-export", f.workspace, id, origin, path.join(f.dir, "tampered.json"), digest], false, "recover-source").code, "EXPORT_INVALID");
+  const restore = run(["restore-export", f.workspace, id, origin, exported, digest], true, "recover-source");
+  assert.equal(restore.status, "export_restored");
+  assert.equal(readFileSync(path.join(f.live, "cloud.config.json"), "utf8"), configText);
+  assert.equal(readFileSync(path.join(f.live, "pilot/merchant.yaml"), "utf8"), profileText);
+  assert.equal(run(["restore-export", f.workspace, id, origin, exported, digest], false, "recover-source").code, "RESTORE_REQUIRES_EMPTY_DIRECTORY");
+  // Without a previous local program the ordinary prepare still refuses; the
+  // adopted path pins the online version from the workbench and keeps identity.
+  assert.equal(run(f.prep, false).code, "TARGET_VERSION_UNAVAILABLE");
+  const dry = run([...f.prep, "--adopted-config", "--dry-run"]);
+  assert.equal(dry.status, "dry_run");
+  assert.equal(dry.local_program, "absent");
+  const row = run([...f.prep, "--adopted-config"]);
+  assert.equal(row.status, "prepared");
+  assert.equal(readFileSync(path.join(f.live, "cloud.config.json"), "utf8"), configText);
+  assert.equal(readFileSync(path.join(f.live, "pilot/merchant.yaml"), "utf8"), profileText);
+  assert.equal(JSON.parse(readFileSync(path.join(f.live, "package.json"))).version, "0.12.43");
+  assert.match(readFileSync(path.join(f.live, "app/main.js"), "utf8"), /0\.12\.43/);
+  assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage]).status, "submission_reserved");
 });
 
 test("verifies the pinned program, repairs old distribution metadata and restores the full previous file set", () => {

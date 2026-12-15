@@ -98,6 +98,7 @@ import {
 } from "../../merchant/application/service.js";
 import { managementRequestDigest, MerchantManagementOperationStore } from "./operation-store.js";
 import { handleManagedUpgrade, managedUpgradeAvailable, type MerchantManagedUpgrade } from "./managed-upgrade.js";
+import { handleDeploymentConfigExport, type DeploymentConfigExportAudit } from "./config-export.js";
 import type { MutableServiceState } from "./service-state.js";
 import { OnboardingStore } from "../../cloud/onboarding/store.js";
 import { readEnrollmentStore } from "../../cloud/binding/enrollment-challenge.js";
@@ -276,6 +277,12 @@ export interface MerchantManagementApiOptions {
   /** 管理会话存储（与 /admin 同源：kiwi_admin cookie）。 */
   sessions: MerchantAdminSessions;
   managedUpgrade?: MerchantManagedUpgrade;
+  /** 工作台「导出部署配置」：仅直接管理员可导出，审计不含文件内容。 */
+  deploymentConfigExport?: {
+    artifactRoot: string;
+    ownerActorId: string;
+    audit?: (entry: DeploymentConfigExportAudit) => void;
+  };
   /** 允许的写请求 Origin（精确匹配，含 scheme；请求未带 Origin 时仅 CSRF 防护）。 */
   allowedOrigins?: readonly string[];
   alipayCollection?: AlipayCollectionStore;
@@ -732,6 +739,18 @@ export function createMerchantManagementApiHandler(
             merchantId: options.merchantId,
             allowedOrigins: options.allowedOrigins,
             req, res, url, requestId,
+            authenticate: () => requireActor(req),
+            writeGuards: (sessionId) => assertWriteGuards(req, sessionId),
+            readBody: () => readJsonBody(req, 4096),
+          });
+          return;
+        }
+        if (rest === "/deployment-config/export") {
+          await handleDeploymentConfigExport({
+            feature: options.deploymentConfigExport,
+            merchantId: options.merchantId,
+            allowedOrigins: options.allowedOrigins,
+            req, res, requestId,
             authenticate: () => requireActor(req),
             writeGuards: (sessionId) => assertWriteGuards(req, sessionId),
             readBody: () => readJsonBody(req, 4096),
@@ -1304,6 +1323,10 @@ export function createMerchantManagementApiHandler(
         merchant_name_editable: options.merchantDisplayName !== undefined && auth.ctx.role === "owner",
         ...(managedUpgradeAvailable(options.managedUpgrade, options.merchantId, options.allowedOrigins, auth.ctx)
           ? { runtime_upgrade_available: true }
+          : {}),
+        ...(options.deploymentConfigExport !== undefined &&
+          isDirectMerchantOwner(auth.ctx, options.deploymentConfigExport.ownerActorId)
+          ? { deployment_export_available: true }
           : {}),
       }, { "x-request-id": requestId });
       return;

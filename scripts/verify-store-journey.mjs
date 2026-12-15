@@ -2899,6 +2899,9 @@ async function run() {
       buyer_verified:true,receipt_retained:true,installed_runtime:installedReport,...counts()}));
     return;
   }
+  if (process.argv.includes("--lost-publish-directory")) {
+    assert.ok(process.argv.includes("--managed-failover"), "--lost-publish-directory requires --managed-failover");
+  }
   if (process.argv.includes("--managed-failover")) {
     assert.ok(managed && installedRuntime && installedReport && inline);
     const {verifyManagedStore}=await import("./fixtures/managed-store.mjs");
@@ -2917,10 +2920,17 @@ async function run() {
       return reply;
     };
     await stop();
-    const managedStore=await verifyManagedStore({base,port,artifact,state,ownerCookie,opening,origin,
+    let managedArtifact = artifact, adoption;
+    if (process.argv.includes("--lost-publish-directory")) {
+      // M5 串联演练：原发布目录丢失 → 导出配置接管（路径 B）→ 后续受管升级（路径 A）。
+      const {adoptLostPublishDirectory}=await import("./fixtures/lost-publish-directory.mjs");
+      adoption=await adoptLostPublishDirectory({artifact,origin,appId:opening.app_id});
+      managedArtifact=adoption.directory;
+    }
+    const managedStore=await verifyManagedStore({base,port,artifact:managedArtifact,state,ownerCookie,opening,origin,
       ownerAccount,local,transport,assertConversationEntry,verifyOriginalEndpoint,verifyBuyer,
       counts,desktopRead,sku:table.products[0].sku});
-    console.log(JSON.stringify({result:"PASS",managed_store:managedStore,installed_runtime:installedReport,
+    console.log(JSON.stringify({result:"PASS",...(adoption?{lost_publish_directory:adoption.evidence}:{}),managed_store:managedStore,installed_runtime:installedReport,
       ...counts(),protected_reviews:reviewCount,entry_checks:entryChecks}));
     return;
   }

@@ -50,6 +50,47 @@ function fingerprint(root) {
 
 const backupDigest = record => hash(JSON.stringify([schema, record.app_id, record.origin, record.version, record.tree]));
 
+// Workbench "export deployment config" payload (kiwi-deployment-config-export/1).
+// Restores only the two identity files into a platform-bound empty directory;
+// the program still comes from the verified staged package. No binding is created.
+const exportSchema = "kiwi-deployment-config-export/1";
+const exportPaths = ["cloud.config.json", "pilot/merchant.yaml"];
+const exportHash = value => "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
+const exportDigest = files => exportHash(JSON.stringify(files.map(file => ({ path: file.path, sha256: file.sha256 }))));
+
+function restoreExport(scope, location, expectedDigest) {
+  const target = resolveBoundDirectory(scope);
+  if (!lstatSync(location).isFile()) throw new Error("EXPORT_INVALID");
+  const file = path.join(realpathSync(location));
+  if (inside(target.local_dir, file) || inside(file, target.local_dir)) throw new Error("BACKUP_DIRECTORY_OVERLAP");
+  let doc;
+  try { doc = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error("EXPORT_INVALID"); }
+  const files = doc?.files;
+  if (doc?.format !== exportSchema || !Array.isArray(files) || files.length !== exportPaths.length ||
+      files.some((entry, index) => entry?.path !== exportPaths[index] || typeof entry?.content !== "string" ||
+        exportHash(entry.content) !== entry?.sha256)) throw new Error("EXPORT_INVALID");
+  if (doc.digest !== exportDigest(files) || doc.digest !== expectedDigest) throw new Error("EXPORT_DIGEST_MISMATCH");
+  let config;
+  try { config = JSON.parse(files[0].content); } catch { throw new Error("EXPORT_INVALID"); }
+  if (String(config?.public_origin).replace(/\/$/, "") !== target.origin) throw new Error("EXPORT_IDENTITY_MISMATCH");
+  if (readdirSync(target.local_dir).length) throw new Error("RESTORE_REQUIRES_EMPTY_DIRECTORY");
+  const temp = mkdtempSync(path.join(path.dirname(target.local_dir), ".kiwi-export-restore-"));
+  try {
+    const staged = path.join(temp, "config");
+    for (const entry of files) {
+      const dest = path.join(staged, entry.path);
+      mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+      writeFileSync(dest, entry.content, { mode: 0o600, flag: "wx" });
+      if (exportHash(readFileSync(dest, "utf8")) !== entry.sha256) throw new Error("EXPORT_CHANGED_DURING_RESTORE");
+    }
+    const current = resolveBoundDirectory(scope);
+    if (current.local_dir !== target.local_dir || readdirSync(target.local_dir).length) throw new Error("RESTORE_TARGET_CHANGED");
+    renameSync(staged, target.local_dir);
+    return { status: "export_restored", files: files.length, digest: expectedDigest, origin: target.origin };
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+
 function checkSource(root, origin, version) {
   const read = name => {
     const file = path.join(root, name);
@@ -63,11 +104,12 @@ function checkSource(root, origin, version) {
 
 function run(args) {
   const [action, workspace, appId, origin, location, expectedDigest] = args;
-  if (!["save", "restore"].includes(action) || args.length !== (action === "save" ? 5 : 6) ||
-      !path.isAbsolute(location) || (action === "restore" && !/^sha256:[a-f0-9]{64}$/.test(expectedDigest))) {
+  if (!["save", "restore", "restore-export"].includes(action) || args.length !== (action === "save" ? 5 : 6) ||
+      !path.isAbsolute(location) || (action !== "save" && !/^sha256:[a-f0-9]{64}$/.test(expectedDigest))) {
     throw new Error("BACKUP_ARGUMENT_INVALID");
   }
   const scope = { workspace, appId, origin };
+  if (action === "restore-export") return restoreExport(scope, location, expectedDigest);
   const target = action === "save" ? resolveUpgradeTarget(scope) : resolveBoundDirectory(scope);
   const backup = path.join(realpathSync(path.dirname(location)), path.basename(location));
   if (inside(target.local_dir, backup) || inside(backup, target.local_dir)) throw new Error("BACKUP_DIRECTORY_OVERLAP");

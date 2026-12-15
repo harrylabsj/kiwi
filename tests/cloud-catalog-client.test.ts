@@ -851,3 +851,65 @@ it("开店结果只查询本设备原申请，拒绝旧回执、含额外字段�
   }
   expect(calls).toHaveLength(5);
 });
+
+describe("readStoreOpeningInstallation（升级交叉核对只读投影）", () => {
+  const installation = {
+    app_id: "wbapp_demo",
+    runtime_origin: "https://shop.app.workbuddy.host",
+    deployment_id: "dep_1",
+    generation: 2,
+    service_epoch: 1,
+    artifact_digest: "sha256:" + "a".repeat(64),
+  };
+  const deploymentRef = "sha256:" + "b".repeat(64);
+
+  it("返回已发布安装回执的只读字段，cookie 仅经请求头发送", async () => {
+    const { fetchImpl, calls } = mockFetch(({ url, method, headers }) => {
+      expect(url).toBe(CATALOG + "/v1/accounts/store-openings/current");
+      expect(method).toBe("GET");
+      expect(headers.cookie).toBe("catalog_session=owner");
+      expect(headers["x-kiwi-binding-jws"]).toBeUndefined();
+      return {
+        status: 200,
+        json: { status: "published", deployment_ref: deploymentRef, installation, signature: "hidden" },
+      };
+    });
+    const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl });
+    const view = await client.readStoreOpeningInstallation("catalog_session=owner");
+    expect(view).toEqual({ status: "published", deploymentRef, installation });
+    expect(JSON.stringify(view)).not.toContain("hidden");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("未发布时只回状态；原单不存在返回 null；可指定申请编号", async () => {
+    const { fetchImpl } = mockFetch(({ url }) =>
+      url.endsWith("/missing")
+        ? { status: 404 }
+        : { status: 200, json: { status: "awaiting_consent" } });
+    const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl });
+    expect(await client.readStoreOpeningInstallation("cookie")).toEqual({ status: "awaiting_consent" });
+    expect(await client.readStoreOpeningInstallation("cookie", "missing")).toBeNull();
+  });
+
+  it("投影缺半或字段非法时拒绝，不替调用方猜测", async () => {
+    for (const json of [
+      { status: "published", deployment_ref: deploymentRef },
+      { status: "published", installation },
+      { status: "published", deployment_ref: "not-a-digest", installation },
+      { status: "published", deployment_ref: deploymentRef, installation: { ...installation, app_id: "bad id" } },
+      { status: "published", deployment_ref: deploymentRef, installation: { ...installation, generation: 0 } },
+    ]) {
+      const { fetchImpl } = mockFetch(() => ({ status: 200, json }));
+      const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl });
+      await expect(client.readStoreOpeningInstallation("cookie")).rejects.toThrowError(CatalogClientError);
+    }
+  });
+
+  it("cookie 或申请编号非法时拒绝且不发请求", async () => {
+    const { fetchImpl, calls } = mockFetch(() => ({ status: 200, json: {} }));
+    const client = new CatalogClient({ baseUrl: CATALOG, fetchImpl });
+    await expect(client.readStoreOpeningInstallation("bad\r\ncookie")).rejects.toThrowError(CatalogClientError);
+    await expect(client.readStoreOpeningInstallation("cookie", "../escape")).rejects.toThrowError(CatalogClientError);
+    expect(calls).toHaveLength(0);
+  });
+});

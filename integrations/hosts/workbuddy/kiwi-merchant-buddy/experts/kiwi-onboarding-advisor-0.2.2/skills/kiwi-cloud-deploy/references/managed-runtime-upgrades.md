@@ -27,6 +27,20 @@ node app/cloud/managed-upgrade/provision.js \
 
 配置工具把可供运行时加载的凭据保存到 `<data_dir>/managed-upgrade/workbuddy-oauth.json`。如工作台已经启动，重新加载原有启动配置。店主在 A 的原工作台输入首次绑定码，在官方页面选择将来要在 B 使用的 WorkBuddy 账号。首次绑定完成后，同一商家仅接受该注册客户端下已绑定的账号。授权码、Cookie、客户端密钥及首次绑定码由用户在其私有环境处理。
 
+## 原发布目录丢失时的一次性接管（0.4.0）
+
+原发布目录归档、移动、丢失或换电脑后，按以下清单把存量实例接入受管升级。接管全程不从旧会话目录取任何身份文件。
+
+1. **身份核对**。从当前账号及组织的 WorkBuddy 官方应用管理记录取得 appId、origin 与更新权限。店铺经过 Catalog 会话开店时，用 `GET /v1/accounts/store-openings/current` 的 `installation` 只读投影交叉核对；不符即停止。
+2. **导出配置**。店主在原店工作台「服务状态 → 部署配置导出」取得 `cloud.config.json` 与 `pilot/merchant.yaml` 及独立摘要。导出不含凭据，操作记入审计；导出文件与摘要由店主本人分开保管。
+3. **平台重新绑定**。经平台官方恢复入口，在**全新空目录**由平台创建 `.wbapp_<appId>.genie` 绑定。目录是新的，绑定只能由平台给出；不复制、不改写旧标记。
+4. **恢复配置**。`recover-source.mjs restore-export <工作区> <appId> <origin> <导出文件.json> <独立digest>`，逐文件与组合摘要复核后原子写入两份配置。
+5. **接管升级**。用第 1 步取包流程锁定首个包含受管协议的正式版本，`upgrade-in-place.mjs prepare` 加 `--adopted-config`（本机无旧程序，`--from-version` 以原店工作台线上版本为准），随后 `claim-publish` 与平台原生确认。保留原 appId、HTTPS 域名、profile、商品源、`data_dir` 及原管理员凭据。
+6. **启用受管升级**。按上文「原部署者首次开通」设置 `KIWI_CLOUD_MANAGED_UPGRADES=1`、注册 WorkBuddy 客户端并完成 OAuth 首次绑定（私有配置仍不进发布目录）。
+7. **核对并切换默认路径**。在原工作台读取 Runtime、`/livez`、`/readyz`、原有 SKU 与账本，确认身份和业务保留。此后该店一切升级只走「服务状态 → 运行时升级」，不再需要任何本地发布目录。
+
+演练：`node scripts/verify-store-journey.mjs --catalog-center --preflight --named-worksheet --inline-receipt --recovery-proof --restart --lost-deployment --installed-runtime --managed-failover --lost-publish-directory`。该场景在隔离店铺上删除原发布目录的本地副本来源，经导出配置接管到下一版本，再完成一次受管升级并核对原店业务。
+
 ## 运行与恢复
 
 - 服务端固定从官方 registry 取版本、校验 tarball SHA-512、Sigstore 签名及 GitHub 发布工作流的来源提交。按签名包内的部署锁安装、检查并封存执行文件。仅接受相同受管协议与存储兼容代际的正式包，普通升级拒绝降级。客户端只提交检查操作或已准备的操作号。

@@ -93,7 +93,7 @@ export function reservePreparation(db, target, pin, layout, kept) {
       }
       return { row: prior, fresh: false };
     }
-    if (target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
+    if (target.version !== undefined && target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
     if (pin.from === pin.to) throw new Error("CHECK_ALREADY_INSTALLED_VERSION");
     const id = randomUUID();
     const backup = target.local_dir + "-" + id + "-backup";

@@ -1660,6 +1660,14 @@ export async function bootstrapCloudRuntime(
     merchantApiHandler = createMerchantManagementApiHandler({
       ...(upgradeClient && upgradeIdentity
         ? { managedUpgrade: { ownerActorId: profile.agent_id, identity: upgradeIdentity, client: upgradeClient } } : {}),
+      deploymentConfigExport: {
+        artifactRoot: config.artifactRoot,
+        ownerActorId: profile.agent_id,
+        audit: (entry) => {
+          // 审计只含摘要与主体，不含导出文件内容。
+          log(`[kiwi-cloud] 部署配置导出 audit=${JSON.stringify(entry)}\n`);
+        },
+      },
       ...(weixinChannel !== undefined ? { weixinChannel } : {}),
       merchantId: profile.owner_id,
       merchantName: profile.name ?? MERCHANT_DISPLAY_NAME_PLACEHOLDER,

@@ -1359,6 +1359,78 @@ export class CatalogClient {
     return projectBuyerAccess(response);
   }
 
+  /**
+   * Read-only installation projection for upgrade cross-checks (path B step 1).
+   * Cookie-only owner channel; the cookie comes from the merchant's own Catalog
+   * session and is never logged. The projection grants no permission: platform
+   * application records remain the authority for appId and update permission.
+   */
+  async readStoreOpeningInstallation(
+    cookie: string,
+    openingId = "current",
+  ): Promise<{
+    status: string;
+    deploymentRef?: string;
+    installation?: {
+      app_id: string;
+      runtime_origin: string;
+      deployment_id: string;
+      generation: number;
+      service_epoch: number;
+      artifact_digest: string;
+    };
+  } | null> {
+    if (typeof cookie !== "string" || cookie.trim() === "" || /[\r\n]/.test(cookie)) {
+      throw new CatalogClientError("INVALID_INPUT", "店主 Catalog 会话 cookie 无效");
+    }
+    if (!/^[A-Za-z0-9_-]{1,96}$/.test(openingId)) {
+      throw new CatalogClientError("INVALID_INPUT", "opening_id 无效");
+    }
+    const path = `/v1/accounts/store-openings/${openingId}`;
+    const { status, json } = await this.request("GET", path, { headers: { cookie } });
+    if (status === 404) return null;
+    const view = recordOrEmpty(json);
+    if (typeof view["status"] !== "string" || view["status"] === "") {
+      throw new CatalogClientError("RESPONSE_INVALID", "开店申请视图缺少状态");
+    }
+    if (view["deployment_ref"] === undefined && view["installation"] === undefined) {
+      return { status: view["status"] };
+    }
+    const deploymentRef = view["deployment_ref"];
+    if (typeof deploymentRef !== "string" || !/^sha256:[0-9a-f]{64}$/.test(deploymentRef)) {
+      throw new CatalogClientError("RESPONSE_INVALID", "安装回执 deployment_ref 无效");
+    }
+    const installation = recordOrEmpty(view["installation"]);
+    const appId = installation["app_id"];
+    const runtimeOrigin = installation["runtime_origin"];
+    const deploymentId = installation["deployment_id"];
+    const generation = installation["generation"];
+    const serviceEpoch = installation["service_epoch"];
+    const artifactDigest = installation["artifact_digest"];
+    if (
+      typeof appId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(appId) ||
+      typeof runtimeOrigin !== "string" || requireHttpsUrl(runtimeOrigin, "runtime_origin") !== runtimeOrigin ||
+      typeof deploymentId !== "string" || deploymentId === "" || deploymentId.length > 160 ||
+      !Number.isInteger(generation) || (generation as number) < 1 ||
+      !Number.isInteger(serviceEpoch) || (serviceEpoch as number) < 1 ||
+      typeof artifactDigest !== "string" || artifactDigest === "" || artifactDigest.length > 160
+    ) {
+      throw new CatalogClientError("RESPONSE_INVALID", "安装回执只读投影字段无效");
+    }
+    return {
+      status: view["status"],
+      deploymentRef,
+      installation: {
+        app_id: appId,
+        runtime_origin: runtimeOrigin,
+        deployment_id: deploymentId,
+        generation: generation as number,
+        service_epoch: serviceEpoch as number,
+        artifact_digest: artifactDigest,
+      },
+    };
+  }
+
   /** Read the account associated with the active binding; never use public claims for this. */
   async readBoundAccount(context: RuntimeAccessContext, identity: RuntimeSigningIdentity): Promise<string | null> {
     const agentId = this.requireAgentId(context.agentId);

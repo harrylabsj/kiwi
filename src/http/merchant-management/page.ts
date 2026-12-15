@@ -27,7 +27,7 @@
  * 适用于本页（壳内嵌确认流程的中间态不留缓存）。
  */
 
-import { collectionControls, collectionView, managedUpgradeClientScript, managedUpgradePanel, weixinControls, weixinView } from "./owner-controls.js";
+import { collectionControls, collectionView, deploymentConfigExportClientScript, deploymentConfigExportPanel, managedUpgradeClientScript, managedUpgradePanel, weixinControls, weixinView } from "./owner-controls.js";
 import type { PublicProductField } from "../../commerce/data-source.js";
 
 // Kept inline so the browser artifact stays self-contained.
@@ -1347,6 +1347,7 @@ function send(method, path, body, apiBase, again) {
   });
 }
 ${managedUpgradeClientScript()}
+${deploymentConfigExportClientScript}
 ${shopDeskScript}
 ${firstProductScript}
 function showLogin() {
@@ -2404,7 +2405,7 @@ ${collectionView}
           html += '<p class="muted">恢复接待需要 owner 角色。</p>';
         }
       }
-      return appendCatalogSetup(html + "</div>" + (s.runtime_upgrade_available ? ${JSON.stringify(managedUpgradePanel)} : ""));
+      return appendCatalogSetup(html + "</div>" + (s.runtime_upgrade_available ? ${JSON.stringify(managedUpgradePanel)} : "") + (s.deployment_export_available ? ${JSON.stringify(deploymentConfigExportPanel)} : ""));
     });
   },
   products: function (task) {
@@ -3413,6 +3414,7 @@ function refresh(task) {
       bindMerchantDisplayName(sequence);
       if (ownerDesk()) mountManager(sequence,managerRuntime);
       if (html.indexOf('id="runtime-upgrade"') >= 0) mountRuntimeUpgrade(sequence);
+      if (html.indexOf('id="deployment-config-export"') >= 0) mountDeploymentConfigExport(sequence);
     }
     if (current === "status" && CATALOG_CONNECT && ROLE === "owner") {
       if (catalogConnectionState && waitingForCatalogConfirmation(catalogConnectionState)) showCatalogPairing(sequence);

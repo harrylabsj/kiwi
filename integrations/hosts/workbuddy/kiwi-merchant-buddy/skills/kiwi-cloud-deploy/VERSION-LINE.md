@@ -1,4 +1,4 @@
-# kiwi-cloud-deploy 版本线（2026-11-14）
+# kiwi-cloud-deploy 版本线（2026-12-15）
 
 本目录有多个来源，容易混淆；发布前先确认自己在改哪一条线。
 
@@ -8,6 +8,7 @@
 | 本仓活动源 | **0.2.6** | `skills/kiwi-cloud-deploy/` | 历史线，**禁止直接重打包覆盖线上** | 含 `references/release.json` 与 `package/` 审核副本，供旧流程/审阅使用 |
 | 开通顾问内嵌候选 | **0.3.6** | `experts/kiwi-onboarding-advisor-0.1.9/skills/kiwi-cloud-deploy/` | 本地候选，未独立发布 | 专家包内副本；真实安装/升级语义 |
 | 新版开通顾问与独立技能候选 | **0.3.8** | `experts/kiwi-onboarding-advisor-0.2.1/skills/kiwi-cloud-deploy/` | 待提审 | 两个提交包复用同一来源，提供隔离 npm 12.2.2 和固定候选恢复 |
+| 当前活跃开发源 | **0.4.0** | `experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/` | 活跃开发（未提审） | 升级默认走本店工作台受管升级、不依赖原发布目录；身份元信息来源见 [升级不依赖原发布目录设计](../../../../../../docs/workbuddy-upgrade-without-publish-directory.md) |
 
 ## 规则
 

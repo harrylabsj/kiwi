@@ -28,7 +28,7 @@ function parse(argv) {
   if (action === "reconcile") fields.push("--staged", "--installed", "--before-store", "--after-store", "--before-products", "--after-products");
   while (args.length) {
     const key = args.shift();
-    if (action === "prepare" && key === "--dry-run" && !values[key]) { values[key] = true; continue; }
+    if (action === "prepare" && (key === "--dry-run" || key === "--adopted-config") && !values[key]) { values[key] = true; continue; }
     if (!fields.includes(key) || Object.hasOwn(values, key) || !args.length || args[0].startsWith("--")) {
       throw new Error("UPGRADE_ARGUMENT_INVALID");
     }
@@ -108,8 +108,9 @@ function replaceFiles(target, row, plan) {
   plan.copyTo(pending);
   const savedIdentity = identity(row.backup);
   if (savedIdentity.config !== row.config_hash || savedIdentity.profile !== row.profile_hash) throw new Error("BACKUP_IDENTITY_CHANGED");
-  const again = resolveUpgradeTarget({ workspace: target.workspace, appId: target.app_id, origin: target.origin });
-  if (again.local_dir !== row.directory || again.version !== row.from_version) throw new Error("REGISTERED_TARGET_CHANGED");
+  const scope = { workspace: target.workspace, appId: target.app_id, origin: target.origin };
+  const again = target.adopted ? locateUpgradeTarget(scope) : resolveUpgradeTarget(scope);
+  if (again.local_dir !== row.directory || (!target.adopted && again.version !== row.from_version)) throw new Error("REGISTERED_TARGET_CHANGED");
   checkIdentity(row);
   mkdirSync(path.join(row.backup, ".swapping"));
   for (const { name, existed } of JSON.parse(row.layout)) {
@@ -132,7 +133,11 @@ function replaceFiles(target, row, plan) {
 }
 
 function prepare(request) {
-  const target = resolveUpgradeTarget(request);
+  // --adopted-config: the directory was restored from a workbench export into a
+  // platform-bound empty directory. There is no previous local program to compare;
+  // the online version still comes from the merchant workbench via --from-version.
+  const adopted = request.values["--adopted-config"] === true;
+  const target = { ...(adopted ? locateUpgradeTarget(request) : resolveUpgradeTarget(request)), adopted };
   const v = request.values;
   const pin = { from: v["--from-version"], to: v["--version"], digest: v["--artifact-sha256"] };
   ensureNoDowngrade(pin.to, pin.from);
@@ -140,9 +145,9 @@ function prepare(request) {
   const plan = deploymentPlan(stage, target.local_dir, pin.to, pin.digest);
   const kept = identity(target.local_dir);
   if (v["--dry-run"]) {
-    if (target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
+    if (!adopted && target.version !== pin.from) throw new Error("LOCAL_AND_ONLINE_VERSION_DIFFER");
     return { status: "dry_run", app_id: target.app_id, origin: target.origin, version: { from: pin.from, to: pin.to },
-      artifact_sha256: pin.digest, files: plan.names, kept, backup_dir: null };
+      artifact_sha256: pin.digest, files: plan.names, kept, backup_dir: null, local_program: adopted ? "absent" : "present" };
   }
   const layout = plan.names.map(name => ({ name, existed: existsSync(path.join(target.local_dir, name)) }));
   return withJournal(target, true, db => {
