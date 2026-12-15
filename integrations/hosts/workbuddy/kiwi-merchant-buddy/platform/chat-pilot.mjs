@@ -3,6 +3,7 @@
  * Keep all existing scene IDs, expert assignments, connector, auth and model settings.
  * A real skill asset is required before an importable configuration is generated.
  */
+import { merchantHome } from "./merchant-home.mjs";
 import { verifyIconBindings } from "./review-icons.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -493,6 +494,8 @@ export function renderPlatformChat(base, local) {
       throw Error("未对齐 " + name);
     },
   });
+  // Preserve the registered brand exactly as the platform exports it.
+  output.i18n.source["zh-CN"]["brand.title"] = base.i18n.source["zh-CN"]["brand.title"];
   const text = JSON.stringify([output.ui, output.i18n]);
   if (
     /工作台|商家后台|配对码|发布名片|workbench|pairing code|kiwi-cloud-deploy|kiwi-product-import/i.test(
@@ -515,5 +518,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw Error("需要平台原始导出，不能使用本地场景源");
   const draft = renderPlatformChat(base, createChatPilot(local, storeSkillId));
   verifyIconBindings(draft, flag === "--icon-dir" ? iconDir : undefined);
-  writeFileSync(out, JSON.stringify(draft, null, 2) + "\n", { flag: "wx" });
+  writeFileSync(out, JSON.stringify(merchantHome(draft), null, 2) + "\n", { flag: "wx" });
 }

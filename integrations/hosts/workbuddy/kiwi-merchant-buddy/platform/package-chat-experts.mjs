@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { merchantHome, homeMarket } from "./merchant-home.mjs";
 import { verifyIconBindings } from "./review-icons.mjs";
 import { createChatPreview, createChatPilot, renderPlatformChat } from "./chat-pilot.mjs";
 import { roles, lead, candidateVersion, buildMarketCandidate, teamCoordinator } from "./chat-experts.mjs";
@@ -260,6 +261,7 @@ export function buildChatExperts(
     )
   )
     throw Error("未覆盖原场景");
+  const visible = merchantHome(industry).ui.nav.items.find(i => i.id === "home").config.modes.items;
   mkdirSync(dirname(out), { recursive: true });
   const stage = mkdtempSync(join(dirname(out), ".kiwi-chat-"));
   try {
@@ -286,13 +288,13 @@ export function buildChatExperts(
       cli_sha256: hash(join(store, "scripts/merchant.mjs")),
       platform_skill_linked: !!storeSkillId,
       modes: modes.length,
-      scenes: scenes.length,
+      scenes: visible.flatMap(m => m.scenes).length,
       templates: scenes.flatMap((s) => s.templates).length,
       experts,
     };
     put(dest, "manifest.json", summary);
-    put(dest, "review.json", { local_preview: true, market, modes });
-    if (storeSkillId) put(dest, "industry-config.platform-import.json", translated);
+    put(dest, "review.json", { local_preview: true, market: homeMarket(market, visible), modes: visible });
+    if (storeSkillId) put(dest, "industry-config.platform-import.json", merchantHome(translated));
     add(
       dest,
       "README.md",

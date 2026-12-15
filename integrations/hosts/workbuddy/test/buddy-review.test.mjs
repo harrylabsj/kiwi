@@ -60,7 +60,7 @@ test("formal outputs reject stale CDN icons and require an exact per-slot readba
     exportPath, "--icon-dir", dir,
   ]);
   const rendered = JSON.parse(readFileSync(exportPath));
-  assert.equal(verifyIconBindings(rendered, dir), 30);
+  assert.equal(verifyIconBindings(rendered, dir), 24);
   for (const key of ["authConfig", "jointAuth", "models", "templateId", "brand"])
     assert.deepEqual(rendered[key], v8[key]);
   const first = items[0].icon;
