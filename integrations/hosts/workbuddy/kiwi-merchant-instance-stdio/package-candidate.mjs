@@ -6,6 +6,7 @@ import {
   constants,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { parse } from "yaml";
 
 const args = process.argv.slice(2);
 assert(
@@ -39,6 +41,15 @@ try {
     exports: {"./opening-host":"./opening-host.mjs"},
     files: ["cli.mjs", "opening-host.mjs", ...inspectors, "mcp-excel.json", "README.md", "LICENSE"],
   };
+  const guide = readFileSync(new URL("skills/kiwi-store/SKILL.md", import.meta.url), "utf8");
+  const header = guide.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  assert(header, "Missing kiwi-store frontmatter");
+  const fields = parse(header[1]);
+  assert.equal(fields.name, "kiwi-store");
+  assert.equal(fields.version, meta.version);
+  for (const field of ["display_name", "display_name_en", "description", "description_zh", "description_en", "author"]) {
+    assert(typeof fields[field] === "string" && fields[field].trim(), "Missing kiwi-store field " + field);
+  }
   writeFileSync(join(stage, "package.json"), JSON.stringify(meta, null, 2) + "\n");
   copyFileSync(join(repo, "LICENSE"), join(stage, "LICENSE"));
   copyFileSync(fileURLToPath(new URL("mcp-excel.json", import.meta.url)), join(stage, "mcp-excel.json"));
@@ -77,7 +88,7 @@ try {
   console.log(join(out, filename));
   const skill = join(stage, "kiwi-store");
   mkdirSync(join(skill, "scripts"), { recursive: true });
-  copyFileSync(fileURLToPath(new URL("skills/kiwi-store/SKILL.md", import.meta.url)), join(skill, "SKILL.md"));
+  writeFileSync(join(skill, "SKILL.md"), guide);
   mkdirSync(join(skill,"references"));
   for(const name of ["opening","excel","products","reception","activity","account"]){
     const relative="references/"+name+".md";

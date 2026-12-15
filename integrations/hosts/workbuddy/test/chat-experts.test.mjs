@@ -194,6 +194,10 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         const guide = readFileSync(join(dir, skill, "SKILL.md"), "utf8");
         assert.doesNotMatch(guide, old);
         if (skill.endsWith("/kiwi-store")) {
+          const header = guide.split("\n---\n")[0];
+          for (const field of ["display_name", "display_name_en", "description_zh", "description_en"]) {
+            assert.match(header, new RegExp("^" + field + ":[ \t]+\\S", "m"));
+          }
           const cli = join(dir, skill, "scripts/merchant.mjs");
           assert.equal(sha(readFileSync(cli)), summary.cli_sha256);
           offlineCheck(cli,dir);
