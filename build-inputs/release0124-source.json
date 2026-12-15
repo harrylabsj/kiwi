@@ -99,7 +99,7 @@
   },
   "stage": {
     "package_sha256": "sha256:a210287e35a7e4f5c4e29a64c2be16ea8c65fcc5f91c6712aa9ed1ac71584ba5",
-    "lock_sha256": "sha256:fa14b1f15bb84a5a00cd69f0335b14b33037a62a2d10003954328c73cf1d7347"
+    "lock_sha256": "sha256:8cf037fafd903ab108ef817d190e1fea318f897d45a39d834a9935f2829e5da4"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,7 +258,7 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:fa14b1f15bb84a5a00cd69f0335b14b33037a62a2d10003954328c73cf1d7347"
+      "sha256": "sha256:8cf037fafd903ab108ef817d190e1fea318f897d45a39d834a9935f2829e5da4"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
@@ -702,7 +702,7 @@
     },
     {
       "path": "docs/platform-release-ledger.md",
-      "sha256": "sha256:3df2aff8bfcd5c1a4644bbd24127cb9dafdc9aa8dd38b286c18cd0fa21d4e9d9"
+      "sha256": "sha256:d5907d9ef4a5c6ddbcbf5a57500d3982a29cb427c12d026a54311f87af345375"
     },
     {
       "path": "docs/portfolio-release-management.md",
@@ -4502,7 +4502,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/test/release-dependencies.test.mjs",
-      "sha256": "sha256:daa8769fc94f26e5ef3bda32bdf7e093be32c70b31c5f01ad062855a237e4a19"
+      "sha256": "sha256:340e7b77bff18ccf93ebb1a0f5ad2a146c86d82a7e06a6ed8c20dc60026418af"
     },
     {
       "path": "integrations/hosts/workbuddy/test/verify-expert-audit.mjs",
@@ -4950,7 +4950,7 @@
     },
     {
       "path": "scripts/lib/release-dependencies.mjs",
-      "sha256": "sha256:21e34493404e5e6eee84f07b1167dee915da9f73ab8519fcd93a3a06520b1704"
+      "sha256": "sha256:853ad6c7469e4cdc6cfd908475aea9978a382b44fa88728aa194a7dbb66f1262"
     },
     {
       "path": "scripts/lib/shipping-audit.d.mts",
