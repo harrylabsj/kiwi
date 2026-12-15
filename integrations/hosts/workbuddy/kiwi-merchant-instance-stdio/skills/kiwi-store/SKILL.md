@@ -1,6 +1,12 @@
 ---
 name: kiwi-store
-description: Kiwi 商家开店经营。店名和公开名片、Excel 和 CSV 查表、原店 JSON 导入、口述上新、商品发布或更新、查回执、买家搜索、测试询价、店员体检、限时和阶梯促销、历史磋商、运营报告、询价、报价、私有底价、审批、支付宝收款和店主微信重连。只检查或试算时不发布。
+display_name: Kiwi 商家经营助手
+display_name_en: Kiwi Store Assistant
+description_zh: 检查商品表。经店主授权后可开店、上架、核价、跟进询价和查订单。
+description_en: Check spreadsheets. With owner approval, open a store and manage products, quotes and orders.
+category: 商业服务 > 软件/建站/技术开发
+author: harrylabsj
+description: Kiwi 商家开店经营。查表、上新、库存、报价、促销、询价、审批、收款、微信、订单与报告。只查或试算不发布。
 version: 0.2.107
 ---
 
