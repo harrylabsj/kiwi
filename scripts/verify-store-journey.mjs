@@ -722,7 +722,7 @@ async function assertConversationEntry(cookie) {
 }
 async function start() {
   if (installedRuntime) {
-    instance = await startCloud({ artifact, state, port, transport, report: installedReport, testDevicePublicKey });
+    instance = await startCloud({ artifact, state, port, transport, report: installedReport, testDevicePublicKey, usePreparedCatalog: managed });
     await assertConversationEntry();
     return;
   }
@@ -736,7 +736,7 @@ async function start() {
       KIWI_CLOUD_DATA_DIR: state,
       KIWI_CLOUD_PRODUCTS_FILE: join(state, "products.json"),
       KIWI_CLOUD_PROFILE: join(artifact, "pilot/merchant.yaml"),
-      KIWI_CATALOG_URL: catalog,
+      ...(managed ? {} : { KIWI_CATALOG_URL: catalog }),
       ...(process.argv.includes("--no-quote-queue") ? { KIWI_BUYER_FOLLOWUPS: "0" } : {}),
     },
     log: () => {},
@@ -1719,7 +1719,11 @@ async function run() {
     assert.equal(request.storeName, shop);
     assert.equal(request.publishFirstWorkbook, !onlyStore);
     assertPrivateValuesAbsent(JSON.stringify(request));
-    if (managed) platform.submit(request);
+    if (managed) {
+      // The managed journey must work from the prepared file without an environment override.
+      assert.equal(read(join(request.directory, "cloud.config.json")).catalog_url, catalog);
+      platform.submit(request);
+    }
     await publish(request);
     delete host.deployed.ready;
     host.deployed.installState = "pending";

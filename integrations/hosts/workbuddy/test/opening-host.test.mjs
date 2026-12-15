@@ -44,6 +44,8 @@ async function prepared() {
 }
 test("same account and reserved application reuse one prepared tree without secrets", async () => {
   const f = await prepared();
+  assert.equal(JSON.parse(readFileSync(join(f.result.directory, "cloud.config.json"))).catalog_url,
+    "https://catalog.kiwi.harrylabsj.com");
   assert.equal(f.custody.length, 1);
   assert.ok(f.custody[0].reference.every((n) => n === 0));
   assert.equal(existsSync(join(f.source, "admin-bootstrap.json")), false);
@@ -1838,6 +1840,76 @@ async function interruptedPreparation(withBatch = true) {
   };
   return { ...sample, file, saved, approvals };
 }
+
+test("opening prepares the Runtime for the same Catalog that reviewed the original request", async () => {
+  const { f, settings, input, stats, saved } = await interruptedPreparation();
+  const file = join(f.privateDir, "opening", "deployment", "cloud.config.json");
+  const config = JSON.parse(readFileSync(file));
+  assert.equal(config.catalog_url, settings.origin);
+  assert.equal(config.allow_insecure_catalog === true, false);
+  assert.ok(!saved.includes(settings.origin));
+  await f.open().openCatalogStore(input);
+  assert.equal(f.publications.length, 1);
+  assert.equal(JSON.parse(readFileSync(join(f.target, "cloud.config.json"))).catalog_url, settings.origin);
+  assert.deepEqual(stats, {created:1, reviews:1, reservations:1});
+});
+
+test("changing the Catalog after preparation stops before any owner call, resubmission or deployment", async () => {
+  const { f, settings, input, file, saved, approvals } = await interruptedPreparation();
+  let calls = 0;
+  const original = settings.ownerFetch;
+  settings.ownerFetch = (...args) => { calls++; return original(...args); };
+  settings.origin = "https://catalog.kiwi.harrylabsj.com";
+  assert.deepEqual(await f.open().openCatalogStore(input), {status:"blocked", code:"CHECK_ORIGINAL_OPENING"});
+  assert.equal(calls, 0);
+  assert.equal(f.publications.length, 0);
+  assert.equal(f.custody.length, 1);
+  assert.equal(approvals.length, 1);
+  assert.equal(readFileSync(file, "utf8"), saved);
+});
+
+test("a conversation cannot override the trusted Catalog and an invalid origin never falls back", async () => {
+  const { f, input, settings, stats } = await catalogReviewFixture();
+  assert.equal((await f.open().openCatalogStore({...input, catalogUrl:"https://other.example"})).code,
+    "INVALID_OPENING_REQUEST");
+  for (const origin of [undefined, "", "http://catalog.example", "https://catalog.example/path"]) {
+    settings.origin = origin;
+    assert.equal((await f.open().openCatalogStore(input)).status, "blocked");
+  }
+  assert.deepEqual(stats, {created:0, reviews:0, reservations:0});
+  assert.equal(f.custody.length, 0);
+});
+
+test("submitted Catalog readback cannot switch environments or resubmit", async () => {
+  const { f, settings, input } = await interruptedPreparation();
+  f.providers.verifiedSubmittedApplication = f.providers.verifiedApplication;
+  await f.open().openCatalogStore(input);
+  assert.equal(f.publications.length, 1);
+  let contacts = 0;
+  settings.origin = "https://other.example";
+  settings.ownerFetch = async () => { contacts++; throw Error("wrong Catalog"); };
+  for (const action of ["checkOriginalOpening", "resumeStore", "resumeStoreOnly"]) {
+    const result = await f.open()[action]();
+    assert.equal(result.status, "blocked");
+  }
+  assert.equal(contacts, 0);
+  assert.equal(f.publications.length, 1);
+});
+
+test("legacy journals without an origin are valid only for the original production Catalog", async () => {
+  const f = await prepared();
+  const file = join(f.privateDir, "opening", "prepared.json");
+  const journal = JSON.parse(readFileSync(file));
+  delete journal.catalogOriginDigest;
+  writeFileSync(file, JSON.stringify(journal));
+  assert.deepEqual(await f.open().prepare(shop), { ...f.result, replay: true });
+  const alternate = await interruptedPreparation();
+  const changed = JSON.parse(alternate.saved);
+  delete changed.catalogOriginDigest;
+  writeFileSync(alternate.file, JSON.stringify(changed));
+  assert.equal((await alternate.f.open().openCatalogStore(alternate.input)).code, "CHECK_ORIGINAL_OPENING");
+  assert.equal(alternate.f.publications.length, 0);
+});
 
 test("prepared Catalog opening resumes on the original host directories without allocating or preparing twice", async () => {
   for (const batch of [true, false]) {

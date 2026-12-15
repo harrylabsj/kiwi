@@ -60,6 +60,12 @@ export function catalogSession(settings) {
 
   let pinned;
   return {
+    // Use the very same origin captured by the owner transport, even if a
+    // caller replaces its settings while a review is on screen.
+    get origin() {
+      requestKey();
+      return origin;
+    },
     async review(verified, name, batch, prepared = false) {
       const key = requestKey();
       const state = matchAccount(verified).catalog_store_state;
