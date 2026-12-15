@@ -4,10 +4,10 @@ display_name: Kiwi 商家经营助手
 display_name_en: Kiwi Store Assistant
 description_zh: 检查商品表。经店主授权后可开店、上架、核价、跟进询价和查订单。
 description_en: Check spreadsheets. With owner approval, open a store and manage products, quotes and orders.
-category: 商业服务 > 软件/建站/技术开发
+category: 商业服务 > 企业管理
 author: harrylabsj
 description: Kiwi 商家开店经营。查表、上新、库存、报价、促销、询价、审批、收款、微信、订单与报告。只查或试算不发布。
-version: 0.2.107
+version: 0.2.108
 ---
 
 # Kiwi 商家

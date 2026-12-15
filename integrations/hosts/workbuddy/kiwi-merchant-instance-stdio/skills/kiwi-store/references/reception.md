@@ -63,7 +63,7 @@
 
 店主要求增加备用审批凭据或准备换机，先用 `node scripts/merchant.mjs device` 只读核对原店。credential_count 是本店当前有效凭据数，不代表物理设备数。先问清原有凭据能否使用，不能按“换机”推断授权。找回店铺与新增审批凭据是两件事。
 
-只有店主明确要求添加备用凭据、仍可使用原有凭据且 device_state 为 registered 时，才执行 `node scripts/merchant.mjs device backup`。只将 awaiting_owner 返回的原店 owner_url 交给本人。请本人在自己控制的新设备上打开，登录原店，创建新凭据，再用原凭据确认添加。五分钟内完成，禁止代操作、代签、索取或转述验证材料。任何超时、取消或链接打开都不能视为登记成功。
+只有店主明确要求添加备用凭据、仍可使用原有凭据且 device_state 为 registered 时，才执行 `node scripts/merchant.mjs device backup`。只将 awaiting_owner 返回的原店 owner_url 交给本人。只依据原店本人确认回执识别新设备，添加备用设备须核验原凭据签名。五分钟内完成，禁止代操作、代签、索取或转述验证材料。任何超时、取消或链接打开都不能视为登记成功。
 
 本人确认后用 device 回读，核对登记前后数量。原凭据保留，新增不批准任何业务申请。没有可用原凭据、未返回入口或结果不一致时停止，不用首次登记重置。登记结果以原店本人页为准，不能依据数量推断某台设备可签名。签名提交后未收到结果时，先在原店本人页核对本次结果。未核实前不能重新办理。
 
@@ -77,7 +77,7 @@
 
 1. 店主明确表示全部原凭据无法使用且要恢复审批时，先用 device 只读核对原店，仅核对返回的 last_recovery_at（如有），缺失时历史未知。说明成功后本店店主原审批凭据将全部停用，原待办与历史决定保留，未签名确认页要重新打开。仍有可用凭据则按备用登记办理。
 2. 仅在已登记或需要恢复时，用本技能目录的 `node scripts/merchant.mjs device recover`。不附加地址、账号、恢复码或其他参数。只将 awaiting_owner 返回的固定原店 owner_url 交给本人，停止等待。RECOVERY_NOT_AVAILABLE、未核实或无登记历史时保留现状，不能猜测链接或引导重置。
-3. 店主在本人控制的新设备上登录原店，核对替换范围、创建待核验凭据，通过独立身份核验渠道办理本次申请，再回原页输入恢复码，确认替换范围，最后本人用本次新设备的新凭据签名确认替换。五分钟内完成。会话不能代开、填写或签名。
+3. 原店受保护的恢复流程须核对本次申请、独立身份验证、替换范围和本人新凭据签名。验证码及设备凭据不得进入会话，模型不可代办。五分钟内完成。会话不能代开、填写或签名。
 4. 本人完成后用 device 查回执。只有 registered、最新 last_recovery_at 与此前不同且同本人页本次办理时间一致，才能报告原店已记录本次恢复。数量本身不能证明恢复。中断、换店、换登录、旧申请过期或无法区分本次回执时先核对，不能自动重办。经营决定须回到原待办重新核对并由本人单独签名。
 
 ## 本人签名后没有收到备用登记或恢复结果
@@ -92,7 +92,7 @@
 
 开店和 Excel 上架不需要登记设备。仅在店主要求核对设备或遇到 DEVICE_REQUIRED 时，运行 `node scripts/merchant.mjs device`，不传入登记码或地址。registered 只表示本店已有登记，不保证当前设备可以签名。recovery_required 时通过独立渠道恢复，不能再按首次登记办理。
 
-本人明确要求首次登记且状态为 available，运行 `node scripts/merchant.mjs device register`。只有 awaiting_owner 时才展示原店固定的 owner_url。本人在原店登录，在受保护页面使用独立渠道取得的一次性登记码并完成设备验证。禁止索取、代填、转发或保存登记码。started 表示登记已经开始，请在原页面完成。中断或过期需由独立渠道重新授权。not_configured、authorization_required 或 unverified 时说明尚不能登记，不尝试绕过。
+本人明确要求首次登记且状态为 available，运行 `node scripts/merchant.mjs device register`。只有 awaiting_owner 时才展示原店固定的 owner_url。首次设备核验由原店受保护页面和独立验证渠道办理，不得通过会话中转登记码。禁止索取、代填、转发或保存登记码。started 表示登记已经开始，请在原页面完成。中断或过期需由独立渠道重新授权。not_configured、authorization_required 或 unverified 时说明尚不能登记，不尝试绕过。
 
 完成后用 device 回读 registered。首次登记不会批准任何经营操作。需要处理原事项时，重新核对该笔内容，仍须另行签名。
 

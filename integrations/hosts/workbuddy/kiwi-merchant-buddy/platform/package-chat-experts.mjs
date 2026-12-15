@@ -53,17 +53,6 @@ function addSkills(dir, skills, store) {
       readFileSync(join(src, "scripts/check.mjs")),
     );
   }
-  if (skills.has("kiwi-merchant-cs-prep")) {
-    for (const file of ["SKILL.md", "references/faq-template.md"]) {
-      const guide = readFileSync(
-        join(source(roles[3]), "skills/kiwi-merchant-cs-prep", file),
-        "utf8",
-      )
-        .replaceAll("店铺后台导出", "商家指定资料")
-        .replaceAll("店铺导出", "商家资料");
-      add(dir, "skills/kiwi-merchant-cs-prep/" + file, guide);
-    }
-  }
 }
 // Market fields follow the WorkBuddy expert and expert-team formats.
 // Keep the existing platform export, released plugins and auth settings intact.
@@ -98,7 +87,10 @@ export function validateChatCard(manifest) {
     if (manifest.expertType === "team" && manifest.profession[lang] !== manifest.displayName[lang])
       throw Error("专家团名称和职称不一致");
   }
-  if (manifest.dependencies !== undefined) throw Error("会话候选不应要求先连接目录");
+  const store = manifest.skills?.includes("./skills/kiwi-store");
+  const expected = store ? { connectors: ["kiwi-merchant"] } : undefined;
+  if (JSON.stringify(manifest.dependencies) !== JSON.stringify(expected))
+    throw Error("专家的目录连接器声明与经营能力不一致");
 }
 
 function chatAvatar(id) {
@@ -128,7 +120,7 @@ export function verifyAdvisorContents(archive, merchantBytes) {
   const card = JSON.parse(read(".codebuddy-plugin/plugin.json"));
   const team = card.name === "kiwi-launch-team";
   const required = ["kiwi-store", "kiwi-quote-check"];
-  if (team) required.push("kiwi-merchant-cs-prep");
+  validateChatCard(card);
   const paths = required.map(name => "./skills/" + name).sort();
   if ((!team && card.name !== "kiwi-onboarding-advisor") ||
       JSON.stringify([...card.skills].sort()) !== JSON.stringify(paths) ||
@@ -169,15 +161,15 @@ function buildPlugin(spec, stage, out, store) {
   manifest.defaultInitPrompt = spec.prompts[0];
   manifest.quickPrompts = spec.prompts;
   manifest.tags = spec.tags;
-  // Only the legacy catalog dependency is optional for the bundled skills.
-  // Unexpected upstream dependencies need review before they can be removed.
-  if (manifest.dependencies !== undefined) {
-    if (JSON.stringify(manifest.dependencies) !== JSON.stringify({ connectors: ["kiwi-merchant"] }))
-      throw Error("原专家连接器依赖已变更，请核对");
-    delete manifest.dependencies;
-  }
-  validateChatCard(manifest);
+  // Declare the existing source in the platform-supported connection card.
+  // The connector grants directory access only. Store permissions remain separate.
+  const catalog = { connectors: ["kiwi-merchant"] };
+  if (manifest.dependencies !== undefined && JSON.stringify(manifest.dependencies) !== JSON.stringify(catalog))
+    throw Error("原专家连接器依赖已变更，请核对");
   manifest.skills = [...skills].map((s) => "./skills/" + s);
+  if (skills.has("kiwi-store")) manifest.dependencies = catalog;
+  else delete manifest.dependencies;
+  validateChatCard(manifest);
   manifest.agents = agents.map((name) => "./agents/" + name + ".md");
   const avatars = new Map([[manifest.avatar, spec.name]]);
   for (const [index, role] of specs.entries()) {
@@ -195,7 +187,7 @@ function buildPlugin(spec, stage, out, store) {
       "displayName: " + JSON.stringify(member?.name ?? manifest.displayName),
       "profession: " + JSON.stringify(member?.profession ?? manifest.profession),
       "avatar: " + avatar,
-      ...(role === lead ? [] : ["skills:", ...role.skills.map((skill) => "  - " + skill)]),
+      ...(role === lead || !role.skills.length ? [] : ["skills:", ...role.skills.map((skill) => "  - " + skill)]),
       "---",
     ];
     const name = member?.name.zh ?? manifest.displayName.zh;
@@ -219,7 +211,7 @@ function buildPlugin(spec, stage, out, store) {
       "\n\n" +
       spec.description +
       "\n\n项目来源 https://github.com/harrylabsj/kiwi · Apache-2.0。" +
-      "\n\n本地开发候选，未发布。" +
+      "\n\n" +
       (skills.has("kiwi-store")
         ? "需 Node.js 22.19 或更新版本。离线检查不读取店铺凭据，云端操作仅限原店已授权范围。开店依赖宿主提供可信部署和私有交接能力。"
         : "只根据商家提供的材料起草答复。") +
@@ -309,7 +301,7 @@ export function buildChatExperts(
         "",
         "整包用于开发验收，不能直接作为单个插件导入。kiwi-launch-team 包含协调者和五位专家。也可单独测试五个角色包。专家与团队已内置各自使用的技能，无需重复安装。",
         "",
-        "本地查表、核价试算和客服草稿无需先连接商家目录。涉及云店时仍须核对原店并取得对应授权。已有目录连接器可用于补充核对，不能代替原店授权。",
+        "四位经营专家与团队使用 WorkBuddy 的 kiwi-merchant 连接器。客服教练只读商家提供的材料，不内嵌原客服技能。目录身份与原店权限分别核对。",
         "",
         "## 建议验收顺序",
         "",

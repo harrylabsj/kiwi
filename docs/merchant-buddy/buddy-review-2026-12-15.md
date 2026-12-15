@@ -1,8 +1,18 @@
 # Kiwi 商家智能体 · 会话版设计与两项审核整改
 
-2026 年 12 月 15 日　|　会话专家 0.3.95　|　商家技能 0.2.107　|　仅本机验证
+2026 年 12 月 15 日　|　会话专家本地候选 0.3.97　|　经营技能 0.2.108　|　平台复审中
 
-## 当前预览和复审条件
+## 第二轮复审
+
+保持原应用、原有五位专家和团队编号。全量上架与商家实例迁移分别办理。没有批准生产部署或替换存量店。上架前仍需核对平台审核结果和最终真实绑定。
+
+- 经营技能 0.2.108 归入「商业服务 > 企业管理」，保留编号 `os_ae48e2d5c43986ff`。平台仅列出已上架技能。未获准关联时不导入完整会话配置。
+- 按 [WorkBuddy 官方专家依赖声明](https://open.workbuddy.cn/docs/expert#声明方式)，四位使用经营技能的专家和开店团队在插件清单中设置 `dependencies.connectors`，使用现有连接器标识 `kiwi-merchant`。连接由平台引导。店主原店授权、签名、费用和渠道确认仍单独核对，不能用目录连接替代。使用独立专家前平台可能先要求连接。单独的查表命令不访问目录。
+- 客服教练直接根据商家指定材料整理问答、审阅回复和模拟追问。独立包没有经营权限、连接器或内嵌技能。团队包不再复制既有客服技能，原应用的客服场景继续保留已有独立客服技能关联。
+- 五位专家和团队先提交 0.3.96。洽谈审批官的共享操作说明曾引用未打包的其他团队成员。0.3.97 改用随包命令，跨角色分派仅由团队协调者执行。10:28 回读，洽谈审批官 0.3.97 和其他五项 0.3.96 都在审核中。统一打包版本不代表每一项的平台状态。
+- 原应用导出前后仅 30 个图标地址变化，线上 SVG 与上传内容逐个一致。桌面预览覆盖四个模式和 26 个场景，检查后已恢复原主题、退出预览。预览保留旧菜单，完整会话版的路由仍须在平台另验。
+
+## 第一轮预览和复审记录
 
 应用预览更新至 1.8.4-preview.3。专家套件仍是 0.3.95，经营技能仍是 0.2.107。复用上批已测的 7 个压缩包，Buddy 目录 11 份文件只有 application.json 变化，字段限于预览版本和图标。未更换 Kiwi 或 Catalog 程序。
 
@@ -46,7 +56,7 @@
 
 ## 组合交付
 
-[组合包构建与核验](../portfolio-release-management.md)使用独立的配置预览版本 1.8.4-preview.3。原配置 1.8.3 仅为转换源。组合目录含 11 个文件，配置、专家和商家技能分别记录版本，附带技能的专家和开店团队都使用与独立技能一致的命令。平台导入仍须另行核实当前原应用、图标、技能和专家关联。
+[组合包构建与核验](../portfolio-release-management.md)使用独立的配置预览版本 1.8.4-preview.5。原配置 1.8.3 仅为转换源。组合目录含 11 个文件，配置、专家和商家技能分别记录版本，附带技能的专家和开店团队都使用与独立技能一致的命令。平台导入仍须另行核实当前原应用、图标、技能和专家关联。
 
 ## 可重复的本机验证
 
@@ -57,5 +67,5 @@ npm run build
 npm run verify:workbuddy-platform
 npm run verify:workbuddy-assets
 node_modules/.bin/vitest run tests/workbuddy-platform-pack.test.ts tests/workbuddy-export-config.test.ts tests/workbuddy-export-diff.test.ts tests/workbuddy-cloud-deploy-preflight.test.ts
-node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/package-chat-experts.mjs /private/tmp/kiwi-preview-0.3.95
+node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/package-chat-experts.mjs /private/tmp/kiwi-preview-0.3.97
 ```

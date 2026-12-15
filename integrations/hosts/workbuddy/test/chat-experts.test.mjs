@@ -162,7 +162,13 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         rmSync(join(dir, "unexpected.mjs"));
       }
       validateChatCard(manifest);
-      assert.equal(manifest.dependencies,undefined);
+      assert.deepEqual(manifest.dependencies, manifest.name === "kiwi-cs-coach" ? undefined : { connectors: ["kiwi-merchant"] });
+      assert.ok(!existsSync(join(dir,"skills/kiwi-merchant-cs-prep")));
+      if (manifest.name !== "kiwi-cs-coach") {
+        const missing = structuredClone(manifest);
+        delete missing.dependencies;
+        assert.throws(()=>validateChatCard(missing), /连接器声明/);
+      }
       assert.equal(existsSync(join(dir,".mcp.json")),false);
       assert.deepEqual(manifest.defaultInitPrompt,manifest.quickPrompts[0]);
       for (const img of [manifest.avatar,...(manifest.members??[]).map(m=>m.avatar)]) {
@@ -183,8 +189,15 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         assert.doesNotMatch(agent, old);
         assert.doesNotMatch(agent,/^tools:/m);
         if (path.endsWith("/kiwi-cs-coach.md")) assert.doesNotMatch(agent,/kiwi-store|device recover|find_pending/);
-        else assert.match(agent,/无需登录或连接目录/);
+        else assert.match(agent,/kiwi-merchant 连接器/);
         const prompt = agent.split("\n---\n")[1].split("\n\n").slice(1).join("\n\n");
+        // Standalone ZIPs must never require a teammate they do not ship.
+        if (manifest.expertType !== "team") {
+          assert.doesNotMatch(prompt, /开通顾问|报价助理|运营分析师|客服教练|洽谈审批官|TeamCreate|SendMessage/);
+          if (manifest.name !== "kiwi-cs-coach") {
+            for (const command of ["plan-batch", "observe", "device"]) assert.ok(prompt.includes(command));
+          }
+        }
         if (prompts.has(path)) assert.equal(prompt, prompts.get(path));
         else prompts.set(path, prompt);
         for (const [, skill] of agent.matchAll(/^ {2}- (kiwi-[a-z-]+)$/gm))
