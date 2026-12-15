@@ -4562,7 +4562,7 @@
     },
     {
       "path": "portfolio.lock.json",
-      "sha256": "sha256:1a87618108a13f5275b03367a8e46f4ba9a594221c5ec2386f523ef84ed74693"
+      "sha256": "sha256:1171e46edc626073bf25150edd62b76ab09283e0fd256e0b87eda6a1f23b225b"
     },
     {
       "path": "scripts/a236-packed-merchant-assembly.mjs",
