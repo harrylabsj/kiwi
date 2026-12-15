@@ -26,6 +26,16 @@ export function assertReleaseDependencies(root) {
   }
   for (const [name, entry] of Object.entries(stageLock.packages)) {
     if (!name) continue;
+    // A deployed cloud package has no caller overrides. Exact, globally
+    // pinned edges must resolve to the approved version in the stage lock
+    // itself, or npm ci will try to install a second, missing version.
+    for (const [dependency, spec] of Object.entries(entry.dependencies ?? {})) {
+      const pin = stagePackage.overrides?.[dependency];
+      if (typeof pin !== "string" || !/^\d+\.\d+\.\d+$/.test(pin) ||
+          typeof spec !== "string" || !/^\d+\.\d+\.\d+$/.test(spec)) continue;
+      equal(spec, pin, name + " exact edge " + dependency);
+      equal(stageLock.packages["node_modules/" + dependency]?.version, pin, "stage pin " + dependency);
+    }
     const other = rootLock.packages[name];
     if (!other) throw new Error(`RELEASE_DEPENDENCY_MISMATCH missing root lock ${name}`);
     for (const field of ["version", "resolved", "integrity"]) {

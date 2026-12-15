@@ -20,6 +20,9 @@ test("release dependency guard accepts the current input and rejects drift", () 
       [files[2], value => { value.dependencies.ajv = "0.0.1"; }],
       [files[2], value => { value.overrides.minimatch = "0.0.1"; }],
       [files[3], value => { value.packages[""].dependencies.ajv = "0.0.1"; }],
+      [files[3], value => {
+        value.packages["node_modules/@earendil-works/pi-coding-agent"].dependencies.minimatch = "11.0.9";
+      }],
       [files[3], value => { value.packages["node_modules/ajv"].integrity = "changed"; }],
       [files[3], value => { delete value.packages["node_modules/ajv"]; }],
       [files[3], value => { delete value.packages["node_modules/ajv"]; value.packages["node_modules/not-in-root"] = { version: "1.0.0" }; }],
