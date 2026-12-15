@@ -4,14 +4,14 @@
 
 ## 2026 年 12 月 15 日 · 商家 Buddy 组合交付
 
-组合内的商家应用改为离线预览。三个版本独立维护，[预览版本清单](../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/chat-delivery.json)记录配置预览 1.8.4-preview.6、专家套件 0.3.97 与商家技能 0.2.108。1.8.3 仅保留为场景源和 V8 历史对照。预览版本不指定平台审核序号，不改变 Kiwi、Catalog 或云端程序版本。
+组合内的商家应用改为离线预览。三个版本独立维护，[预览版本清单](../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/chat-delivery.json)记录配置预览 1.8.4-preview.7、专家套件 0.3.98 与商家技能 0.2.108。1.8.3 仅保留为场景源和 V8 历史对照。预览版本不指定平台审核序号，不改变 Kiwi、Catalog 或云端程序版本。
 
 本地构建入口使用新目录。示例中的路径由操作者替换。两个命令都不发起平台操作。
 
 ```sh
 APP=integrations/hosts/workbuddy/kiwi-merchant-buddy/platform
 node "$APP/portfolio-chat.mjs" /private/tmp/kiwi-buddy-preview/workbuddy
-node "$APP/portfolio-chat.mjs" --check /private/tmp/kiwi-buddy-preview/workbuddy/kiwi-merchant-buddy-1.8.4-preview.6
+node "$APP/portfolio-chat.mjs" --check /private/tmp/kiwi-buddy-preview/workbuddy/kiwi-merchant-buddy-1.8.4-preview.7
 ```
 
 - 组合目录含应用预览、场景和市场文案、文件清单、说明、五位专家、一个开店团队及独立技能。应用预览提供双语首页提示、默认模式和 24 个内联 SVG，场景按图标文件名对应。没有真实应用授权、私有宿主或正式导入文件。
@@ -53,7 +53,7 @@ node scripts/verify-release-acceptance.mjs --file "$POST_DEPLOY_RECEIPT"
 | `hermes-plugin-kiwi` | Hermes 仓库 `plugin.json` | GitHub 插件仓库 + Hermes 上游目录 | 仓库 tag v1.3.1（pin `@harrylabsj/kiwi@0.12.32`）；目录 pin 走单独 SHA-bump PR | 固定仓库 SHA、插件校验、新会话冒烟、上游目录 PR |
 | `kiwi-catalog-admin` | 私有仓库 `pyproject.toml` | 私有 Git tag，不发 PyPI | v0.2.0 已打 tag；生产部署待完成 | Catalog 0.5.x 兼容、Ruff/mypy/pytest、私有仓库 CI |
 | `workbuddy-procurement-expert` | 专家包 `.codebuddy-plugin/plugin.json` | WorkBuddy 专家审核 | 本地候选 1.1.0；平台最近记录 v1.0.0 | 打包校验、WorkBuddy 预览和平台审核 |
-| `workbuddy-merchant-app` | `platform/chat-delivery.json` | WorkBuddy App Builder | [配置预览 1.8.4-preview.6](merchant-buddy/buddy-review-2026-12-15.md)，仅限离线核对。历史 V8 已驳回 | 核对原应用、图标、技能、专家及真实托管，单独审批 |
+| `workbuddy-merchant-app` | `platform/chat-delivery.json` | WorkBuddy App Builder | [配置预览 1.8.4-preview.7](merchant-buddy/buddy-review-2026-12-15.md)，仅限离线核对。历史 V8 已驳回 | 核对原应用、图标、技能、专家及真实托管，单独审批 |
 | `workbuddy-merchant-connector` | `connector-meta.json` | WorkBuddy 连接器审核 | 本地 1.3.2 候选，8 个工具，原资产的 1.3.1 仅作历史对照，未上传新包 | 专用测试账号、OAuth/MCP 预览和平台审核 |
 | `workbuddy-kiwi-sourcing-connector` | WorkBuddy 平台现有资产 | WorkBuddy 连接器更新 | v1.0.0，资产 `oc_bd73f860e3e2b5d3` 已发布；本地没有源包，runtime pin 仍记为 Kiwi 0.8.0 | 先恢复可维护源码，验证升级兼容后再申请平台更新 |
 

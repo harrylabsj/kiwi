@@ -1,6 +1,20 @@
 # Kiwi 商家智能体 · 会话版设计与两项审核整改
 
-2026 年 12 月 15 日　|　会话专家本地候选 0.3.97　|　经营技能 0.2.108　|　平台复审中
+2026 年 12 月 15 日　|　会话专家本地候选 0.3.98　|　经营技能 0.2.108　|　平台复审中
+
+## 运营分析师 · 商家材料与实时店况
+
+12 月 15 日 11:32，运营分析师 0.3.96 的质量检测为 41.2 分，未达到 60 分。审核环境没有连上经营连接器，也未取得原店授权。实时待办、报告、磋商与订单登记均受阻。不能用虚构数据或重复提交补足结果。
+
+0.3.98 的三个快捷提问改为分析商家提供的周报、待办与洽谈记录。按指定材料提供有出处的结论。查店、核实当前状态和登记仍保留原有权限检查。两类请求一起出现时分别列出已核实结果和未完成项。经营技能维持 0.2.108。组合预览 1.8.4-preview.7 保留原首页配置，本次仅更新原运营分析师资产，不替换已发布团队。
+
+| 验收情形 | 预期 |
+| --- | --- |
+| 周报与日报重叠，部分指标为空或为零 | 保留原日期和数字，分开引用。缺失项不计为零，零基数不算增幅 |
+| 两条待办有期限，一条没有 | 有期限的按时间排列，未注明期限的单列 |
+| 洽谈记录乱序，缺少某段回复 | 按实际时间梳理，指出缺口，不推测买家意图 |
+| 同一来源同单重复，另有登记草稿 | 相同记录只计一次。草稿单列，不计入已登记金额 |
+| 无授权且没有商家材料 | 明确查询或登记未完成。只请求必要的脱敏材料，不提供空清单或模拟回执 |
 
 ## 12 月 15 日 · 首页技能关联复核
 
@@ -84,7 +98,7 @@
 
 ## 组合交付
 
-[组合包构建与核验](../portfolio-release-management.md)使用独立的配置预览版本 1.8.4-preview.6。原配置 1.8.3 仅为转换源。组合目录含 11 个文件，配置、专家和商家技能分别记录版本，附带技能的专家和开店团队都使用与独立技能一致的命令。平台导入仍须另行核实当前原应用、图标、技能和专家关联。
+[组合包构建与核验](../portfolio-release-management.md)使用独立的配置预览版本 1.8.4-preview.7。原配置 1.8.3 仅为转换源。组合目录含 11 个文件，配置、专家和商家技能分别记录版本，附带技能的专家和开店团队都使用与独立技能一致的命令。平台导入仍须另行核实当前原应用、图标、技能和专家关联。
 
 ## 可重复的本机验证
 
@@ -95,5 +109,5 @@ npm run build
 npm run verify:workbuddy-platform
 npm run verify:workbuddy-assets
 node_modules/.bin/vitest run tests/workbuddy-platform-pack.test.ts tests/workbuddy-export-config.test.ts tests/workbuddy-export-diff.test.ts tests/workbuddy-cloud-deploy-preflight.test.ts
-node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/package-chat-experts.mjs /private/tmp/kiwi-preview-0.3.97
+node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/package-chat-experts.mjs /private/tmp/kiwi-preview-0.3.98
 ```

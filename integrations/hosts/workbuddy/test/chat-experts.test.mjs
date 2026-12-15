@@ -191,6 +191,18 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         if (path.endsWith("/kiwi-cs-coach.md")) assert.doesNotMatch(agent,/kiwi-store|device recover|find_pending/);
         else assert.match(agent,/kiwi-merchant 连接器/);
         const prompt = agent.split("\n---\n")[1].split("\n\n").slice(1).join("\n\n");
+        if (path.endsWith("/kiwi-insights-analyst.md")) {
+          if (manifest.expertType !== "team") {
+            assert.match(manifest.displayDescription.zh, /查原店或登记订单需授权/);
+            assert.deepEqual(manifest.quickPrompts.map(item => item.zh.match(/我提供的(周报|待办|洽谈记录)/)?.[1]),
+              ["周报", "待办", "洽谈记录"]);
+          }
+          assert.match(prompt, /只读指定材料，不运行 store，不连接店铺/);
+          assert.match(prompt, /重叠周期不相加.*缺值不算零/);
+          assert.match(prompt, /重复订单只计一次.*未登记不计入已登记合计/);
+          assert.match(prompt, /按原单查回执，不重复登记/);
+          assert.match(prompt, /停止受阻的查询或登记.*不交空模板.*不用样例或旧数代替/);
+        }
         // Standalone ZIPs must never require a teammate they do not ship.
         if (manifest.expertType !== "team") {
           assert.doesNotMatch(prompt, /开通顾问|报价助理|运营分析师|客服教练|洽谈审批官|TeamCreate|SendMessage/);

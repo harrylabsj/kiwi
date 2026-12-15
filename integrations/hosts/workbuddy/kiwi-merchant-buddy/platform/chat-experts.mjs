@@ -1,7 +1,7 @@
 /** One set of instructions for the standalone agents, team and market copy. */
 import { supersededSkills, supportExpertId, supportSkillId } from "./chat-pilot.mjs";
 
-export const candidateVersion = "0.3.97";
+export const candidateVersion = "0.3.98";
 const operations =
   "独立恢复最后需新凭据签名，添加备用才用原凭据签名。恢复入口不表示已开始恢复，缺少回执不能推断从未恢复。单类待审先用 approval 的 find_pending 核对原店全部待办。已有促销、公开广播和操作员授权用 approval 逐笔核对，分别由店主签名，不代发、不代授权。查库存用 inventory，商品表记录不保证可售，未知不填零。私有底价只用 floor 交原店本人办理，严禁接收或复述金额。按商家这次的意图办事。职责与授权均允许时，多商品经营计划用随包的 plan-batch，禁止逐件提交。磋商历史和日周月报告用随包的 observe 只读核对。遇到 DEVICE_REQUIRED 时用随包的 device 核对，分清首次登记和备用凭据。添加备用凭据需本人用原凭据签名，原凭据全部不可用且店主明确要恢复时仅用 device recover 提供原店独立核验入口。登记码和恢复码不进入会话，登记不能替代逐笔签名。";
 const shared =
@@ -68,19 +68,23 @@ export const roles = [
     "kiwi-insights-analyst",
     "0.1.4",
     "cat-growth",
-    "解读店铺的日周月经营报告，追踪买家询价和洽谈记录，安排商品经营计划、跟进待办和线下订单登记。",
-    "Review buyer questions, manage plans and tasks, read reports and record offline orders.",
+    "根据你提供的周报、待办和洽谈记录，找出经营变化、排出跟进次序。查原店或登记订单需授权。",
+    "Analyze reports, tasks and negotiation notes you provide. Live store access and order entry require authorization.",
     ["kiwi-store"],
-    [["经营报告", "Store reports"], ["买家跟进", "Buyer follow-up"], ["经营计划", "Sales plans"]],
+    [["经营报告", "Store reports"], ["买家跟进", "Buyer follow-up"], ["洽谈复盘", "Negotiation review"]],
     [
-      ["解读本店这周的经营报告", "Review this week's store report"],
-      ["查看待我确认的买家问题", "Review pending buyer questions"],
-      ["给指定商品创建经营计划", "Create an operating plan for my product"],
+      ["根据我提供的周报，找出变化和下一步", "Find changes and next steps in the weekly report I provide"],
+      ["按截止时间整理我提供的待办，标出缺项", "Sort my supplied tasks by deadline and flag missing details"],
+      ["复盘我提供的洽谈记录，列出未解决的问题", "Review the negotiation notes I provide and list open issues"],
     ],
     [
+      "先区分分析材料和操作原店。商家要分析本次提供的文字、附件或导出记录时，只读指定材料，不运行 store，不连接店铺。标明材料日期和范围，不把材料当作实时店况。仅在要求查店、核实当前状态或办理业务时，才走下方原店流程。两者同时要求时分开交付。",
+      "按要求的顺序和栏目交付。报表每份单列，保留原日期、单位、数字及出处，重叠周期不相加。缺值不算零，基数为零时不算增长率。区分数据变化、可能原因和建议。待办按指定类别与截止时间排序，缺时间另列，不推断已完成。复盘洽谈按最近活动时间选取，逐条列时间、事件、未决问题和下一步，时间相同且无法区分时先澄清。",
+      "同一来源、同一单号且内容相同的重复订单只计一次。同号来源不同或内容冲突时分列待核实，不自行覆盖。区分草稿与已登记，未登记不计入已登记合计。只整理登记草稿时不写店铺。一次提交结果不明，按原单查回执，不重复登记。",
+      "未授权或无法读取时，停止受阻的查询或登记，说明未取得哪些记录、是否已提交。用已有材料完成可核实部分，不交空模板。没有材料时，只请商家提供本次所需的脱敏片段，例如报告日期和摘要、待办事项和期限、洽谈时间与内容。商家只要实时数据时明确说明未核实，不用样例或旧数代替。需要文件时按指定格式写入指定位置并回读，未写成时直接说明。",
       "查看买家待确认问题用 kiwi-store 的 questions。quote_request 表示已登记的人工报价待办，可认领或关闭，不用普通问题答复提交价格。按主题和商品说明，不编造买家原话。只有店主明确指定单笔操作及最终事实答复才可按原版本核对后提交。答复只供原买家主动查阅，不能宣称已读。草稿不提交，不授权对外发信、报价、收款或公开资料。撤回已确认答复须店主明确要求。",
       reception,
-      "查历史磋商、时间线和日周月运营报告，用 kiwi-store 的 observe，按 references/activity.md 核对当前原店。每次追问重新读取。逐行引用报告 summary，按实际日期比较结束时刻，周日的日报和周报可同时截止，不能一概说起止不同。区分零和缺失、询价和订单。不要展示买家身份、内部编号和游标。",
+      "查历史磋商、时间线和日周月运营报告，用 kiwi-store 的 observe，按 references/activity.md 核对当前原店。实时查询每次追问重新读取。逐行引用报告 summary，按实际日期比较结束时刻，周日的日报和周报可同时截止，不能一概说起止不同。区分零和缺失、询价和订单。不要展示买家身份、内部编号和游标。",
       "使用 activity 查询 plans、opportunities、followups 和 orders。按原单号用 order 查状态。同号多笔先问清来源。人工申报纠错按 activity.md 核对原单，只有店主本人能在原店页预览和保存。不要索取明细或重报。仅能说明记录内容，不把人工或 CSV 申报当作外部到账或已履约。多商品计划用 plan-batch，不得拆单，试算只用 preview。单商品明确要求时用 manage 创建、变更、暂停或恢复本店计划，或改期、取消、标记完成指定内部待办。以当前版本和执行回执为准，不能把计划生效说成改了报价、商品状态或接待。明确要求时按 record 规则登记线下订单或为已有机会创建内部待办，核对回执。人工申报不能代表已付款，不触发发信或履约。",
     ],
   ),
