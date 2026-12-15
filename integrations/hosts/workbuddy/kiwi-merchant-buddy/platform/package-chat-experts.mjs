@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { merchantHome, homeMarket } from "./merchant-home.mjs";
 import { verifyIconBindings } from "./review-icons.mjs";
-import { createChatPreview, createChatPilot, renderPlatformChat } from "./chat-pilot.mjs";
+import { createChatPreview, createChatPilot, merchantEditorConfig, renderPlatformChat } from "./chat-pilot.mjs";
 import { roles, lead, candidateVersion, buildMarketCandidate, teamCoordinator } from "./chat-experts.mjs";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
@@ -250,6 +250,7 @@ export function buildChatExperts(
       : createChatPilot(sourceConfig, storeSkillId);
   const translated = renderPlatformChat(json(platformBase), industry);
   if (storeSkillId) verifyIconBindings(translated, iconDir);
+  const editorConfig = storeSkillId && merchantEditorConfig(translated);
   const market = buildMarketCandidate(json(join(root, "out/market.json")), industry, storeSkillId);
   const modes = industry.ui.nav.items.find((i) => i.id === "home").config.modes.items;
   const scenes = modes.flatMap((m) => m.scenes);
@@ -294,7 +295,7 @@ export function buildChatExperts(
     };
     put(dest, "manifest.json", summary);
     put(dest, "review.json", { local_preview: true, market: homeMarket(market, visible), modes: visible });
-    if (storeSkillId) put(dest, "industry-config.platform-import.json", merchantHome(translated));
+    if (editorConfig) put(dest, "industry-config.platform-import.json", editorConfig);
     add(
       dest,
       "README.md",

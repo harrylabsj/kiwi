@@ -507,6 +507,30 @@ export function renderPlatformChat(base, local) {
   return output;
 }
 
+// The publishing console uses os_* assets. The original Buddy editor
+// exported these separate skill_* references after selecting each name.
+// Keep the decimal suffixes as strings (they exceed Number.MAX_SAFE_INTEGER).
+const storeAsset = "os_ae48e2d5c43986ff";
+const editorSkills = new Map([
+  [storeAsset, "skill_2132674445764964352"],
+  [supportSkillId, "skill_2103028631715672064"],
+]);
+
+export function merchantEditorConfig(draft) {
+  const output = merchantHome(draft);
+  const modes = output.ui.nav.items.find(item => item.id === "home").config.modes.items;
+  for (const mode of modes) {
+    const expected = mode.modeId === "insights" ? [supportSkillId, storeAsset] : [storeAsset];
+    const skills = mode.skills;
+    if (!Array.isArray(skills) || skills.length !== expected.length ||
+        expected.some(id => skills.filter(skill => skill.id === id).length !== 1)) {
+      throw Error("请在原应用重新核对技能关联 " + mode.modeId);
+    }
+    for (const skill of skills) skill.id = editorSkills.get(skill.id);
+  }
+  return output;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [source, storeSkillId, out, flag, iconDir] = process.argv.slice(2);
   if (!source || !storeSkillId || !out) throw Error("需要原平台导出、已核实的技能 ID 和新输出路径");
@@ -518,5 +542,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw Error("需要平台原始导出，不能使用本地场景源");
   const draft = renderPlatformChat(base, createChatPilot(local, storeSkillId));
   verifyIconBindings(draft, flag === "--icon-dir" ? iconDir : undefined);
-  writeFileSync(out, JSON.stringify(merchantHome(draft), null, 2) + "\n", { flag: "wx" });
+  writeFileSync(out, JSON.stringify(merchantEditorConfig(draft), null, 2) + "\n", { flag: "wx" });
 }

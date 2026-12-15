@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ICONS } from "../kiwi-merchant-buddy/platform/build-platform-pack.mjs";
 import { platformIcon, verifyIconBindings } from "../kiwi-merchant-buddy/platform/review-icons.mjs";
-import { createChatPreview, renderPlatformChat } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
+import { createChatPilot, createChatPreview, merchantEditorConfig, renderPlatformChat } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
 import { buildChatExperts } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
 
 const root = new URL("../kiwi-merchant-buddy/platform/", import.meta.url);
@@ -56,11 +56,15 @@ test("formal outputs reject stale CDN icons and require an exact per-slot readba
   }
   writeFileSync(base, JSON.stringify(fixture));
   execFileSync(process.execPath, [
-    fileURLToPath(new URL("chat-pilot.mjs", root)), base, "os_0000000000000001",
+    fileURLToPath(new URL("chat-pilot.mjs", root)), base, "os_ae48e2d5c43986ff",
     exportPath, "--icon-dir", dir,
   ]);
   const rendered = JSON.parse(readFileSync(exportPath));
   assert.equal(verifyIconBindings(rendered, dir), 24);
+  const store = "skill_2132674445764964352";
+  assert.deepEqual(modes(rendered).map(m => m.skills.map(s => s.id)), [
+    [store], [store], ["skill_2103028631715672064", store], [store],
+  ]);
   for (const key of ["authConfig", "jointAuth", "models", "templateId", "brand"])
     assert.deepEqual(rendered[key], v8[key]);
   const first = items[0].icon;
@@ -74,6 +78,23 @@ test("formal outputs reject stale CDN icons and require an exact per-slot readba
   assert.throws(() => verifyIconBindings(draft, dir), /地址无效或重复/);
   items[1].icon = "https://example.invalid/icon.svg";
   assert.throws(() => verifyIconBindings(draft, dir), /地址无效或重复/);
+});
+
+test("editor exports reject unmapped, missing, duplicate and misplaced skills", () => {
+  const draft = renderPlatformChat(v8, createChatPilot(source, "os_ae48e2d5c43986ff"));
+  const copy = structuredClone(draft);
+  merchantEditorConfig(draft);
+  assert.deepEqual(draft, copy);
+  for (const bad of [
+    [], [{id: "os_0000000000000001"}], [...modes(draft)[0].skills, ...modes(draft)[0].skills],
+    modes(draft)[2].skills,
+  ]) {
+    const changed = structuredClone(draft);
+    modes(changed)[0].skills = bad;
+    assert.throws(() => merchantEditorConfig(changed), /重新核对技能关联/);
+  }
+  modes(copy)[2].skills = [modes(copy)[0].skills[0], modes(copy)[0].skills[0]];
+  assert.throws(() => merchantEditorConfig(copy), /重新核对技能关联/);
 });
 
 test("simulation, store settings, reporting and order actions have distinct routes", () => {
