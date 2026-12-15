@@ -256,7 +256,7 @@ it("requires matching relative product paths and refuses mixed or reversed layou
   for (const [from, to] of [
     [original, join(copy, "merchant-identity.json")], [original, external.saved],
     [external.current, snapshot], [snapshot, original], [external.current, external.current],
-  ]) {
+  ] as const) {
     expect(verify(source, copy, productArgs(from, to))).toEqual({ status: "hold", reason: "overlap" });
   }
 });
@@ -299,7 +299,6 @@ it("rejects missing or duplicate product flags without falling back to the defau
     expect(out.stderr).not.toContain(token);
   }
 });
-
 
 it("does not accept a core database as the explicit product file", () => {
   for (const dir of [source, copy]) unlinkSync(join(dir, "products.json"));
