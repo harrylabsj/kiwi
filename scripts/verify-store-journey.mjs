@@ -258,6 +258,20 @@ async function account() {
   }
   return {
     lookup,
+    async installation(openingId) {
+      const { CatalogClient } = await import("../dist/cloud/catalog-client.js");
+      const client = new CatalogClient({
+        baseUrl: catalog,
+        fetchImpl: async (url, init) => {
+          const path = new URL(url).pathname;
+          assert.equal(path, "/v1/accounts/store-openings/" + openingId);
+          assert.equal(new Headers(init.headers).get("cookie"), cookie);
+          const result = await bridge("GET", path, undefined, { cookie, origin: catalog });
+          return new Response(result.text, { status:result.status, headers:{ "content-type":"application/json" } });
+        },
+      });
+      return client.readStoreOpeningInstallation(cookie, openingId);
+    },
     async protectedRequest(method, path, body) {
       assert.match(path, /^\/v1\/accounts\/store-openings(?:\/(?:current|opn_[A-Za-z0-9_-]{32})(?:\/(?:confirm|cancel))?)?$/);
       const result = await bridge(method, path, body, { cookie, origin: catalog });
@@ -2919,17 +2933,63 @@ async function run() {
       assert.equal(exit,0);
       return reply;
     };
+    let exportData, installedVersion;
+    if (process.argv.includes("--lost-publish-directory")) {
+      // 先删除整个模拟原工作区（含绑定），再经运行实例的真实导出接口取配置。
+      assert.equal(new URL(base).hostname, "127.0.0.1");
+      assert.equal(origin, "https://kiwi-fixture.app.workbuddy.host");
+      assert.equal(host.workspace, join(root, "application"));
+      assert.equal(host.target, join(host.workspace, "publish"));
+      assert.ok(existsSync(join(host.target, "package.json")));
+      rmSync(host.workspace, { recursive: true });
+      assert.equal(existsSync(host.workspace), false);
+      installedVersion = read(join(artifact, "package.json")).version;
+      assert.equal(installedVersion, host.release.version);
+      const current = await local(base + "/merchant/api/v1/runtime/status", { headers: { cookie: ownerCookie } });
+      assert.equal(current.status, 200);
+      const runtimeStatus = await current.json();
+      assert.equal(runtimeStatus.deployment_export_available, true);
+      const info = await local(base + "/merchant/api/session", { headers: { cookie: ownerCookie } });
+      assert.equal(info.status, 200);
+      const session = await info.json();
+      assert.ok(session.csrf_token);
+      const exportedResponse = await local(base + "/merchant/api/v1/deployment-config/export", {
+        method: "POST",
+        headers: { cookie: ownerCookie, origin, "content-type": "application/json", "x-csrf-token": session.csrf_token },
+        body: JSON.stringify({}),
+      });
+      assert.equal(exportedResponse.status, 200);
+      exportData = await exportedResponse.json();
+      assert.equal(exportData.format, "kiwi-deployment-config-export/1");
+      assert.equal(exportData.files.length, 2);
+      assert.equal(exportData.files[0].content, readFileSync(join(artifact, "cloud.config.json"), "utf8"));
+      assert.equal(exportData.files[1].content, readFileSync(join(artifact, "pilot", "merchant.yaml"), "utf8"));
+      console.log("PASS original workspace removed first; config exported via the real owner API", installedVersion);
+    }
     await stop();
     let managedArtifact = artifact, adoption;
     if (process.argv.includes("--lost-publish-directory")) {
       // M5 串联演练：原发布目录丢失 → 导出配置接管（路径 B）→ 后续受管升级（路径 A）。
+      rmSync(artifact, { recursive: true });
+      assert.equal(existsSync(artifact), false);
+      assert.equal(existsSync(host.workspace), false);
       const {adoptLostPublishDirectory}=await import("./fixtures/lost-publish-directory.mjs");
-      adoption=await adoptLostPublishDirectory({artifact,origin,appId:opening.app_id});
+      const projection = await ownerAccount.installation(confirmed.opening_id);
+      assert.equal(projection?.status, "published");
+      assert.equal(projection.installation?.app_id, opening.app_id);
+      adoption=await adoptLostPublishDirectory({origin,appId:opening.app_id,exportData,fromVersion:installedVersion,projection});
+      assert.equal(existsSync(host.workspace), false);
+      assert.equal(existsSync(artifact), false);
       managedArtifact=adoption.directory;
     }
-    const managedStore=await verifyManagedStore({base,port,artifact:managedArtifact,state,ownerCookie,opening,origin,
-      ownerAccount,local,transport,assertConversationEntry,verifyOriginalEndpoint,verifyBuyer,
-      counts,desktopRead,sku:table.products[0].sku});
+    let managedStore;
+    try {
+      managedStore = await verifyManagedStore({base,port,artifact:managedArtifact,state,ownerCookie,opening,origin,
+        ownerAccount,local,transport,assertConversationEntry,verifyOriginalEndpoint,verifyBuyer,
+        counts,desktopRead,sku:table.products[0].sku});
+    } finally {
+      adoption?.dispose();
+    }
     console.log(JSON.stringify({result:"PASS",...(adoption?{lost_publish_directory:adoption.evidence}:{}),managed_store:managedStore,installed_runtime:installedReport,
       ...counts(),protected_reviews:reviewCount,entry_checks:entryChecks}));
     return;

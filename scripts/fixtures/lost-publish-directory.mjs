@@ -2,13 +2,14 @@
 // --managed-failover --lost-publish-directory.
 //
 // Chain under test (docs/workbuddy-upgrade-without-publish-directory.md M5):
-//   export config from the stopped instance -> restore-export into a fresh
-//   platform-bound empty directory -> adopted-config prepare/claim with a
-//   verified next program -> hand the restored directory to the managed
-//   (workbench) upgrade path. The second upgrade then needs no publish directory.
+//   the original simulated workspace (binding included) is deleted first, then
+//   config is exported through the running instance's real owner API. After
+//   shutdown the installed program copy is removed too. Only the export and an
+//   independently built next package are used: restore-export into a fresh
+//   platform-bound empty directory -> discover -> adopted-config prepare/claim
+//   -> dependency install -> managed (workbench) upgrade path.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,28 +19,21 @@ import { deploymentPlan } from "../../integrations/hosts/workbuddy/kiwi-merchant
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)),
   "../../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts");
-const hashText = value => "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
 
-export async function adoptLostPublishDirectory({ artifact, origin, appId }) {
+export async function adoptLostPublishDirectory({ exportData, origin, appId, fromVersion, projection }) {
   assert.ok(appId, "platform app id is required for the fresh binding");
+  assert.equal(exportData?.format, "kiwi-deployment-config-export/1");
+  assert.ok(/^\d+\.\d+\.\d+$/.test(fromVersion), "the online version comes from the real installation");
   const work = mkdtempSync(path.join(tmpdir(), "kiwi-lost-publish-"));
   const retained = mkdtempSync(path.join(tmpdir(), "kiwi-adopted-store-"));
   const adopted = path.join(retained, "publish");
   let completed = false;
   try {
-    const configText = readFileSync(path.join(artifact, "cloud.config.json"), "utf8");
-    const profileText = readFileSync(path.join(artifact, "pilot", "merchant.yaml"), "utf8");
-    // The declared online version comes from the workbench, not from local files.
-    // The adopted program stays a real development build: the managed launcher
-    // rejects synthetic rehearsal versions as its starting program.
-    const fromVersion = "0.12.48";
-    const files = [
-      { path: "cloud.config.json", content: configText, sha256: hashText(configText) },
-      { path: "pilot/merchant.yaml", content: profileText, sha256: hashText(profileText) },
-    ];
-    const digest = hashText(JSON.stringify(files.map(file => ({ path: file.path, sha256: file.sha256 }))));
+    const configText = exportData.files[0].content;
+    const profileText = exportData.files[1].content;
+    const digest = exportData.digest;
     const exported = path.join(work, "export.json");
-    writeFileSync(exported, JSON.stringify({ format: "kiwi-deployment-config-export/1", files, digest }), { mode: 0o600 });
+    writeFileSync(exported, JSON.stringify(exportData), { mode: 0o600, flag: "wx" });
 
     // A different, freshly bound workspace. Nothing is copied from the old directory.
     const workspace = path.join(work, "workspace");
@@ -53,7 +47,7 @@ export async function adoptLostPublishDirectory({ artifact, origin, appId }) {
     const source = path.join(scratch, "src");
     const staged = path.join(scratch, "program");
     for (const folder of [scratch, source, staged]) mkdirSync(folder, { mode: 0o700 });
-    const manifest = developmentProgram(source);
+    const manifest = developmentProgram(source, { rehearsalVersion: "9.1.0" });
     const toVersion = JSON.parse(readFileSync(path.join(source, "package.json"), "utf8")).version;
     const plan = deploymentPlan(source, staged, toVersion, manifest.artifact_sha256);
     plan.copyTo(staged);
@@ -77,7 +71,16 @@ export async function adoptLostPublishDirectory({ artifact, origin, appId }) {
     assert.equal(readFileSync(path.join(restored, "cloud.config.json"), "utf8"), configText);
     assert.equal(readFileSync(path.join(restored, "pilot/merchant.yaml"), "utf8"), profileText);
 
-    const prep = ["prepare", "--workspace", workspace, "--app-id", appId, "--origin", origin,
+    // Discovery runs before any preparation, exactly as the skill instructs.
+    const projectionFile = path.join(work, "installation.json");
+    writeFileSync(projectionFile, JSON.stringify(projection), { mode: 0o600, flag: "wx" });
+    const catalog = ["--catalog-installation", projectionFile];
+    const discovered = run("discover-target.mjs", [workspace, appId, origin, ...catalog]);
+    assert.equal(discovered.status, "config_restored");
+    assert.equal(discovered.local_program, "absent");
+
+    console.log("PASS restored store matched the original Catalog installation");
+    const prep = ["prepare", ...catalog, "--workspace", workspace, "--app-id", appId, "--origin", origin,
       "--staged", staged, "--from-version", fromVersion, "--version", toVersion,
       "--artifact-sha256", manifest.artifact_sha256, "--adopted-config"];
     const dry = run("upgrade-in-place.mjs", [...prep, "--dry-run"]);
@@ -94,7 +97,11 @@ export async function adoptLostPublishDirectory({ artifact, origin, appId }) {
     installCloud({ root: path.join(work, "adopted-install"), artifact: restored });
     renameSync(restored, adopted);
     completed = true;
-    return { directory: adopted, evidence: { from: fromVersion, to: toVersion, operation_id: row.operation_id } };
+    return {
+      directory: adopted,
+      evidence: { from: fromVersion, to: toVersion, operation_id: row.operation_id },
+      dispose: () => rmSync(retained, { recursive: true, force: true }),
+    };
   } finally {
     rmSync(work, { recursive: true, force: true });
     if (!completed) rmSync(retained, { recursive: true, force: true });

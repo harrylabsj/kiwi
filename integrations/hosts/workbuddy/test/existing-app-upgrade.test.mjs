@@ -133,8 +133,7 @@ test("empty directory, missing binding, migrated absolute path and legacy calls 
   assert.equal(run([f.workspace, id, "https://other.app.workbuddy.host"], false, "discover-target").code, "TARGET_ORIGIN_MISMATCH");
 });
 
-test("restores a workbench config export into a bound empty directory and adopts it for upgrade", () => {
-  const f = fixture();
+function restoredExport(f, archive = false) {
   const hashText = value => "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
   const configText = readFileSync(path.join(f.live, "cloud.config.json"), "utf8");
   const profileText = readFileSync(path.join(f.live, "pilot/merchant.yaml"), "utf8");
@@ -145,8 +144,12 @@ test("restores a workbench config export into a bound empty directory and adopts
   const digest = hashText(JSON.stringify(files.map(file => ({ path: file.path, sha256: file.sha256 }))));
   const exported = path.join(f.dir, "export.json");
   write(f.dir, "export.json", { format: "kiwi-deployment-config-export/1", files, digest });
-  // The original publish directory is gone; only the platform binding remains.
-  rmSync(f.live, { recursive: true });
+  // The original publish directory is gone (or unreadable); only the binding remains.
+  if (archive) {
+    const old = path.join(f.dir, "archived");
+    renameSync(f.live, old);
+    chmodSync(old, 0o000);
+  } else rmSync(f.live, { recursive: true });
   mkdirSync(f.live);
   assert.equal(run(["restore-export", f.workspace, id, origin, exported, "sha256:" + "0".repeat(64)], false, "recover-source").code, "EXPORT_DIGEST_MISMATCH");
   assert.equal(run(["restore-export", f.workspace, id, "https://other.app.workbuddy.host", exported, digest], false, "recover-source").code, "EXPORT_IDENTITY_MISMATCH");
@@ -159,6 +162,12 @@ test("restores a workbench config export into a bound empty directory and adopts
   assert.equal(readFileSync(path.join(f.live, "cloud.config.json"), "utf8"), configText);
   assert.equal(readFileSync(path.join(f.live, "pilot/merchant.yaml"), "utf8"), profileText);
   assert.equal(run(["restore-export", f.workspace, id, origin, exported, digest], false, "recover-source").code, "RESTORE_REQUIRES_EMPTY_DIRECTORY");
+  return { exported, digest, configText, profileText };
+}
+
+test("restores a workbench config export into a bound empty directory and adopts it for upgrade", () => {
+  const f = fixture();
+  const { configText, profileText } = restoredExport(f);
   // Without a previous local program the ordinary prepare still refuses; the
   // adopted path pins the online version from the workbench and keeps identity.
   assert.equal(run(f.prep, false).code, "TARGET_VERSION_UNAVAILABLE");
@@ -172,6 +181,121 @@ test("restores a workbench config export into a bound empty directory and adopts
   assert.equal(JSON.parse(readFileSync(path.join(f.live, "package.json"))).version, "0.12.43");
   assert.match(readFileSync(path.join(f.live, "app/main.js"), "utf8"), /0\.12\.43/);
   assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage]).status, "submission_reserved");
+});
+
+test("discovery accepts a verified config-only restore and cross-checks the Catalog receipt", () => {
+  const f = fixture();
+  restoredExport(f);
+  const discovered = run([f.workspace, id, origin], true, "discover-target");
+  assert.equal(discovered.status, "config_restored");
+  assert.equal(discovered.local_program, "absent");
+  const projection = path.join(f.dir, "installation.json");
+  write(f.dir, "installation.json", { status: "published", deploymentRef: "sha256:" + "b".repeat(64),
+    installation: { app_id: id, runtime_origin: origin, deployment_id: "dep1", generation: 1, service_epoch: 1,
+      artifact_digest: "sha256:" + "a".repeat(64) } });
+  assert.equal(run([f.workspace, id, origin, "--catalog-installation", projection], true, "discover-target").status, "config_restored");
+  const wrong = path.join(f.dir, "wrong-shop.json");
+  write(f.dir, "wrong-shop.json", { status: "published", deploymentRef: "sha256:" + "b".repeat(64),
+    installation: { app_id: "wbapp_other", runtime_origin: origin, deployment_id: "dep1", generation: 1,
+      service_epoch: 1, artifact_digest: "sha256:" + "a".repeat(64) } });
+  assert.equal(run([f.workspace, id, origin, "--catalog-installation", wrong], false, "discover-target").code, "CATALOG_INSTALLATION_MISMATCH");
+  const dry = run([...f.prep, "--adopted-config", "--catalog-installation", projection, "--dry-run"]);
+  assert.equal(dry.status, "dry_run");
+  assert.equal(dry.local_program, "absent");
+  assert.equal(run([...f.prep, "--adopted-config", "--catalog-installation", wrong, "--dry-run"], false).code, "CATALOG_INSTALLATION_MISMATCH");
+});
+
+test("discovery and adoption require the exact two restored files", () => {
+  const f = fixture();
+  restoredExport(f);
+  write(f.live, "app/main.js", "export const legacy = true;");
+  assert.equal(run([f.workspace, id, origin], false, "discover-target").code, "ADOPTION_DIRECTORY_NOT_CONFIG_ONLY");
+  assert.equal(run([...f.prep, "--adopted-config"], false).code, "ADOPTION_DIRECTORY_NOT_CONFIG_ONLY");
+  rmSync(path.join(f.live, "app"), { recursive: true });
+  write(f.live, "pilot/merchant.yaml", "agent_id: changed-profile\n");
+  assert.equal(run([f.workspace, id, origin], false, "discover-target").code, "PRESERVED_IDENTITY_CHANGED");
+});
+
+test("a recovery receipt is scoped to its application and directory", () => {
+  const f = fixture(), g = fixture();
+  restoredExport(f);
+  const other = "wbapp_other", site = "https://other-shop.app.workbuddy.host";
+  write(f.workspace, "." + other + ".genie", "appId: " + other + "\nlocalDir: other\n");
+  cpSync(g.live, path.join(f.workspace, "other"), { recursive: true });
+  write(f.workspace, "other/cloud.config.json", { public_origin: site, data_dir: "/workspace/other" });
+  const args = g.prep.map(x => x === id ? other : x === origin ? site : x === g.workspace ? f.workspace : x);
+  assert.equal(run([...args, "--dry-run"]).local_program, "present");
+  assert.equal(run([f.workspace, id, origin], true, "discover-target").status, "config_restored");
+});
+
+test("a retry joins the same adoption and a missing receipt stops the claim", () => {
+  const f = fixture();
+  restoredExport(f);
+  const prep = [...f.prep, "--adopted-config"];
+  const row = run(prep);
+  assert.equal(run(prep).operation_id, row.operation_id);
+  const folder = path.join(f.workspace, ".kiwi-upgrades");
+  const receipts = readdirSync(folder).filter(name => /^restored-.*\.json$/.test(name));
+  assert.equal(receipts.length, 1);
+  renameSync(path.join(folder, receipts[0]), path.join(f.dir, "held-receipt"));
+  assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage], false).code,
+    "ADOPTION_RECEIPT_REQUIRED");
+});
+
+test("Catalog app and origin alone are not a complete installation", () => {
+  const f = fixture();
+  restoredExport(f);
+  const file = path.join(f.dir, "partial.json");
+  write(f.dir, "partial.json", { status: "published", deploymentRef: "sha256:" + "b".repeat(64),
+    installation: { app_id: id, runtime_origin: origin } });
+  assert.equal(run([...f.prep, "--adopted-config", "--catalog-installation", file], false).code,
+    "CATALOG_INSTALLATION_MISMATCH");
+});
+
+test("adoption keeps the ordinary version check on a directory that still has a program", () => {
+  const f = fixture();
+  const wrong = f.prep.map(value => value === "0.12.32" ? "0.12.31" : value);
+  assert.equal(run([...wrong, "--dry-run"], false).code, "LOCAL_AND_ONLINE_VERSION_DIFFER");
+  assert.equal(run([...wrong, "--adopted-config", "--dry-run"], false).code, "LOCAL_AND_ONLINE_VERSION_DIFFER");
+  // Even with the adopted flag, a versioned install reports a local program.
+  const dry = run([...f.prep, "--adopted-config", "--dry-run"]);
+  assert.equal(dry.local_program, "present");
+});
+
+test("prepare and claim reject a profile swapped after the verified restore", () => {
+  const f = fixture();
+  restoredExport(f);
+  write(f.live, "pilot/merchant.yaml", "owner_id: different-fixture-shop\nagent_id: other-shop\n");
+  assert.equal(run([...f.prep, "--adopted-config", "--dry-run"], false).code, "PRESERVED_IDENTITY_CHANGED");
+  assert.equal(run([...f.prep, "--adopted-config"], false).code, "PRESERVED_IDENTITY_CHANGED");
+});
+
+test("claim re-checks the restore receipt before reserving a submission", () => {
+  const f = fixture();
+  restoredExport(f);
+  const row = run([...f.prep, "--adopted-config"]);
+  assert.equal(row.status, "prepared");
+  write(f.live, "pilot/merchant.yaml", "owner_id: different-fixture-shop\nagent_id: other-shop\n");
+  assert.equal(run(["claim-publish", ...f.target, "--operation", row.operation_id, "--staged", f.stage], false).code, "PRESERVED_IDENTITY_CHANGED");
+});
+
+test("a hand-assembled config directory without a restore receipt cannot be adopted", () => {
+  const f = fixture();
+  const configText = readFileSync(path.join(f.live, "cloud.config.json"), "utf8");
+  rmSync(f.live, { recursive: true });
+  mkdirSync(path.join(f.live, "pilot"), { recursive: true });
+  writeFileSync(path.join(f.live, "cloud.config.json"), configText);
+  writeFileSync(path.join(f.live, "pilot", "merchant.yaml"), "agent_id: original-shop\n");
+  assert.equal(run([...f.prep, "--adopted-config", "--dry-run"], false).code, "ADOPTION_RECEIPT_REQUIRED");
+});
+
+test("the original archive is unreadable but the adopted directory still prepares", () => {
+  const f = fixture();
+  restoredExport(f, true);
+  const old = path.join(f.dir, "archived");
+  try {
+    assert.equal(run([...f.prep, "--adopted-config"]).status, "prepared");
+  } finally { chmodSync(old, 0o700); }
 });
 
 test("verifies the pinned program, repairs old distribution metadata and restores the full previous file set", () => {

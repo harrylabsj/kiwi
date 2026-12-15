@@ -5,7 +5,7 @@ import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, r
   readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
-import { resolveBoundDirectory, resolveUpgradeTarget } from "./resolve-upgrade-target.mjs";
+import { resolveBoundDirectory, resolveUpgradeTarget, restoredReceiptPath } from "./resolve-upgrade-target.mjs";
 
 const schema = "kiwi.workbuddy.source-backup/1";
 const hiddenHostState = name => name === ".workbuddy" || name === ".kiwi-upgrades" || /^\.wbapp_.*\.genie$/.test(name);
@@ -85,6 +85,17 @@ function restoreExport(scope, location, expectedDigest) {
     }
     const current = resolveBoundDirectory(scope);
     if (current.local_dir !== target.local_dir || readdirSync(target.local_dir).length) throw new Error("RESTORE_TARGET_CHANGED");
+    const receipt = restoredReceiptPath(target);
+    mkdirSync(path.dirname(receipt), { recursive: true, mode: 0o700 });
+    const pending = path.join(temp, "restore.json");
+    writeFileSync(pending, JSON.stringify({
+      schema: "kiwi.workbuddy.restored-export/1", directory: target.local_dir,
+      app_id: target.app_id, origin: target.origin, digest: expectedDigest,
+      files: files.map(entry => ({ path: entry.path, sha256: entry.sha256 })),
+      restored_at: new Date().toISOString(),
+    }) + "\n", { mode: 0o600, flag: "wx" });
+    // Keep the target empty and retryable if the receipt cannot be persisted.
+    renameSync(pending, receipt);
     renameSync(staged, target.local_dir);
     return { status: "export_restored", files: files.length, digest: expectedDigest, origin: target.origin };
   } finally { rmSync(temp, { recursive: true, force: true }); }

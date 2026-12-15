@@ -36,7 +36,7 @@ export function developmentProgram(source, { rehearsalVersion } = {}) {
   assert.equal(runtime.version, pkg.version);
   if (rehearsalVersion !== undefined) {
     // Synthetic versions in a disposable tree. The checkout and release inputs stay intact.
-    assert.match(rehearsalVersion, /^9\.1\.[12]$/);
+    assert.match(rehearsalVersion, /^9\.1\.[012]$/);
     pkg.version = rehearsalVersion;
   }
   assert.deepEqual(runtime.dependencies, json(join(repo, "package.json")).dependencies);
