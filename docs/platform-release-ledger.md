@@ -2,6 +2,18 @@
 
 最近一次发布与生产部署均为 2026-12-15（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
+## 2026-12-15 kiwi 0.12.50 / Catalog 0.5.36 发布与生产部署
+
+- 发布：受保护 portfolio run [49519007191](https://github.com/harrylabsj/kiwi/actions/runs/49519007191)（`workflow_dispatch`，ref `57b60e684e984c46728175402537241b9e04140d`）成功；发布 npm `@harrylabsj/kiwi` 0.12.50、`@harrylabsj/kiwi-merchant-cloud` 0.12.50 和 PyPI `kiwi-catalog` 0.5.36；`@harrylabsj/kiwi-dsh-plugin` 0.1.6 与 `shopping-cli` 3.2.13 未重发。
+- 部署（kiwi-hk，2026-12-15 20:12–20:13 北京时间，部署完成 12:14Z）：
+  - 部署前快照 `/home/kiwi-merchant-v2/backups/pre-0.12.50-final-20261215T121114Z.tgz`（data + config）；网关 oauth 备份 `/opt/kiwi-gateway/data/oauth-pre-0.12.50-20261215T121114Z.sqlite`；catalog 快照 `/opt/kiwi-catalog-backups/catalog-pre-0.5.36-20261215T121114Z.sqlite`（user_version 66，quick_check ok）。
+  - 运行时 `releases/kiwi-0.12.50-20261215T121114Z` 与工作台 `releases/kiwi-0.12.50-workbench-20261215T121114Z`（npm `@harrylabsj/kiwi@0.12.50`）；drop-in `10-kiwi-runtime-0.12.50.conf` / `10-kiwi-workbench-0.12.50.conf`，旧 0.12.49 配置改名 `.disabled-20261215T121114Z` 保留回滚。
+  - 网关 `/opt/kiwi-gateway/app` 由 0.12.50 tarball 解包并 `npm install --omit=dev` 后原子切换，旧版保留 `app.prev-20261215T121114Z`。
+  - Catalog 新增 `/opt/kiwi-catalog-0.5.36-admin-0.2.36`（PyPI 0.5.36 + 从 tag v0.2.36 源提交 2d12cd5 构建的私有 admin 0.2.36 wheel），drop-in `99999999999999999999999999999999-package-0.5.36-admin-0.2.36.conf`；schema user_version 66 未变，quick_check ok。
+  - shopping-api 3.2.13 未动。
+- 验证：五个服务 active；网关 `/health`、两个 OAuth metadata，Catalog `/health` 与 `/portal/dashboard`，`https://veyquo.com/merchant/`、Veyquo agent-card 均 200，`/a2a` 405（预期）；重启后各服务 error 级日志为空。
+- 部署后验收：从已发布的 npm 0.12.50 包运行 Veyquo `VQ-001` 2 个的签名非约束链路（search → catalog_card → quote → negotiation → preaccept → agreement_terms → agreement → handoff）全部通过，agreement `agreement-01a279a0-1c3c-716b-af2a-0b5272a5bdbd`；`verify-release-acceptance` 通过；未下单、未付款、未锁库存。
+
 ## 2026-12-15 · 原店升级与开店授权发行候选
 
 Kiwi 与商家云 0.12.50，配套 [Catalog 0.5.36](https://github.com/harrylabsj/kiwi-catalog/pull/50) 和私有门户 0.2.36。门户标签已核对。公开渠道选择 npm、merchant-cloud、kiwi-catalog。DSH 0.1.6 已在 npm 发行，购物客户端沿用原锁定版本。
