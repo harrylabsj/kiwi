@@ -33,7 +33,7 @@
 
 - [生成器](../../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/build-platform-pack.mjs)统一使用 currentColor、无填充。内联时继承文字颜色，独立 SVG 文档使用根节点深色媒体规则。只改 4 个模式和 26 个场景图标，保留头像和品牌。
 - [图标核验](../../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/review-icons.mjs)在写入平台文件前核对 30 个位置、文件名和实物。保留 V8 原快照和 URL 供比对。普通本地预览不用平台权限，正式导出若含 V8 地址、重复、丢失、错位、未知来源或内容差异则停止。
-- 将来允许编辑原应用时，在原应用逐项替换图标并重新导出。将导出引用的 30 个公开 SVG 原样另存到同一目录，文件名保留 CDN URL 末段的 UUID.svg。转换命令新增 `--icon-dir` 指向此目录。比较时仅忽略文件首尾空白。离线校验不会自行访问 CDN，也不验证文件的下载来源。平台改变 CDN 格式或重写 SVG 时须先核对差异。
+- WorkBuddy 编辑页要求上传尺寸至少 48×48。页面显示尺寸为 16×16。运行 `node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/review-icons.mjs --write-upload-icons <新目录>` 生成 30 个 48×48 文件，沿用同一坐标、图形、描边和主题规则。原预览中的 16×16 文件仅供显示。将文件按原文件名替换到原应用并重新导出。将导出引用的 30 个公开 SVG 原样另存到同一目录，文件名保留 CDN URL 末段的 UUID.svg。转换命令新增 `--icon-dir` 指向此目录。比较时仅忽略文件首尾空白。离线校验不会自行访问 CDN，也不验证文件的下载来源。平台改变 CDN 格式或重写 SVG 时须先核对差异。
 - 用 Chrome 和实际客户端分别检查两种主题。浏览器内联通过不能保证平台外链的主题传递、样式清洗或渲染。平台确认前不标为审核通过。
 
 ## 开通顾问 0.2.4 的同源问题
