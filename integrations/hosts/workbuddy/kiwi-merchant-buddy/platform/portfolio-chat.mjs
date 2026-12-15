@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildPlatformPack, CONFIG_PATH } from "./build-platform-pack.mjs";
+import { merchantHome, homeMarket, homeIcons } from "./merchant-home.mjs";
 import { createChatPreview } from "./chat-pilot.mjs";
 import { buildMarketCandidate, candidateVersion, lead, roles } from "./chat-experts.mjs";
 import { buildChatExperts, validateChatCard, verifyAdvisorContents } from "./package-chat-experts.mjs";
@@ -29,12 +30,13 @@ function expectedPreview() {
   assert.equal(delivery.local_preview, true);
   assert.equal(delivery.platform_import, false);
   const { industryConfig, marketConfig, icons } = buildPlatformPack(config);
-  const chat = createChatPreview(industryConfig);
+  const original = createChatPreview(industryConfig);
+  const chat = merchantHome(original);
   const home = chat.ui.nav.items.find(item => item.id === "home").config;
-  const market = buildMarketCandidate(marketConfig, chat);
+  const market = homeMarket(buildMarketCandidate(marketConfig, original), home.modes.items);
   const application = {
     ...delivery, header: home.header, chatInput: chat.ui.chatInput,
-    defaultMode: home.modes.defaultSelected, icons,
+    defaultMode: home.modes.defaultSelected, icons: Object.fromEntries(homeIcons.map(name => [name, icons[name]])),
   };
   return { application, review: { local_preview: true, market, modes: home.modes.items } };
 }
@@ -47,7 +49,7 @@ function verifyDirectory(dir) {
   assert.equal(manifest.platform_skill_linked, false);
   assert.equal(manifest.version, delivery.expert_suite);
   assert.equal(manifest.store_version, delivery.store_skill);
-  assert.deepEqual([manifest.modes, manifest.scenes, manifest.templates], [4, 26, 105]);
+  assert.deepEqual([manifest.modes, manifest.scenes, manifest.templates], [4, 20, 105]);
   const skill = "kiwi-store-" + delivery.store_skill + ".zip";
   const plugins = [...roles, lead].map(role => role.name + "-" + delivery.expert_suite + ".zip");
   assert.deepEqual(manifest.experts.map(item => item.file), plugins, "Unexpected Buddy expert or team");

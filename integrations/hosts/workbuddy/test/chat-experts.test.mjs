@@ -140,7 +140,7 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
     assert.equal(existsSync(join(out, "industry-config.platform-import.json")), false);
     assert.deepEqual(
       [summary.modes, summary.scenes, summary.templates, summary.experts.length],
-      [4, 26, 105, 6],
+      [4, 20, 105, 6],
     );
     assert.throws(() => buildChatExperts(out), /覆盖/);
     const prompts = new Map();

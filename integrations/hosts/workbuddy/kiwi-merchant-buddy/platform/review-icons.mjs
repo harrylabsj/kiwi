@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { homeIcons } from "./merchant-home.mjs";
 import { ICONS } from "./build-platform-pack.mjs";
 
 // The editor requires a 48px upload. The app displays the same paths and
@@ -26,7 +27,7 @@ const legacy = JSON.parse(readFileSync(new URL("./import/industry-config.1.8.3.j
 const rejected = new Set(slots(legacy).map(({ item }) => item.icon));
 const cdn = "https://codebuddy-platform-1258344699.cos.accelerate.myqcloud.com/public/common/buddy_menu_config/";
 export function verifyIconBindings(config, iconDir) {
-  const remaining = new Set(Object.keys(ICONS));
+  const remaining = new Set(slots(config).length === homeIcons.length ? homeIcons : Object.keys(ICONS));
   const seen = new Set();
   for (const { id, item } of slots(config)) {
     const name = id + ".svg";

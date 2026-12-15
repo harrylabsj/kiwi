@@ -183,7 +183,7 @@ describe("portfolio release index", () => {
     const metadata = JSON.parse(readFileSync(join(folder, "application.json"), "utf8"));
     expect(metadata.local_preview).toBe(true);
     expect(metadata.platform_import).toBe(false);
-    expect(Object.keys(metadata.icons)).toHaveLength(30);
+    expect(Object.keys(metadata.icons)).toHaveLength(24);
     const changes = [
       ["application.json", "Buddy preview or icons"],
       ["review.json", "Buddy routes"],
