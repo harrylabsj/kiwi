@@ -2,6 +2,14 @@
 
 最近一次发布与生产部署均为 2026-12-15（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
+## 2026-12-15 · 原店升级与开店授权发行候选
+
+Kiwi 与商家云 0.12.50，配套 [Catalog 0.5.36](https://github.com/harrylabsj/kiwi-catalog/pull/50) 和私有门户 0.2.36。门户标签已核对。公开渠道选择 npm、merchant-cloud、kiwi-catalog。DSH 0.1.6 已在 npm 发行，购物客户端沿用原锁定版本。
+
+- 原发布目录丢失时，已受管实例可走受管升级。其他实例需验证同一应用的绑定、版本和配置来源，支持原店导出或已有独立备份。缺少可信来源时保留原店。
+- Catalog 统一商品搜索与店铺名片的在线状态判断，提供只读安装回执核对。部署升级不会自动开启保活、改变商家授权或关闭工作台。
+- 本条记录为候选准备。正式发行需通过签名预演和受保护环境审批。实际部署、指定测试商品的验收回执及 WorkBuddy 上架分别核对。回退时保留原店数据，待部署方核对兼容性后恢复上一批已验签的程序。
+
 ## 2026-12-15 kiwi 0.12.49 / Catalog 0.5.35 发布与生产部署
 
 - 发布：受保护 portfolio run [49446702027](https://github.com/harrylabsj/kiwi/actions/runs/49446702027)（`workflow_dispatch`，ref `6b42384ff4b479629b55ea1ba431feba936c2d7c`）成功；发布 npm `@harrylabsj/kiwi` 0.12.49、`@harrylabsj/kiwi-merchant-cloud` 0.12.49、PyPI `kiwi-catalog` 0.5.35 和 `@harrylabsj/kiwi-dsh-plugin` 0.1.6，`shopping-cli` 未选。registry 回读确认上述版本。
