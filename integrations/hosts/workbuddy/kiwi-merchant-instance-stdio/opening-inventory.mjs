@@ -66,7 +66,13 @@ export function managedApplication(stores, app) {
 
 // Only the original placeholder may be left out while counting existing stores.
 // A pending Catalog reference on its own is insufficient to exclude an app.
-export function createPlatformInventory({currentAccount, readPage, lookupCatalog, originalApplication, readApplication}) {
+// `identityEnrollment: true` is the platform's explicit declaration that this
+// host wires the trusted pre-registration enrollment round trip. Only that
+// declaration, and only on the application-free read-only account scan, may an
+// explicit null stand for "no verified Catalog identity yet".
+export function createPlatformInventory({currentAccount, readPage, lookupCatalog, originalApplication,
+  readApplication, identityEnrollment}) {
+  check(identityEnrollment === undefined || identityEnrollment === true);
   async function inspect(requireApplication) {
     const accountScope = await currentAccount();
     const stores = await accountApplications(readPage, accountScope);
@@ -77,9 +83,22 @@ export function createPlatformInventory({currentAccount, readPage, lookupCatalog
       const row = managedApplication(stores, app);
       check(row.kind === (app.newStore ? "reserved" : "merchant"));
     }
-    const catalog = !app || app.newStore ? structuredClone(await lookupCatalog()) : undefined;
-    if (catalog) check(catalog.accountScope === accountScope);
-    if (!app || app.newStore) check(catalog?.account?.email_verified === true && id(catalog.account.merchant_id));
+    let catalog;
+    if (!app || app.newStore) {
+      catalog = structuredClone(await lookupCatalog());
+      // An explicit null certifies only that the platform has no verified
+      // Catalog identity for this account yet, and is honored solely on the
+      // declared pre-registration read-only branch: no application, enrollment
+      // wired. A missing or malformed reply is never converted into "no
+      // identity" or "no record"; verifiedApplication, the submitted lookup
+      // and the first reservation still require the full authenticated record,
+      // and the authenticated lookup vetoes creation once the merchant
+      // identity exists.
+      check(catalog === null
+        ? identityEnrollment === true && !app
+        : (catalog.accountScope === accountScope &&
+          catalog.account?.email_verified === true && id(catalog.account.merchant_id)));
+    }
     let reservedApplication;
     if (catalog?.catalog_store_state === "pending" && digest(catalog.opening_ref) &&
         stores.some(item => item.kind === "reserved" && item.openingRef === catalog.opening_ref)) {

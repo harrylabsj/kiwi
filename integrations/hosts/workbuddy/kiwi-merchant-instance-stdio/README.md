@@ -2,6 +2,8 @@
 
 0.2.108 调整经营技能的服务类目与授权边界。使用经营技能的 WorkBuddy 专家包声明现有目录连接器。目录登录、原店授权与具体业务确认各自独立。原店凭据和验证码不得进入对话。
 
+0.2.108 之后的工作候选补齐未登录续办：商家没有已验证 Kiwi 商家身份时，同一次 `openCatalogStore` 先由可信宿主完成浏览器注册/登录回流，再按原请求继续核对与本人确认。登录回跳不创建申请，也不是发布授权。详见「未登录时的目录身份注册与登录续办」。
+
 
 状态：**本地候选，未提交 WorkBuddy、未做平台实测**。默认 serve 只提供查询。Excel 发布可使用技能命令或单独启用的本机表单连接器，需本店授权。
 
@@ -280,6 +282,19 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 3. 首次分配时平台须实现 `reserveOriginalApplication({accountScope, openingRef})`。按此组合幂等地保留或找回唯一原应用，先核实用户权限和费用。回执不明时仅核对原应用。已独立查证后返回 true，补齐同一组宿主回调。在 `verifiedApplication()` 的可信证明中返回原分配记录的 `openingRef`，不可复制调用参数充当凭证。错单、账号变化、缺少证据或失效时停止。尚未对接真实 WorkBuddy 分配接口。
 4. 该调用等待设备接入、原店 OAuth 与首批结果。保留 `authorizePublication` 的平台范围核对。开店许可不授予经营或支付权限。原站待处理状态可恢复，提交后的核对走 `resumeStore()`，不能再建应用或重发首批商品。仅开店授权中心的私有宿主库含此接口，技能不导出该接口。
 
+### 未登录时的目录身份注册与登录续办
+
+商家在 Buddy 里要求开店但当前受信会话没有已验证的 Kiwi 商家身份时，宿主可提供按调用解析的身份提供方 `catalogIdentity()` 取代静态 `catalogOpening`。两者互斥。提供方返回 `null` 只表示「本受信会话当前没有已验证身份」；无法判定必须抛错，不得把查询失败当成未登录。返回设置时必须是同一组 `catalogOpening` 标识（`origin`、`requestId`、`accountScope`、`merchantId`、`ownerFetch`、`presentReview`，跨进程从受保护存储取回），宿主库按同一指纹复用会话，身份变化才重建。
+
+同一次 `openCatalogStore({storeName, workbook, worksheet})` 在无身份时继续下述注册/登录续办，随后按原请求进入原有核对与本人确认链。`catalogIdentity()` 存在时，`preflightStore`、`openStore`、`resumeStore`、`resumeStoreOnly`、`prepare`、`submitOnce` 和 `handoff` 在身份缺失时一律返回 `blocked / IDENTITY_ENROLLMENT_REQUIRED`，不再走无目录身份的旧流程；`checkAccount()` 与本地撤表仍按原语义只读执行。
+
+1. 先独立取得账号完整清单（此时无目录证据）。发现原店、清单不完整或已保留占位应用时不进入注册，按原码暂停；保留占位应用说明此前已有身份，只有原单可续。再用与 `prepareRequest` 相同的检查核对店名与指定文件（工作表不明确或文件有误时返回原报告）。核验通过后把原会话和原请求关联写入私有目录 `identity-pending.json`（0600，tmp+rename 原子写）：账号范围摘要、店名、文件摘要、行数、可见工作表序号、登记时间、有效期（登记时间加三十分钟）和本次登记唯一的 `enrollmentRef`。该文件只是关联标记，不是授权，也不是平台输入，不含文件路径或任何凭据。写入前先读磁盘上的旧标记：未过期且属于另一账号或另一请求（店名或文件不同）时按 `CHECK_ORIGINAL_OPENING` 暂停，不覆盖、不删除、不推进；未过期且为同一请求的重试或已过期的旧标记才被本次新登记替换。身份已存在时只清理已过期的旧标记，不碰别人占用中的登记。
+2. 由可信宿主回调 `presentIdentityEnrollment({accountScope, enrollmentRef})` 打开固定注册/登录入口并等待本人办结。入口地址、浏览器、回调、账号绑定全部由宿主侧决定：宿主从自己的连接器身份签发渠道取得一次性请求（商家网关入口 `/connect` → 目录登录/注册页 → 回调兑换），并把本次一次性请求与 `enrollmentRef` 关联，使迟到、重复或属于其他请求的回调无法冒充本次回流；本库和模型都不选择、不拼接、不转发地址，也不接触验证码或凭据。宿主必须核对请求中的账号范围摘要属于当前受信会话。返回 `true` 只表示宿主已观察到回流完成并核实了由此产生的商家身份，不构成任何许可，也不足以证明归属。
+3. 返回非真、抛错或回调后仍无身份时返回 `blocked / IDENTITY_ENROLLMENT_INCOMPLETE`，保留原关联文件。只有本人明确再次发起时才重新进入注册。回流后本库先从磁盘重新读回登记记录：记录缺失、被其他请求替换（`enrollmentRef` 不符）、内容被改、账号或请求不一致或已过有效期时，一律 `IDENTITY_ENROLLMENT_INCOMPLETE` 且不动磁盘上的标记——迟到、重复、并发回调与跨宿主重入都不会误删或推进别人的待办。
+4. 读回核对通过后立即重查：目录身份设置存在且逐字段有效（origin、requestId、accountScope、merchantId、ownerFetch、presentReview），且其 `accountScope` 与登记时一致（换账号即 `ACCOUNT_STORES_UNVERIFIED`，不得把本次身份带去另一会话或另一账号）、私有目录 realpath 未变、账号完整清单的账号范围摘要与登记时一致、登录后的带目录证据清单按原 `requireNewStore` 核查重新否决（发现原店、多店、历史或待办即按原码暂停）、指定文件重新检查后摘要与工作表不变（否则 `CHECK_FILE`）。全部通过才按 `enrollmentRef` 比对后删除关联文件，并继续原 `openCatalogStore` 链：完整清单与目录账号状态复核、Catalog 原申请创建、本人确认页、平台授权与费用核对照旧。登录回跳本身没有创建任何目录记录，也没有授予任何发布或部署权限。目录来源一致性由宿主保证：同一受信会话的身份签发、原店核对与新店配置必须来自同一固定 Catalog 来源，宿主库在准备与提交时按目录来源摘要继续核对，环境不符仍然暂停。
+
+平台外部依赖：注册/登录页与一次性身份兑换由 WorkBuddy 连接器（kiwi-merchant）与商家网关入口的既有连接器身份链路提供；本库不签发、不兑换、不保存身份凭据，也不提供真实会话唤回。宿主不具备该能力时不得伪造入口，保持 `IDENTITY_ENROLLMENT_REQUIRED` 暂停。
+
 #### 已准备但尚未提交时继续原单
 
 平台授权中断或本人未批准时，保持未提交。仅在本人明确要求继续时，宿主先按原操作恢复私有目录、应用工作区、桌面目录、凭据保管和原账号会话，再调用相同的 `openCatalogStore`。不要新建目录替代原记录。宿主从原分配记录独立取回应用，提供实时 `verifiedApplication`，此时无需提供分配回调。
@@ -310,7 +325,7 @@ WorkBuddy 5.13.0 的一次本机自定义连接器握手声明了 2025-11-25 协
 
 0.2.91 从私有 `opening-host` 入口导出 `createPlatformInventory(provider)`。把它返回的 `verifiedAccountStores` 与 `verifiedApplication` 接入 `createOpeningHost`。下述是本地约定的归一化记录。真实 WorkBuddy 账号接口、字段和权限须由可信提供方独立确认。不能让模型、会话脚本、商家站点或用户提交这些记录。
 
-1. `currentAccount()` 从已验证登录态取得账号及组织范围的 SHA-256 摘要。读清单前后必须一致。`lookupCatalog()` 使用同一账号的连接器只读结果，附加独立核实的账号范围。不能用当前任务空列表代替账号全量清单。
+1. `currentAccount()` 从已验证登录态取得账号及组织范围的 SHA-256 摘要。读清单前后必须一致。`lookupCatalog()` 使用同一账号的连接器只读结果，附加独立核实的账号范围。不能用当前任务空列表代替账号全量清单。`lookupCatalog()` 返回显式 `null`（该账号当前无已验证目录身份）仅在提供方同时声明 `identityEnrollment: true`（宿主已接入受信注册/登录续办）且本次为不要求原应用的只读账号清单路径时被接受；`verifiedApplication`、`verifiedSubmittedApplication` 和首次预分配仍要求完整已验证目录记录，查询失败或畸形返回一律按原验证停止，未声明续办的宿主不得凭 `null` 通过任何清单。
 2. `readPage({cursor, snapshot})` 首次两个参数均为空值，随后按原快照和下一页游标继续。每页须有 `scope=account`、`accountScope`、非空快照标识 `snapshot`、准确总数 `total`、`items` 和 `next`。仅明确的 null 表示结束。分页不完整、快照变化、重复应用、游标循环、范围冲突、缺失分类或超过 1,000 页及 100,000 个应用的处理上限时停止。
 3. 每项需有相同的 `accountScope`、唯一 `appId` 及可核实的 `kind`。明确无关的网站为 `other`。店铺为 `merchant`，占位应用为 `reserved`。后两者提供已核实的 `origin` 和 `canManage`，本次开店对应应用还需独立分配记录的 `openingRef`。未知应用不能默认归为无关网站。
 4. `originalApplication()` 独立读取原应用身份、管理权、原单引用、持久化和 A2A 能力。仅当原单仍待办、清单和原应用均确认管理权、编号与来源及原申请引用一致，才排除本次占位应用。已安装的店铺仍计入原店。其他占位或无法确认的历史不得当作空店。
