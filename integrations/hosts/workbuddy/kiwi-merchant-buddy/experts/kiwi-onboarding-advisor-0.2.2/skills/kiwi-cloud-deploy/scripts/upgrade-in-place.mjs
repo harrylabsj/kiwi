@@ -8,7 +8,7 @@ import { copyDeploymentTree } from "./copy-deployment-tree.mjs";
 import { deploymentPlan, hashFile } from "./deployment-files.mjs";
 import { locateUpgradeTarget, resolveUpgradeTarget, targetGuidance } from "./resolve-upgrade-target.mjs";
 import { ensureNoDowngrade } from "./transaction.mjs";
-import { HISTORY_SCOPE, inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
+import { HISTORY_SCOPE, PRODUCT_HISTORY_SCOPE, inTransaction, lastOperation, reservePreparation, setState, summary, withJournal } from "./upgrade-journal.mjs";
 
 const ACTIONS = {
   prepare: ["--staged", "--from-version", "--version", "--artifact-sha256"],
@@ -25,7 +25,7 @@ function parse(argv) {
   if (args.includes("--publish-dir")) throw new Error("OPEN_BOUND_WORKSPACE");
   const values = {};
   const fields = ["--workspace", "--app-id", "--origin", ...ACTIONS[action]];
-  if (action === "reconcile") fields.push("--staged", "--installed", "--before-store", "--after-store");
+  if (action === "reconcile") fields.push("--staged", "--installed", "--before-store", "--after-store", "--before-products", "--after-products");
   while (args.length) {
     const key = args.shift();
     if (action === "prepare" && key === "--dry-run" && !values[key]) { values[key] = true; continue; }
@@ -36,7 +36,9 @@ function parse(argv) {
   }
   if (["--app-id", "--origin", ...ACTIONS[action]].some(key => !values[key])) throw new Error("UPGRADE_ARGUMENT_REQUIRED");
   if (action === "reconcile") {
-    for (const [a, b] of [["--staged", "--installed"], ["--before-store", "--after-store"]]) {
+    if (values["--before-products"] && !values["--before-store"]) throw new Error("UPGRADE_ARGUMENT_REQUIRED");
+    for (const [a, b] of [["--staged", "--installed"], ["--before-store", "--after-store"],
+      ["--before-products", "--after-products"]]) {
       if ((Object.hasOwn(values, a) || Object.hasOwn(values, b)) && (!values[a] || !values[b])) {
         throw new Error("UPGRADE_ARGUMENT_REQUIRED");
       }
@@ -189,16 +191,25 @@ function programCheck(row, item, values) {
 // Optional local comparison on the authorized host. Do not move private
 // snapshots to a desktop just to populate a platform observation.
 function historyCheck(row, item, values) {
-  if (!values["--before-store"]) return item.data_verified ? "operator_only" : "not_checked";
+  if (!values["--before-store"] && !item.data_verified) return "not_checked";
   const profile = path.join(row.directory, "pilot", "merchant.yaml");
   checkIdentity(row);
+  const copies = values["--before-products"] ? [values["--before-products"], values["--after-products"]] : [];
+  // A stale default table must not stand in for a known nonstandard product source.
+  const config = JSON.parse(readFileSync(path.join(row.directory, "cloud.config.json"), "utf8"));
+  if (!copies.length && config.products_file &&
+      (!config.data_dir || config.products_file !== path.join(config.data_dir, "products.json"))) {
+    throw new Error("STORE_PRODUCT_COPIES_REQUIRED");
+  }
+  if (!values["--before-store"]) return "operator_only";
   const script = fileURLToPath(new URL("./check_store_history.py", import.meta.url));
-  const result = spawnSync("python3", ["-I", "-B", script, values["--before-store"], values["--after-store"], profile], {
+  const result = spawnSync("python3", ["-I", "-B", script, values["--before-store"], values["--after-store"], profile, ...copies], {
     encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 120000, maxBuffer: 4096,
   });
   let report;
   try { report = JSON.parse(result.stdout); } catch { throw new Error("STORE_HISTORY_UNVERIFIED"); }
-  if (result.status !== 0 || report?.status !== "matched" || report.scope !== HISTORY_SCOPE) {
+  const scope = copies.length ? PRODUCT_HISTORY_SCOPE : HISTORY_SCOPE;
+  if (result.status !== 0 || report?.status !== "matched" || report.scope !== scope) {
     const reason = report?.reason;
     if (["products_changed", "orders_changed", "approvals_changed", "operations_changed", "publications_changed",
       "devices_changed", "collection_changed", "weixin_changed", "dialogs_changed", "dialogs_unsettled",
@@ -225,6 +236,8 @@ function observationState(row, values) {
       typeof item.ready !== "boolean" || typeof item.data_verified !== "boolean") throw new Error("PLATFORM_OBSERVATION_INCOMPLETE");
   const program = programCheck(row, item, values);
   if (row.state === "history_pending" && !values["--before-store"]) throw new Error("STORE_HISTORY_REQUIRED");
+  const productCopies = Boolean(values["--before-products"]);
+  if (row.state === "product_history_pending" && !productCopies) throw new Error("STORE_PRODUCT_COPIES_REQUIRED");
   let history;
   try {
     history = historyCheck(row, item, values);
@@ -232,10 +245,12 @@ function observationState(row, values) {
     // Commit the hold with its original receipt. A subsequent invocation
     // must not simply omit the copies after a discrepancy or an interrupted read.
     const code = /^STORE_[A-Z_]+$/.test(error.message) ? error.message : "STORE_HISTORY_UNVERIFIED";
-    return ["history_pending", item.receipt_ref, program, "required", code];
+    const requireProducts = productCopies || code === "STORE_PRODUCT_COPIES_REQUIRED";
+    return [requireProducts ? "product_history_pending" : "history_pending", item.receipt_ref, program, "required", code];
   }
   const complete = item.ready && item.data_verified && program !== "missing";
-  const pending = history === "matched" ? "history_pending" : "validation_pending";
+  const pending = productCopies ? "product_history_pending" :
+    history === "matched" ? "history_pending" : "validation_pending";
   return [complete ? "observed_complete" : pending, item.receipt_ref, program, history];
 }
 
@@ -271,9 +286,9 @@ function operation(request) {
         break;
       }
       case "reconcile": {
-        if (!["submission_reserved", "validation_pending", "history_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
+        if (!["submission_reserved", "validation_pending", "history_pending", "product_history_pending"].includes(row.state)) throw new Error("NO_SUBMISSION_TO_RECONCILE");
         const [next, ref, program, history, code] = observationState(row, v);
-        setState(db, row, next, ref, { program, history });
+        setState(db, row, next, ref, { program, history, productCopies: Boolean(v["--before-products"]) });
         if (code) return { status: "hold", code, history_check: history };
         return { ...summary(lastOperation(db, target)), ...(program ? { program_check: program, history_check: history } : {}) };
       }

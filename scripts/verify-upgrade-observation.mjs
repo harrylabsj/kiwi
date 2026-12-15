@@ -16,13 +16,17 @@ import { prepareLegacyShop } from "./fixtures/legacy-shop.mjs";
 import { deploymentPlan } from "../integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/deployment-files.mjs";
 
 const args = process.argv.slice(2);
+const external = args[0] === "--external-products";
+if (external) args.shift();
 assert.equal(args.length, 2, "Expected two pinned historical npm archives in upgrade order");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cli = join(root, "integrations/hosts/workbuddy/kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/scripts/upgrade-in-place.mjs");
 const scratch = mkdtempSync(join(root, ".kiwi-upgrade-rehearsal-"));
 const programs = mkdtempSync(join(tmpdir(), "kiwi-observation-"));
 const workspace = join(scratch, "workspace"), live = join(workspace, "publish");
-const data = join(scratch, "state"), productFile = join(data, "products.json");
+const data = join(scratch, "state");
+const productFile = external ? join(scratch, "active-goods.json") : join(data, "products.json");
+const oldTable = join(scratch, "before-goods.json"), newTable = join(scratch, "after-goods.json");
 const owner = "merchant-trial", actor = "merchant-agent:" + owner;
 const appId = "wbapp_upgrade_fixture", origin = "https://upgrade-fixture.app.workbuddy.host";
 const catalog = "https://catalog.example";
@@ -124,7 +128,10 @@ try {
   for (const dir of [live, data]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const prior = install("before", args[0]), next = install("after", args[1]);
   console.log("PASS pinned historical packages installed offline", prior.version, next.version);
-  const config = JSON.stringify({ public_origin: origin, data_dir: "/workspace/.kiwi-runtime" });
+  const config = JSON.stringify({
+    public_origin: origin, data_dir: "/workspace/.kiwi-runtime",
+    ...(external ? { products_file: "/workspace/catalog/active-goods.json" } : {}),
+  });
   const profile = join(live, "pilot/merchant.yaml");
   mkdirSync(join(live, "pilot"));
   const initial = prepareLegacyShop({ profile, productFile, owner, actor, merchant: "mkt_fixture", catalog });
@@ -157,6 +164,13 @@ try {
   assert.equal(originalAnswer.status, "answered");
   assert.equal(originalAnswer.answer, "fixture-answer");
   const before = join(scratch, "before"), after = join(scratch, "after");
+  // The stale default file is identical on both sides. It cannot prove what
+  // the running store read from its actual, independently mounted table.
+  if (external) {
+    writeFileSync(oldTable, readFileSync(productFile), { mode: 0o600, flag: "wx" });
+    writeFileSync(join(data, "products.json"), JSON.stringify({runtime_owner_id: owner, products: []}),
+      { mode: 0o600, flag: "wx" });
+  }
   copyStoppedStore(data, before);
   // Keep channel data only in stopped copies. The running HTTP processes
   // never see a bot credential and cannot start a Weixin client.
@@ -175,7 +189,10 @@ try {
   const lookup = [...op, "--observation", receipt];
   const compare = [...lookup, ...staged, "--installed", next.artifact];
   writeFileSync(receipt, JSON.stringify(observation));
-  assert.equal(run("reconcile", lookup).status, "validation_pending");
+  if (external) {
+    assert.equal(run("reconcile", lookup, false).code, "STORE_PRODUCT_COPIES_REQUIRED");
+    assert.equal(run("status").products_check, "required");
+  } else assert.equal(run("reconcile", lookup).status, "validation_pending");
   const main = join(next.artifact, "app/cloud/main.js");
   const original = readFileSync(main);
   writeFileSync(main, Buffer.concat([original, Buffer.from("\n// different bytes, same version\n")]));
@@ -195,6 +212,7 @@ try {
   retained.forEach((name, i) => assert.ok(readFileSync(join(data, name)).equals(snapshots[i]), name));
   // Only after independent readiness and data checks, record a fresh observation.
   writeFileSync(receipt, JSON.stringify({ ...observation, ready: true, data_verified: true }));
+  if (external) writeFileSync(newTable, readFileSync(productFile), { mode: 0o600, flag: "wx" });
   copyStoppedStore(data, after);
   copyStoppedStore(join(before, "weixin-workbench"), join(after, "weixin-workbench"));
   const conversationFile = relative(before, wx.database);
@@ -208,7 +226,11 @@ try {
   assert.ok(readFileSync(join(after, relative(before, wx.credentialsFile))).equals(wx.original));
   assert.equal(wx.loadSyncState(join(after, relative(before, wx.syncFile))).get_updates_buf, "before");
   console.log("PASS new version read original offline binding and draft, with no channel client");
-  const history = (dir) => [...compare, "--before-store", before, "--after-store", dir];
+  const statePair = dir => [...compare, "--before-store", before, "--after-store", dir];
+  const history = (dir, table = newTable) => [...statePair(dir),
+    ...(external ? ["--before-products", oldTable, "--after-products", table] : [])];
+  const missing = external ? "STORE_PRODUCT_COPIES_REQUIRED" : "STORE_HISTORY_REQUIRED";
+  if (external) assert.equal(run("reconcile", statePair(after), false).code, missing);
   for (const [name, sql] of [
     ["answer", "UPDATE buyer_followup_case SET answer='substitute'"],
     ["case-event", "DELETE FROM buyer_followup_event WHERE version=2"],
@@ -219,7 +241,7 @@ try {
     try { assert.equal(db.prepare(sql).run().changes, 1); } finally { db.close(); }
     assert.equal(run("reconcile", history(other), false).code, "STORE_DIALOGS_CHANGED");
     assert.equal(run("status").history_check, "required");
-    assert.equal(run("reconcile", compare, false).code, "STORE_HISTORY_REQUIRED");
+    assert.equal(run("reconcile", compare, false).code, missing);
   }
   console.log("PASS substituted buyer answer and missing follow-up event held on original receipt");
   for (const [name, change, expected] of [
@@ -259,11 +281,12 @@ try {
   assert.equal(run("claim-publish", [...op, ...staged], false).code, "RECONCILE_BEFORE_PUBLISH");
   const changed = join(scratch, "changed-products");
   copyStoppedStore(after, changed);
-  const prices = json(join(changed, "products.json"));
+  const changedTable = external ? join(scratch, "changed-goods.json") : join(changed, "products.json");
+  const prices = json(external ? newTable : changedTable);
   prices.products[0].price += 1;
-  writeFileSync(join(changed, "products.json"), JSON.stringify(prices));
-  assert.equal(run("reconcile", history(changed), false).code, "STORE_PRODUCTS_CHANGED");
-  assert.equal(run("reconcile", compare, false).code, "STORE_HISTORY_REQUIRED");
+  writeFileSync(changedTable, JSON.stringify(prices), {mode:0o600});
+  assert.equal(run("reconcile", history(changed, changedTable), false).code, "STORE_PRODUCTS_CHANGED");
+  assert.equal(run("reconcile", compare, false).code, missing);
   assert.equal(run("status").history_check, "required");
   editFixture(after, "VACUUM");
   const verified = run("reconcile", history(after));
@@ -273,10 +296,12 @@ try {
   const status = run("status");
   assert.equal(status.status, "observed_complete");
   assert.equal(status.history_check, "matched");
-  assert.equal(status.history_scope, "business_devices_channels_publications_dialogs_v3");
+  assert.equal(status.history_scope, external
+    ? "business_devices_channels_publications_dialogs_product_copies_v4"
+    : "business_devices_channels_publications_dialogs_v3");
   assert.equal(status.program_check, "installed_copy");
   console.log(JSON.stringify({ result: "PASS", from: prior.version, to: next.version, simulated_platform: true,
-    version_only_held: true, same_version_change_held: true, repeated_submission_held: true,
+    external_products_checked: external, version_only_held: true, same_version_change_held: true, repeated_submission_held: true,
     program_check: verified.program_check, runtime_ready: true, retained_login: true,
     retained_identity: true, retained_signer: true, products: initial.products.length,
     buyer_answer_retained: true, buyer_replay_same_case: true, buyer_answer_change_held: true,

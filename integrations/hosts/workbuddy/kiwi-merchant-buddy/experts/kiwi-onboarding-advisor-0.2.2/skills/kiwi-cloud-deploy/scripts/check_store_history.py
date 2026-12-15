@@ -77,12 +77,20 @@ def private_stamp(path, directory=False):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inspect(root):
+def inspect(root, products):
     if not root.is_absolute() or root.resolve(strict=True) != root:
         raise Hold("private_copy_required")
     files = {root: private_stamp(root, True)}
-    for name in ("state.sqlite", "merchant-identity.json", "products.json"):
+    for name in ("state.sqlite", "merchant-identity.json"):
         files[root / name] = private_stamp(root / name)
+    files[products] = private_stamp(products)
+    if products.parent != root:
+        files[products.parent] = private_stamp(products.parent, True)
+        # Selecting a separate file must not hide a discrepancy already seen
+        # in an existing state-directory table.
+        default = root / "products.json"
+        if os.path.lexists(default):
+            files[default] = private_stamp(default)
     settled(root / "state.sqlite")
     return files
 
@@ -378,8 +386,16 @@ def check_profile(path, owner, principal):
             raise Hold("identity_unverified")
 
 
-def compare(before, after, profile):
-    initial = inspect(before), inspect(after)
+def compare(before, after, profile, product_copies=None):
+    if product_copies:
+        for file in product_copies:
+            if (not file.is_absolute() or file.resolve(strict=True) != file or
+                    file == profile or before in file.parents or after in file.parents):
+                raise Hold("private_copy_required")
+    old_products, new_products = product_copies or (before / "products.json", after / "products.json")
+    initial = inspect(before, old_products), inspect(after, new_products)
+    if initial[0][old_products][:2] == initial[1][new_products][:2]:
+        raise Hold("overlap")
     if (before == after or before in after.parents or after in before.parents or
             initial[0][before][:2] == initial[1][after][:2]):
         raise Hold("overlap")
@@ -397,10 +413,17 @@ def compare(before, after, profile):
     dialogs = dialog_files(before), dialog_files(after)
     compare_files(before, after, publications[0][0], publications[1][0], "publications_changed")
     compare_dialogs(before, after, dialogs, owner)
-    products = (before / "products.json").read_bytes()
-    if products != (after / "products.json").read_bytes():
+    if product_copies:
+        tables = [{Path("products.json"): seen[root / "products.json"]}
+                  if root / "products.json" in seen else {}
+                  for root, seen in zip((before, after), initial)]
+        compare_files(before, after, *tables, "products_changed")
+    left_table, right_table = initial[0][old_products], initial[1][new_products]
+    if (left_table[2] != right_table[2] or
+            record_digest(old_products, left_table) != record_digest(new_products, right_table)):
         raise Hold("products_changed")
-    catalog = json.loads(products)
+    with open_record(old_products, left_table) as stream:
+        catalog = json.load(stream)
     if (catalog.get("runtime_owner_id", catalog.get("merchant_id")) != owner or
             not isinstance(catalog.get("products"), list)):
         raise Hold("identity_unverified")
@@ -420,17 +443,20 @@ def compare(before, after, profile):
         raise Hold("changed_during_check")
     if dialogs != (dialog_files(before), dialog_files(after)):
         raise Hold("changed_during_check")
-    if initial != (inspect(before), inspect(after)):
+    if initial != (inspect(before, old_products), inspect(after, new_products)):
         raise Hold("changed_during_check")
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 4:
+        if len(sys.argv) not in (4, 6):
             raise Hold("two_stopped_copies_required")
-        compare(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+        copies = tuple(Path(p) for p in sys.argv[4:]) or None
+        compare(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), copies)
     except Exception as error:
         reason = str(error) if isinstance(error, Hold) else "unverified"
         print(json.dumps({"status": "hold", "reason": reason}))
         sys.exit(1)
-    print(json.dumps({"status": "matched", "scope": "business_devices_channels_publications_dialogs_v3"}))
+    scope = ("business_devices_channels_publications_dialogs_product_copies_v4" if copies else
+             "business_devices_channels_publications_dialogs_v3")
+    print(json.dumps({"status": "matched", "scope": scope}))

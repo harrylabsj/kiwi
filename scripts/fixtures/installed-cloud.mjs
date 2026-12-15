@@ -202,6 +202,13 @@ const historicalPackages = [
     digest: "sha256:9bcff7639e61c85f8fbce6041dbb9dced7d7676e677d14e881f95e1143a47107",
     commit: "6d2a006d9994744fe54015fb3d300ac234a5a3fa",
   },
+  {
+    version: "0.12.49",
+    size: 4340360,
+    integrity: "sha512-hgF6Iy/KqNWWhYhiHscAvS920/cK4jjyOJTYSBZm9FJinh//aMMQnjbYd9oYeOZ4IWYBQPccyXqqU+8GTJQBUA==",
+    digest: "sha256:77e00a2a52375eb86724d555082101338cb8fd31b8bce28c323928fde098953c",
+    commit: "6b42384ff4b479629b55ea1ba431feba936c2d7c",
+  },
 ];
 
 // Keep each historical program with its own locked dependencies.
