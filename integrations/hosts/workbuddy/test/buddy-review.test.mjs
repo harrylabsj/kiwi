@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ICONS } from "../kiwi-merchant-buddy/platform/build-platform-pack.mjs";
-import { verifyIconBindings } from "../kiwi-merchant-buddy/platform/review-icons.mjs";
+import { platformIcon, verifyIconBindings } from "../kiwi-merchant-buddy/platform/review-icons.mjs";
 import { createChatPreview, renderPlatformChat } from "../kiwi-merchant-buddy/platform/chat-pilot.mjs";
 import { buildChatExperts } from "../kiwi-merchant-buddy/platform/package-chat-experts.mjs";
 
@@ -37,10 +37,16 @@ test("formal outputs reject stale CDN icons and require an exact per-slot readba
   for (const [i, item] of items.entries()) {
     const file = "00000000-0000-0000-0000-" + String(i).padStart(12, "0") + ".svg";
     item.icon = new URL(file, item.icon).href;
-    writeFileSync(join(dir, file), ICONS[item.iconFileName]);
+    const upload = platformIcon(item.iconFileName);
+    assert.equal(upload.replace('width="48" height="48"', 'width="16" height="16"'), ICONS[item.iconFileName]);
+    writeFileSync(join(dir, file), upload);
   }
   assert.throws(() => verifyIconBindings(draft), /回读目录/);
   assert.equal(verifyIconBindings(draft, dir), 30);
+  const firstFile = join(dir, new URL(items[0].icon).pathname.split("/").at(-1));
+  writeFileSync(firstFile, ICONS[items[0].iconFileName]);
+  assert.throws(() => verifyIconBindings(draft, dir), /内容不匹配/);
+  writeFileSync(firstFile, platformIcon(items[0].iconFileName));
   // The positive fixture uses synthetic links and never leaves this temp directory.
   const base = join(dir, "base.json");
   const exportPath = join(dir, "reviewed.json");

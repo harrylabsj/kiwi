@@ -30,7 +30,7 @@ const pkg = json(path.join(dir, "package.json")),
   manifest = json(path.join(dir, "build-manifest.json")),
   runtime = json(path.join(dir, "runtime-package.json"));
 assert.equal(pkg.name, "@harrylabsj/kiwi-merchant-cloud");
-assert.equal(pkg.version, "0.12.48");
+assert.equal(pkg.version, "0.12.49");
 assert.equal(runtime.version, pkg.version);
 const template = json(path.join(root, "packages/merchant-cloud/package.json"));
 for (const capability of ["kiwiStoreOpeningProtocol", "kiwiDeviceAuthorityProtocol",

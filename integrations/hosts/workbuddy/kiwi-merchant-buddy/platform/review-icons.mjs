@@ -1,6 +1,16 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ICONS } from "./build-platform-pack.mjs";
+
+// The editor requires a 48px upload. The app displays the same paths and
+// stroke at 16px. Keep the 48-unit viewBox and change only the outer size.
+export function platformIcon(name) {
+  const svg = ICONS[name];
+  const size = 'width="16" height="16" viewBox="0 0 48 48"';
+  if (!svg?.includes(size)) throw Error("图标尺寸不符合预览约定 " + name);
+  return svg.replace(size, 'width="48" height="48" viewBox="0 0 48 48"');
+}
 
 function slots(config) {
   const modes = config.ui.nav.items.find(i => i.id === "home").config.modes.items;
@@ -30,8 +40,18 @@ export function verifyIconBindings(config, iconDir) {
     seen.add(file);
     if (!iconDir) throw Error("缺少平台图标回读目录 --icon-dir");
     const actual = readFileSync(join(iconDir, file), "utf8");
-    if (actual.trim() !== ICONS[name]) throw Error("平台图标内容不匹配 " + name);
+    if (actual.trim() !== platformIcon(name)) throw Error("平台图标内容不匹配 " + name);
   }
   if (remaining.size) throw Error("缺少平台图标 " + [...remaining].join(", "));
   return seen.size;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , option, dir] = process.argv;
+  if (option !== "--write-upload-icons" || !dir || process.argv.length !== 4)
+    throw Error("需要 --write-upload-icons <新目录>");
+  mkdirSync(dir, {mode:0o700});
+  for (const name of Object.keys(ICONS)) {
+    writeFileSync(join(dir, name), platformIcon(name) + "\n", {flag:"wx"});
+  }
 }
