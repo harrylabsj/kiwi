@@ -218,7 +218,8 @@ function deploymentReference(app, installed, artifact) {
   return hash(JSON.stringify(["kiwi.opening-deployment.v1", app.openingRef, app.app_id,
     app.origin, installed.deploymentId, installed.generation, installed.serviceEpoch, artifact]));
 }
-function preparedConfig(dir, app, name) {
+const defaultCatalog = "https://catalog.kiwi.harrylabsj.com";
+function preparedConfig(dir, app, name, catalogOrigin) {
   const config = document(join(dir, "cloud.config.json")),
     o = config.workbuddy_opening;
   const profile = read(join(dir, "pilot", "merchant.yaml")).toString("utf8");
@@ -239,7 +240,7 @@ function preparedConfig(dir, app, name) {
       config.a2a_auth === "signature" &&
       !config.sample &&
       !config.allow_insecure_catalog &&
-      config.catalog_url === "https://catalog.kiwi.harrylabsj.com" &&
+      config.catalog_url === catalogOrigin &&
       profile.includes("\nowner_id: " + owner + "\n") &&
       profile.includes("\nagent_id: merchant-agent:" + owner + "\n") &&
       profile.includes("\nname: " + JSON.stringify(name) + "\n"),
@@ -316,6 +317,16 @@ export function createOpeningHost(host) {
   const fromSession = host && Object.hasOwn(host, "cloudSession") ? publishedRelease(host.cloudSession) : undefined;
   const hasRelease = () => fromSession ? !("verifiedRelease" in host) : typeof host.verifiedRelease === "function";
   const center = host && Object.hasOwn(host, "catalogOpening") ? catalogSession(host.catalogOpening) : undefined;
+  // Only the private Catalog session selects the store directory service.
+  // Legacy preparations always targeted production; never adopt an old
+  // journal as evidence for a different environment.
+  const catalogOrigin = () => center ? center.origin : defaultCatalog;
+  function checkCatalog(record) {
+    const expected = catalogOrigin();
+    requireMatch(Object.hasOwn(record, "catalogOriginDigest")
+      ? record.catalogOriginDigest === hash(expected)
+      : expected === defaultCatalog, "CHECK_ORIGINAL_OPENING");
+  }
   // No app, workspace, file, deployment or credential is needed for this
   // private pre-allocation check. Never accept a model-supplied inventory.
   async function accountEvidence() {
@@ -491,6 +502,7 @@ export function createOpeningHost(host) {
       !lstatSync(join(dir, "prepared.json"), { throwIfNoEntry: false }), "OWNER_CUSTODY_REQUIRED");
     const bytes = read(join(dir, pending ? pendingCustody : "prepared.json"));
     const record = JSON.parse(bytes.toString("utf8"));
+    checkCatalog(record);
     requireMatch(validHash(record.catalogAccount) && record.intent?.privateOwner === true &&
       record.intent.withdrawn !== true, "CHECK_ORIGINAL_OPENING");
     if (pending) requireMatch(record.requireCustodyReceipt === true, "OWNER_CUSTODY_REQUIRED");
@@ -513,6 +525,7 @@ export function createOpeningHost(host) {
     if (!Object.hasOwn(claim,"applicationPin")) return;
     const raw = read(join(dir,"prepared.json"));
     const record = JSON.parse(raw.toString("utf8"));
+    checkCatalog(record);
     requireMatch(validHash(claim.applicationPin) && validHash(record.catalogAccount) &&
       validHash(record.digest) && record.intent?.privateOwner === true &&
       claim.target === record.target && claim.digest === record.digest &&
@@ -611,12 +624,13 @@ export function createOpeningHost(host) {
           "CHECK_ORIGINAL_OPENING",
         );
         const saved = document(record);
+        checkCatalog(saved);
         requireMatch(
           saved.target === app.target && saved.digest === tree(out) && sameIntent(saved, session) &&
             (!saved.catalogAccount || saved.catalogAccount === app.catalogAccount),
           "INSTALLATION_MISMATCH",
         );
-        preparedConfig(out, app, storeName);
+        preparedConfig(out, app, storeName, catalogOrigin());
         return {
           status: "prepared",
           directory: out,
@@ -653,6 +667,8 @@ export function createOpeningHost(host) {
           app.origin,
           "--out",
           out,
+          "--catalog-url",
+          catalogOrigin(),
           "--merchant-name",
           storeName,
           "--open-store",
@@ -684,7 +700,7 @@ export function createOpeningHost(host) {
         );
         requireMatch(document(join(out, "build-manifest.json")).artifact_sha256 === release.artifactSha256,
           "RELEASE_NOT_VERIFIED");
-        const opening = preparedConfig(out, app, storeName);
+        const opening = preparedConfig(out, app, storeName, catalogOrigin());
         checkBootstrap(out, opening, password);
         const digest = tree(out);
         const verified = await current();
@@ -698,6 +714,7 @@ export function createOpeningHost(host) {
         const journal = {
           ...(recoverable ? { requireCustodyReceipt: true } : {}),
           target: app.target, digest, version: release.version, artifact: release.artifactSha256,
+          catalogOriginDigest: hash(catalogOrigin()),
           ...(app.catalogAccount ? { catalogAccount: app.catalogAccount } : {}),
           storeName, placeholder: release.placeholderSha256,
           ...(session ? { intent: session.intent } : {}),
@@ -743,6 +760,7 @@ export function createOpeningHost(host) {
       const { app, dir } = await current();
       requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
       const record = document(join(dir, "prepared.json"));
+      checkCatalog(record);
       requireMatch(
         record.target === app.target && validHash(record.digest),
         "INSTALLATION_MISMATCH",
@@ -787,7 +805,7 @@ export function createOpeningHost(host) {
         tree(directory) === record.digest && tree(app.local_dir) === record.placeholder,
         "INSTALLATION_MISMATCH",
       );
-      preparedConfig(directory, app, record.storeName);
+      preparedConfig(directory, app, record.storeName, catalogOrigin());
       if (session) await session.check();
       const allowed = await host.authorizePublication(Object.freeze(request));
       requireMatch(allowed === true, "PUBLICATION_NOT_AUTHORIZED");
@@ -806,7 +824,7 @@ export function createOpeningHost(host) {
           tree(app.local_dir) === record.placeholder,
         "INSTALLATION_MISMATCH",
       );
-      preparedConfig(directory, app, record.storeName);
+      preparedConfig(directory, app, record.storeName, catalogOrigin());
       const evidence = session ? { prepared: preparedDigest } : {};
       if (center && session?.intent.privateOwner) evidence.catalogDeployment = true;
       if (center && session?.intent.privateOwner && typeof host.verifiedSubmittedApplication === "function") {
@@ -844,6 +862,7 @@ export function createOpeningHost(host) {
       const { app, dir } = await current(!!session, false);
       requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
       const record = document(join(dir, "prepared.json"));
+      checkCatalog(record);
       requireMatch(
         record.target === app.target && validHash(record.digest),
         "INSTALLATION_MISMATCH",
@@ -882,7 +901,7 @@ export function createOpeningHost(host) {
           tree(app.local_dir) === record.digest,
         "INSTALLATION_MISMATCH",
       );
-      const opening = preparedConfig(app.local_dir, app, record.storeName);
+      const opening = preparedConfig(app.local_dir, app, record.storeName, catalogOrigin());
       // This file belongs to the exact deployment tree checked above. The
       // full tree also contains private configuration, so never forward it.
       const artifact = document(join(app.local_dir, "build-manifest.json")).artifact_sha256;
@@ -953,7 +972,7 @@ export function createOpeningHost(host) {
           await stillManaged();
         }
         requireMatch(tree(app.local_dir) === record.digest, "INSTALLATION_MISMATCH");
-        preparedConfig(app.local_dir, app, record.storeName);
+        preparedConfig(app.local_dir, app, record.storeName, catalogOrigin());
         requireMatch(
           hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
             hash(read(join(dir, "submitted.json"))) === hash(JSON.stringify(submitted)) &&
@@ -1031,7 +1050,7 @@ export function createOpeningHost(host) {
               hash(read(join(dir, "prepared.json"))) === submitted.prepared &&
               hash(read(join(dir, "submitted.json"))) === hash(JSON.stringify(submitted)),
           );
-          preparedConfig(latest.app.local_dir, latest.app, record.storeName);
+          preparedConfig(latest.app.local_dir, latest.app, record.storeName, catalogOrigin());
           if (stage === "bind" || stage === "resume") ownerChecked = true;
         };
         const ready = await ownerReady({
@@ -1119,7 +1138,7 @@ export function createOpeningHost(host) {
         tree(app.local_dir) === record.placeholder,
       "INSTALLATION_MISMATCH",
     );
-    return preparedConfig(join(dir, "deployment"), app, record.storeName);
+    return preparedConfig(join(dir, "deployment"), app, record.storeName, catalogOrigin());
   }
   function finishCustody(app, dir, desktop, record) {
     verifyUnsubmitted(app, dir, desktop, record, true);
@@ -1163,6 +1182,7 @@ export function createOpeningHost(host) {
     try {
       const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
       const record = document(join(dir, "prepared.json"));
+      checkCatalog(record);
       const verified = await current(false,false);
       requireMatch(
         verified.app.target === app.target &&
@@ -1213,6 +1233,7 @@ export function createOpeningHost(host) {
       if (!submitted) return withdrawPrepared(app, dir, desktop);
       requireMatch(submitted.isFile(), "INSTALLATION_MISMATCH");
       const record = document(join(dir, "prepared.json"));
+      checkCatalog(record);
       const claim = document(join(dir, "submitted.json"));
       const target = join(dir, "deployment");
       requireMatch(
@@ -1229,7 +1250,7 @@ export function createOpeningHost(host) {
         validHash(record.intent.source) && /^xsel_[a-f0-9]{48}$/.test(record.intent.selection),
         "NO_FIRST_WORKBOOK",
       );
-      const opening = preparedConfig(target, app, record.storeName);
+      const opening = preparedConfig(target, app, record.storeName, catalogOrigin());
       const { openingDesktop } = await import(new URL("./cli.mjs", import.meta.url).href);
       const latest = await current(true);
       requireMatch(
@@ -1280,6 +1301,7 @@ export function createOpeningHost(host) {
         if (prior) requireMatch(prior.isDirectory() && !(prior.mode & 0o077));
         const pending = reservation?.prior?.pending === true;
         const saved = prior ? document(join(dir, pending ? pendingCustody : "prepared.json")) : null;
+        if (saved) checkCatalog(saved);
         const submitted = !!lstatSync(join(dir, "submitted.json"), { throwIfNoEntry: false });
         if (reservation?.prior) {
           requireMatch(center && reservation.prior.dir === dir && !submitted &&

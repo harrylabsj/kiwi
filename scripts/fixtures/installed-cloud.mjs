@@ -284,7 +284,11 @@ export function installPackedTrial(root, python) {
   return { artifact, manifest, archive, installed, verify };
 }
 
-export async function startCloud({ artifact, state, port, transport, report, testDevicePublicKey }) {
+export async function startCloud({ artifact, state, port, transport, report, testDevicePublicKey, usePreparedCatalog = false }) {
+  if (usePreparedCatalog) {
+    assert.equal(JSON.parse(readFileSync(join(artifact, "cloud.config.json"), "utf8")).catalog_url,
+      "https://catalog.example");
+  }
   if (testDevicePublicKey) assert.match(testDevicePublicKey, /^[a-f0-9]{64}$/);
   const child = spawn(
     process.execPath,
@@ -304,7 +308,7 @@ export async function startCloud({ artifact, state, port, transport, report, tes
         ...(testDevicePublicKey ? {KIWI_WORKBUDDY_DEVICE_AUTHORITY_PUBLIC_KEY_HEX:testDevicePublicKey} : {}),
         KIWI_CLOUD_DATA_DIR: state,
         KIWI_CLOUD_PRODUCTS_FILE: join(state, "products.json"),
-        KIWI_CATALOG_URL: "https://catalog.example",
+        ...(usePreparedCatalog ? {} : { KIWI_CATALOG_URL: "https://catalog.example" }),
       },
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     },
