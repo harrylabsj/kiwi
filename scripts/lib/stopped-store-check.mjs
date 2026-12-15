@@ -63,15 +63,22 @@ function fileDigest(path, info, buffer) {
   }
 }
 
-// prepare.mjs normally places pilot/merchant.yaml outside the state volume.
-// A profile pair must represent two independent files, not a second read of
-// the live profile. Store contents and digests never leave this module.
-function profileFile(path, source, copy, privateCopy) {
-  check(typeof path === "string" && isAbsolute(path) && resolve(path) === path, "invalid_profile");
+const requiredState = [
+  "merchant-identity.json",
+  "admin-credentials.json",
+  "a2a-signing-key.json",
+  "state.sqlite",
+  "oauth.sqlite",
+  "merchant-enrollments.json",
+];
+
+// Only compare paths chosen by the operator from the effective deployment.
+// The profile normally lives outside state. Products can also be external.
+function selectedFile(path, privateCopy, invalid) {
+  check(typeof path === "string" && isAbsolute(path) && resolve(path) === path, invalid);
   const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   check(info?.isFile() && info.size > 0n && info.nlink === 1n &&
-    realpathSync(path) === path, "invalid_profile");
-  check(!path.startsWith(source + sep) && !path.startsWith(copy + sep), "overlap");
+    realpathSync(path) === path, invalid);
   check(info.uid === BigInt(process.geteuid()), "wrong_owner");
   if (privateCopy) {
     root(dirname(path));
@@ -80,18 +87,28 @@ function profileFile(path, source, copy, privateCopy) {
   return info;
 }
 
-function compareProfiles(pair, source, copy, buffer) {
-  const a = profileFile(pair?.profile, source, copy, false);
-  const b = profileFile(pair?.copyProfile, source, copy, true);
-  check(a.dev !== b.dev || a.ino !== b.ino, "overlap");
-  const digest = fileDigest(pair.profile, a, buffer);
-  check(digest === fileDigest(pair.copyProfile, b, buffer), "profile_changed");
+function comparePair(from, to, kind, source, copy, seen, buffer) {
+  const invalid = "invalid_" + kind;
+  const a = selectedFile(from, false, invalid);
+  const b = selectedFile(to, true, invalid);
+  for (const item of [a, b]) {
+    const key = item.dev + "/" + item.ino;
+    check(!seen.has(key), "overlap");
+    seen.add(key);
+  }
+  check(!from.startsWith(copy + sep) && !to.startsWith(source + sep), "overlap");
+  if (from.startsWith(source + sep) || to.startsWith(copy + sep)) {
+    check(kind === "products" && from.startsWith(source + sep) &&
+      to === copy + from.slice(source.length), "overlap");
+    check(!requiredState.includes(from.slice(source.length + 1)), "invalid_products");
+  }
+  check(fileDigest(from, a, buffer) === fileDigest(to, b, buffer), kind + "_changed");
   return () => {
-    check(identity(a) === identity(profileFile(pair.profile, source, copy, false)) &&
-      identity(b) === identity(profileFile(pair.copyProfile, source, copy, true)), "changed_during_check");
+    check(identity(a) === identity(selectedFile(from, false, invalid)) &&
+      identity(b) === identity(selectedFile(to, true, invalid)), "changed_during_check");
   };
 }
-function measure(dir, privateCopy, buffer) {
+function measure(dir, privateCopy, buffer, productsSelected) {
   const entries = new Map();
   const stats = new Map();
   let files = 0;
@@ -110,15 +127,7 @@ function measure(dir, privateCopy, buffer) {
     entries.set(relative, fileDigest(path, info, buffer));
     files++;
   }
-  for (const name of [
-    "merchant-identity.json",
-    "admin-credentials.json",
-    "a2a-signing-key.json",
-    "state.sqlite",
-    "oauth.sqlite",
-    "products.json",
-    "merchant-enrollments.json",
-  ]) {
+  for (const name of productsSelected ? requiredState : [...requiredState, "products.json"]) {
     const info = lstatSync(join(dir, name), { bigint: true, throwIfNoEntry: false });
     check(info?.isFile() && info.size > 0n, "missing_store_data");
   }
@@ -133,7 +142,7 @@ function measure(dir, privateCopy, buffer) {
   };
 }
 
-export function checkStoppedStoreCopy(source, copy, profiles) {
+export function checkStoppedStoreCopy(source, copy, options) {
   const buffer = Buffer.alloc(128 * 1024);
   try {
     const a = root(source),
@@ -142,23 +151,36 @@ export function checkStoppedStoreCopy(source, copy, profiles) {
     const first = lstatSync(a, { bigint: true }),
       second = lstatSync(b, { bigint: true });
     check(first.dev !== second.dev || first.ino !== second.ino, "overlap");
-    const stableProfiles = profiles === undefined ? undefined : compareProfiles(profiles, a, b, buffer);
-    const original = measure(a, false, buffer);
-    const backup = measure(b, true, buffer);
+    const seen = new Set();
+    const selected = options === undefined ? {} : options;
+    const profile = Object.hasOwn(selected, "profile") || Object.hasOwn(selected, "copyProfile");
+    const products = Object.hasOwn(selected, "productsFile") || Object.hasOwn(selected, "copyProductsFile");
+    check(options === undefined || ((profile || products) && Object.keys(selected).every(
+      key => ["profile", "copyProfile", "productsFile", "copyProductsFile"].includes(key),
+    )), "invalid_selection");
+    const stableProfile = profile && comparePair(selected.profile, selected.copyProfile, "profile", a, b, seen, buffer);
+    const stableProducts = products && comparePair(selected.productsFile, selected.copyProductsFile, "products", a, b, seen, buffer);
+    const original = measure(a, false, buffer, products);
+    const backup = measure(b, true, buffer, products);
     original.stable();
     backup.stable();
-    stableProfiles?.();
+    if (profile) stableProfile();
+    if (products) stableProducts();
     check(original.entries.size === backup.entries.size, "file_set_changed");
     for (const [name, digest] of original.entries) {
       check(backup.entries.has(name), "file_set_changed");
       check(backup.entries.get(name) === digest, "contents_changed");
     }
     return { status: "matched", files: original.files, private_copy: true,
-      ...(stableProfiles ? { profile_matched: true } : {}) };
+      ...(profile ? { profile_matched: true } : {}),
+      ...(products ? { products_matched: true } : {}) };
   } catch (error) {
     const reasons = [
       "invalid_directory",
       "invalid_profile",
+      "invalid_products",
+      "invalid_selection",
+      "products_changed",
       "profile_changed",
       "overlap",
       "wrong_owner",
