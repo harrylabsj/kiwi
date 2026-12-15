@@ -5,11 +5,11 @@
   "repositories": {
     "kiwi": {
       "repository": "harrylabsj/kiwi",
-      "commit": "04660cc501c0d0b8e01ffaa95af5b78f83d2460c"
+      "commit": "84652d952881c75ec66305eef0c61cd79c785846"
     },
     "kiwi-catalog": {
       "repository": "harrylabsj/kiwi-catalog",
-      "commit": "39434e95af63a2229f6496bfd4e432c00995b00a"
+      "commit": "a3e4466f51f3c8597fc249555b9c1e725536d92b"
     },
     "shopping-cli": {
       "repository": "harrylabsj/shopping-cli",
