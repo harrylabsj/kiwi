@@ -56,6 +56,9 @@ export async function verifyUpgradedWorkbook({
   async function boot(legacy = false, pilot = false, restored) {
     await stop();
     if (!legacy) trial.verify();
+    if (restored) {
+      assert.notEqual(realpathSync(restored.productsFile), realpathSync(productFile));
+    }
     const artifactRoot = legacy ? old : trial.artifact;
     const { bootstrapCloudRuntime } = await import(pathToFileURL(join(artifactRoot, "app/cloud/bootstrap.js")).href);
     instance = await bootstrapCloudRuntime({
@@ -66,7 +69,7 @@ export async function verifyUpgradedWorkbook({
         KIWI_CLOUD_PUBLIC_ORIGIN: origin,
         KIWI_CLOUD_DATA_DIR: restored?.state ?? state,
         KIWI_CLOUD_PROFILE: restored?.profile ?? profile,
-        KIWI_CLOUD_PRODUCTS_FILE: restored ? join(restored.state,"products.json") : productFile,
+        KIWI_CLOUD_PRODUCTS_FILE: restored ? restored.productsFile : productFile,
         KIWI_CLOUD_A2A_AUTH: "signature",
         KIWI_CATALOG_URL: catalog,
         KIWI_TEST_COMMERCE_TOKEN: "fixture",
@@ -295,7 +298,7 @@ export async function verifyUpgradedWorkbook({
     assert.deepEqual(pending(id), approval);
     assert.deepEqual(counts(), { device: 1, binding: 1, card: 1, listing: 3 });
     const cutover = roundTrip ? await (await import("./legacy-cutover.mjs")).legacyCutover({
-      state, root, origin, owner, actor, deviceFile, id, approval, pending, old, baseline, profile,
+      state, root, origin, owner, actor, deviceFile, id, approval, pending, old, baseline, profile, productFile,
       status, ownerAccount, args, env, request, login, boot, stop, counts, table, oldListings, before,
       verifyBuyer, verifyOriginalEndpoint, fromCandidate,
     }) : undefined;

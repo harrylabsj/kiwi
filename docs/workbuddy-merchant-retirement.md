@@ -422,7 +422,20 @@ node scripts/check-stopped-store-copy.mjs \
   --profile /absolute/stopped/pilot/merchant.yaml --copy-profile /absolute/restored/pilot/merchant.yaml
 ```
 
-成功时额外返回 `profile_matched: true`，文件数仍只统计状态目录。档案内容不同返回 `profile_changed`，缺失、空文件或链接返回 `invalid_profile`。未传入档案路径的旧命令只核对数据目录。工具不读取配置来推断使用中的商品源，不覆盖外置商品源、独立渠道目录或平台保管的授权，相关内容须按实际部署另行核对。
+成功时额外返回 `profile_matched: true`，文件数仍只统计状态目录。档案内容不同返回 `profile_changed`，缺失、空文件或链接返回 `invalid_profile`。未传入档案路径的旧命令只核对数据目录。
+
+**核对实际商品源。** 先从托管方确认停写时生效的商品文件。运行时优先读取 `KIWI_CLOUD_PRODUCTS_FILE`，其次使用 `products_file`。即使原数据目录中仍有 `products.json`，也可能是未使用的旧副本。将实际商品文件和对应备份成对传入。下面的示例适用于商品文件在状态目录外的店铺。对快照和准备独立启动的恢复副本各执行一次。
+
+```sh
+node scripts/check-stopped-store-copy.mjs \
+  --data-dir /absolute/stopped/state --copy-dir /absolute/restored/state \
+  --profile /absolute/stopped/pilot/merchant.yaml --copy-profile /absolute/restored/pilot/merchant.yaml \
+  --products-file /absolute/stopped/catalog/goods.json --copy-products-file /absolute/restored/catalog/goods.json
+```
+
+两个商品文件可以同时在目录外，也可以在各自目录内的同一相对位置。禁止复用档案、数据库或同一文件。商品文件缺失、为空或含链接时暂停，内容不同返回 `products_changed`。只有返回 `products_matched: true` 才表示已核对显式指定的商品源。默认命令仍要求两个状态目录都有非空 `products.json`，不会推断外置路径。文件数仅统计目录内的文件，目录内的旧表仍须一起保留。
+
+文件比对不能判断路径是否来自实际运行环境，也不能代替升级后的业务对账。历史记录对账工具仍按状态目录中的标准商品表核对。外置商品源必须独立验证其恢复、原店身份和业务记录，不能据此单独批准切换。独立渠道目录和平台保管的授权仍须按实际部署另行核对。
 
 适用于本机 Unix 标准文件店，先独立确认源和目标均已停写。使用当前运行账号持有的两个独立绝对路径。核对核心数据是否存在、目录和文件集合、文件全部内容、备份权限及读取期间的变化。拒绝软链接、硬链接文件、嵌套路径和特殊文件。输出不含路径、文件摘要、密钥或业务数据。退出码 0 表示本次比对一致，1 表示暂停，2 表示命令用法错误。该命令不连接数据库、不复制、不启动服务，不能证明已停写、数据库业务一致、外部凭据可用、ACL 正确或允许切换。
 

@@ -385,16 +385,23 @@ export async function legacyCutover(c) {
     const { files, digest: originalHash } = copyStoppedStore(state, join(backup, "state"));
     cpSync(c.profile, join(backup, "merchant.yaml"), { force: false, errorOnExist: true });
     const { digest: backupHash } = copyStoppedStore(backup, restore);
-    const restored = { state: join(restore, "state"), profile: join(restore, "merchant.yaml") };
+    const restored = {
+      state: join(restore, "state"),
+      profile: join(restore, "merchant.yaml"),
+      productsFile: join(restore, "state", "products.json"),
+    };
     for (const candidate of [backup, restore]) {
       assert.deepEqual(checkStoppedStoreCopy(state, join(candidate, "state"), {
         profile: c.profile,
         copyProfile: join(candidate, "merchant.yaml"),
+        productsFile: c.productFile,
+        copyProductsFile: join(candidate, "state", "products.json"),
       }), {
         status: "matched",
         files,
         private_copy: true,
         profile_matched: true,
+        products_matched: true,
       });
     }
     console.log("PASS both stopped copies and their profiles matched before starting the restored store");
@@ -408,11 +415,41 @@ export async function legacyCutover(c) {
     assert.deepEqual(await batch(), priorBatch);
     assert.equal((await desktop(["review-publications"])).status, "clear");
     assert.deepEqual(
-      JSON.parse(readFileSync(join(restored.state, "products.json"), "utf8")).products,
+      JSON.parse(readFileSync(restored.productsFile, "utf8")).products,
       products,
     );
     await verifyBuyer(products[2].sku, false, 1840);
     await stop();
+    // Exercise the supported external product source on independent copies.
+    // Never move a file in the original store or its backup.
+    const outside = join(root, "external-layout");
+    const second = join(root, "external-restore");
+    copyStoppedStore(backup, outside);
+    renameSync(join(outside, "state", "products.json"), join(outside, "goods.json"));
+    const { digest: outsideHash } = copyStoppedStore(outside, second);
+    const external = {
+      state: join(second, "state"),
+      profile: join(second, "merchant.yaml"),
+      productsFile: join(second, "goods.json"),
+    };
+    const checked = checkStoppedStoreCopy(join(outside, "state"), external.state, {
+      profile: join(outside, "merchant.yaml"),
+      copyProfile: external.profile,
+      productsFile: join(outside, "goods.json"),
+      copyProductsFile: external.productsFile,
+    });
+    assert.deepEqual(checked, {
+      status: "matched", files: files - 1, private_copy: true, profile_matched: true, products_matched: true,
+    });
+    await boot(false, false, external);
+    await checkStore("legacy", "off");
+    assert.deepEqual(await batch(), priorBatch);
+    assert.deepEqual(await activity("status"), decided);
+    assert.deepEqual(JSON.parse(readFileSync(external.productsFile, "utf8")).products, products);
+    await verifyBuyer(products[2].sku, false, 1840);
+    await stop();
+    assert.equal(aggregate(inventory(outside)), outsideHash);
+    console.log("PASS isolated external product source restored with original receipts and buyer lookup");
     assert.equal(aggregate(inventory(backup)), backupHash);
     assert.equal(aggregate(inventory(state)), originalHash);
     assertReady();
@@ -420,6 +457,8 @@ export async function legacyCutover(c) {
       snapshot_files: files,
       copies_checked: 2,
       profiles_checked: 2,
+      products_checked: 2,
+      external_products_restore_verified: true,
       unsettled_copies_held: unsettled,
       publication_history_matched: true,
       missing_excel_receipt_held: true,

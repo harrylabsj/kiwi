@@ -209,3 +209,100 @@ it("requires a pair of profile flags and never silently downgrades to state-only
     expect(out.stderr).not.toContain(token);
   }
 });
+
+function productArgs(from: string, to: string) {
+  return ["--products-file", from, "--copy-products-file", to];
+}
+
+function withProducts() {
+  const current = join(root, "source-extra", "live.json");
+  const saved = join(root, "snapshot-extra", "saved.json");
+  for (const dir of ["source-extra", "snapshot-extra"]) mkdirSync(join(root, dir), { mode: 0o700 });
+  for (const path of [current, saved]) writeFileSync(path, token, { mode: 0o600 });
+  return { current, saved, args: productArgs(current, saved) };
+}
+
+it("checks the selected product source alongside both external profiles, even with stale default files", () => {
+  const { profile, saved: profileCopy } = withProfiles();
+  const { current, saved, args } = withProducts();
+  const flags = ["--profile", profile, "--copy-profile", profileCopy, ...args];
+  const before = stamps();
+  const external = [profile, profileCopy, current, saved].map(p => lstatSync(p, { bigint: true }).ctimeNs);
+  expect(verify(source, copy, flags)).toEqual({
+    status: "matched", files: 9, private_copy: true, profile_matched: true, products_matched: true,
+  });
+  expect(stamps()).toEqual(before);
+  expect([profile, profileCopy, current, saved].map(p => lstatSync(p, { bigint: true }).ctimeNs)).toEqual(external);
+  writeFileSync(saved, "outdated");
+  expect(verify()).not.toHaveProperty("products_matched");
+  expect(verify(source, copy, flags)).toEqual({ status: "hold", reason: "products_changed" });
+  unlinkSync(saved);
+  expect(verify(source, copy, flags)).toEqual({ status: "hold", reason: "invalid_products" });
+});
+
+it("accepts a verified external pair without a default table but still requires all store databases", () => {
+  const { args } = withProducts();
+  for (const dir of [source, copy]) unlinkSync(join(dir, "products.json"));
+  hold("missing_store_data");
+  expect(verify(source, copy, args)).toEqual({ status: "matched", files: 8, private_copy: true, products_matched: true });
+  for (const dir of [source, copy]) unlinkSync(join(dir, "state.sqlite"));
+  expect(verify(source, copy, args)).toEqual({ status: "hold", reason: "missing_store_data" });
+});
+
+it("requires matching relative product paths and refuses mixed or reversed layouts", () => {
+  const original = join(source, "products.json"), snapshot = join(copy, "products.json");
+  const external = withProducts();
+  expect(verify(source, copy, productArgs(original, snapshot))).toMatchObject({ status: "matched", products_matched: true });
+  for (const [from, to] of [
+    [original, join(copy, "merchant-identity.json")], [original, external.saved],
+    [external.current, snapshot], [snapshot, original], [external.current, external.current],
+  ]) {
+    expect(verify(source, copy, productArgs(from, to))).toEqual({ status: "hold", reason: "overlap" });
+  }
+});
+
+it("does not count the same files twice for profile and product coverage", () => {
+  const { profile, saved } = withProfiles();
+  expect(verify(source, copy, [...productArgs(profile, saved), "--profile", profile, "--copy-profile", saved]))
+    .toEqual({ status: "hold", reason: "overlap" });
+});
+
+it("rejects unsafe product copies, symbolic links, hard links, empty files and missing sources", () => {
+  const { current, saved, args } = withProducts();
+  const invalid = { status: "hold", reason: "invalid_products" };
+  chmodSync(saved, 0o644);
+  expect(verify(source, copy, args)).toEqual({ status: "hold", reason: "permissions" });
+  chmodSync(saved, 0o600);
+  chmodSync(join(root, "snapshot-extra"), 0o755);
+  expect(verify(source, copy, args)).toEqual({ status: "hold", reason: "permissions" });
+  chmodSync(join(root, "snapshot-extra"), 0o700);
+  writeFileSync(saved, "");
+  expect(verify(source, copy, args)).toEqual(invalid);
+  unlinkSync(saved);
+  symlinkSync(current, saved);
+  expect(verify(source, copy, args)).toEqual(invalid);
+  unlinkSync(saved);
+  linkSync(current, saved);
+  expect(verify(source, copy, args)).toEqual(invalid);
+  unlinkSync(current);
+  expect(verify(source, copy, args)).toEqual(invalid);
+  expect(verify(source, copy, productArgs("relative", saved))).toEqual(invalid);
+});
+
+it("rejects missing or duplicate product flags without falling back to the default table", () => {
+  const { args } = withProducts();
+  for (const flags of [args.slice(0, 2), args.slice(2), [...args, ...args], [...args, "--profile", token]]) {
+    const out = spawnSync(process.execPath, [script, "--data-dir", source, "--copy-dir", copy, ...flags], { encoding: "utf8" });
+    expect(out.status).toBe(2);
+    expect(out.stdout).toBe("");
+    expect(out.stderr).not.toContain(root);
+    expect(out.stderr).not.toContain(token);
+  }
+});
+
+
+it("does not accept a core database as the explicit product file", () => {
+  for (const dir of [source, copy]) unlinkSync(join(dir, "products.json"));
+  const args = productArgs(join(source, "state.sqlite"), join(copy, "state.sqlite"));
+  expect(verify(source, copy, args)).toEqual({ status: "hold", reason: "invalid_products" });
+});
