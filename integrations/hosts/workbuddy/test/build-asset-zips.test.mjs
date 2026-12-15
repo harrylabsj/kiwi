@@ -56,7 +56,11 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
     const next=report.assets.find(asset=>asset.id===productImport&&asset.version==='0.3.3');
     assert.equal(next?.status,'CANDIDATE_PACKAGE_BUILT');
     assert.equal(next.platform_state,'Local candidate only. Not submitted to WorkBuddy.');
-    for (const [id, version] of [['oe_eee5ab6349f00203','0.2.4'], ['oe_a2d0c6cc725719bd','0.1.7'], [productImport,'0.3.1'], [productImport,'0.3.2'], [productImport,'0.3.3']]) {
+    const rejected=report.assets.find(asset=>asset.id==='oe_eee5ab6349f00203'&&asset.version==='0.2.4');
+    assert.equal(rejected?.status,'HOLD');
+    assert.match(rejected.reason,/kiwi-cloud-deploy/);
+    assert.ok(!names.some(name=>name.startsWith('oe_eee5ab6349f00203-v0.2.4.zip')));
+    for (const [id, version] of [['oe_a2d0c6cc725719bd','0.1.7'], [productImport,'0.3.1'], [productImport,'0.3.2'], [productImport,'0.3.3']]) {
       const target=join(temp,id+'-'+version);
       const unpack=spawnSync('unzip',['-q',join(out,id+'-v'+version+'.zip'),'-d',target]);
       assert.equal(unpack.status,0);
@@ -72,7 +76,11 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
       if (plugin) assert.match(readFileSync(join(helper,'../../SKILL.md'),'utf8'),/^version: 0\.3\.1$/m);
       assert.equal(draft.paste,'商品名\t单价\t单位\t类目\n中性笔\t2.50\t支\t文具');
     }
-    const gateway=join(out,'oc_0053ad85c92a6587-v1.3.0.zip');
+    const gatewayId='oc_0053ad85c92a6587';
+    const gatewayMeta=JSON.parse(readFileSync(join(here,'kiwi-merchant-gateway-connector/connector-meta.json'),'utf8'));
+    const gateway=join(out,gatewayId+'-v'+gatewayMeta.version+'.zip');
+    const entry=report.assets.find(asset=>asset.id===gatewayId && asset.version===gatewayMeta.version);
+    assert.equal(entry?.status,'CANDIDATE_PACKAGE_BUILT');
     const readGatewayJson=file=>{
       const entry=spawnSync('unzip',['-p',gateway,file],{encoding:'utf8'});
       assert.equal(entry.status,0,entry.stderr);
@@ -81,6 +89,8 @@ test('builds separate asset ZIPs and an inspectable status report',()=>{
     const meta=readGatewayJson('connector-meta.json');
     const mcp=readGatewayJson('mcp.json');
     assert.equal(meta.source,'kiwi-merchant');
+    assert.deepEqual(meta, gatewayMeta);
+    assert.doesNotMatch(JSON.stringify(mcp.tools), /工作台|workbench/i);
     assert.equal(meta.auth_mode,'server-side');
     assert.deepEqual(meta.server_auth,{
       auth_type:'mcp_oauth',

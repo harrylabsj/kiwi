@@ -158,7 +158,7 @@ for(const asset of selectedAssets){
   const zip=join(outDir,`${base}-v${version}.zip`);
   try{
     if(asset.bundle_mode==='hold'){
-      statuses.push({id:asset.id,kind:asset.kind,name:asset.name,status:'HOLD',reason:asset.reason});continue;
+      statuses.push({id:asset.id,kind:asset.kind,name:asset.name,version,status:'HOLD',reason:asset.reason});continue;
     }
     let check;
     if(asset.bundle_mode==='candidate-package'||asset.bundle_mode==='native-package'||asset.bundle_mode==='candidate-connector'){

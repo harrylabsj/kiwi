@@ -517,6 +517,18 @@ describe("WP18 SVG 图标", () => {
     expect(Object.keys(ICONS)).toHaveLength(30);
   });
 
+  it("按 16px 显示时图标线宽为 1.2px，使用圆形端点和圆角", () => {
+    for (const [name, svg] of Object.entries(icons)) {
+      const root = svg.slice(0, svg.indexOf(">"));
+      expect(root, name).toContain('width="16" height="16"');
+      const stroke = Number(root.match(/stroke-width="([0-9.]+)"/)?.[1]);
+      expect(stroke * 16 / 48, name).toBeCloseTo(1.2);
+      expect(root, name).toContain('stroke-linecap="round" stroke-linejoin="round"');
+      expect(root, name).toContain('fill="none" stroke="currentColor"');
+      expect(svg, name).toContain("prefers-color-scheme:dark");
+    }
+  });
+
   it("每个 SVG：48×48 viewBox、可解析、无文字/脚本/外部引用、<4KB", () => {
     for (const [name, svg] of Object.entries(icons)) {
       expect(svg.startsWith("<svg "), name).toBe(true);

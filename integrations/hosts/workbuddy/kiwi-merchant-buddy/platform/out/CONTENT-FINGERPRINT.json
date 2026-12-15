@@ -5,7 +5,7 @@
   "files": {
     "industry-config.json": "sha256:bc10c9efb9894c6101a0d36c253674a27ed69a7235a7e0b4d44fb2f7581e03ed",
     "market.json": "sha256:6584e7d2da710dc3768c55098c88715b21d126ff6c82f44ec1b9b61699d73dd9",
-    "platform-pack.zip": "sha256:1e9c9d2c0e49786f9162506d235ba2bf45504926ba043ffa942dedefe9d1e6ad",
+    "platform-pack.zip": "sha256:47a9c138ce061ef10d3e7217e6a09d9ef9a99b662ea7c377ec7f681b2e587823",
     "market-draft/market-draft.json": "sha256:b2f53770f736b6eca85866b60def7fdba25aba9f9a0cf4225edd6509c5431ec0"
   }
 }

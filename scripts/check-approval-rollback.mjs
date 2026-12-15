@@ -1,4 +1,5 @@
 // Read-only preflight on a stopped store copy. Never authorizes a deployment.
+import { checkBuyerDialogs } from "../dist/cloud/dialog-review.js";
 import { checkApprovalRollback } from "../dist/cloud/managed-upgrade/approval-check.js";
 import { checkPublicationRollback } from "../dist/cloud/publication-review.js";
 import { deviceRollbackStatus } from "../dist/cloud/device-continuity.js";
@@ -16,9 +17,10 @@ if ((args.length !== 2 && !(args.length === 3 && includePublications) && !withTa
   if (includePublications) {
     const publication = checkPublicationRollback(args[1]);
     const device_authority = deviceRollbackStatus(args[1], withTarget ? {directory:args[4],version:args[6]} : undefined);
-    const ready = status === "clear" && publication === "clear" &&
+    const dialogs = checkBuyerDialogs(args[1]);
+    const ready = status === "clear" && publication === "clear" && dialogs === "clear" &&
       (device_authority === "not_required" || device_authority === "compatible");
-    console.log(JSON.stringify({ check:"store_rollback", approval:status, publication, device_authority, status:ready?"clear":"hold" }));
+    console.log(JSON.stringify({ check:"store_rollback", approval:status, publication, dialogs, device_authority, status:ready?"clear":"hold" }));
     if (!ready) process.exitCode = 1;
   } else {
     console.log(JSON.stringify({ check: "approval_rollback", status }));

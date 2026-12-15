@@ -353,6 +353,8 @@ it("finishes npm validation before consumer installs and preserves every later p
   expect(earlyRun).toContain("rm -rf release");
   expect(earlyRun).not.toMatch(/cp portfolio|uv sync|python -m build/);
   expect(lateRun).not.toMatch(/rm -rf release|build-npm-shipping|build-cloud-package|verify-npm-shipping-installed|pack --pack-destination release\/npm/);
+  expect(lateRun).toContain('node integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/portfolio-chat.mjs "$GITHUB_WORKSPACE/release/workbuddy"');
+  expect(lateRun).not.toContain("kiwi-merchant-buddy/buddy-app.config.json");
   for (const text of ["cp portfolio.lock.json", "cp portfolio-products.json", "kiwi-dsh-plugin", "uv sync --locked", "build-portfolio-release-index", "SHA256SUMS"]) expect(lateRun).toContain(text);
   expect(steps[catalog].run).toContain("pytest -q");
   expect(steps[shopping].run).toContain("pytest -q");

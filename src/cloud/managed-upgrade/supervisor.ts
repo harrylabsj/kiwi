@@ -1,3 +1,4 @@
+import { checkBuyerDialogs } from "../dialog-review.js";
 import { checkPublicationRollback } from "../publication-review.js";
 import { readDevicePin, supportsDeviceAuthority } from "../device-continuity.js";
 import { checkApprovalRollback } from "./approval-check.js";
@@ -203,6 +204,9 @@ async function supervise(database: DatabaseSync, options: ManagedSupervisorOptio
     if (pin === null || (deviceFingerprint !== undefined && deviceFingerprint !== pin) ||
         (current && !current.dead && current.deviceProof !== pin))
       return "UPGRADE_DEVICE_AUTHORITY_UNVERIFIED";
+    const dialogs = checkBuyerDialogs(config.dataDir);
+    if (dialogs === "unverified") return "UPGRADE_DIALOG_STATE_UNVERIFIED";
+    if (dialogs === "pending") return "UPGRADE_DIALOG_PENDING";
     const publication = checkPublicationRollback(config.dataDir);
     if (publication === "unverified") return "UPGRADE_PUBLICATION_STATE_UNVERIFIED";
     if (publication === "pending") return "UPGRADE_PUBLICATION_PENDING";

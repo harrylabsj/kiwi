@@ -179,19 +179,22 @@
     {
       "id": "workbuddy-merchant-app",
       "name": "WorkBuddy merchant operations app",
-      "version": "1.8.3",
+      "version": "1.8.4-preview.3",
       "version_source": {
         "type": "json",
         "scope": "central",
-        "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/buddy-app.config.json",
+        "path": "integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/chat-delivery.json",
         "field": "version"
       },
       "channel": "WorkBuddy app review",
       "release_controller": "WorkBuddy app builder; manual configuration",
-      "artifact": "release/workbuddy/kiwi-merchant-buddy-config-1.8.3.json",
+      "artifact": "release/workbuddy/kiwi-merchant-buddy-1.8.4-preview.3/*",
       "platform_asset_id": null,
-      "state": "1.8.3 import candidate prepared for in-place WorkBuddy preview and review",
+      "state": "Offline conversation preview only. No platform import, approval, deployment or store cutover.",
       "gates": [
+        "verify original application, theme icons and skill bindings",
+        "verify expert source and client routing",
+        "verify hosted store continuity and rollback",
         "platform app authorization and callback",
         "preview",
         "platform review"
@@ -200,7 +203,7 @@
     {
       "id": "workbuddy-merchant-connector",
       "name": "WorkBuddy merchant connector",
-      "version": "1.3.0",
+      "version": "1.3.2",
       "version_source": {
         "type": "json",
         "scope": "central",
@@ -209,9 +212,9 @@
       },
       "channel": "WorkBuddy connector review",
       "release_controller": "WorkBuddy platform submission",
-      "artifact": "release/workbuddy/kiwi-merchant-gateway-connector-1.3.0.zip",
+      "artifact": "release/workbuddy/kiwi-merchant-gateway-connector-1.3.2.zip",
       "platform_asset_id": "oc_0053ad85c92a6587",
-      "state": "1.3.0 candidate with 8 tools prepared for WorkBuddy preview and review",
+      "state": "Offline conversation candidate. Preserve existing-store lookup and do not direct merchants to the retired workbench. Not submitted.",
       "gates": [
         "package validation",
         "dedicated test account",

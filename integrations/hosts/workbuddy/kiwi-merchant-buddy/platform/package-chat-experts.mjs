@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { verifyIconBindings } from "./review-icons.mjs";
 import { createChatPreview, createChatPilot, renderPlatformChat } from "./chat-pilot.mjs";
 import { roles, lead, candidateVersion, buildMarketCandidate, teamCoordinator } from "./chat-experts.mjs";
 
@@ -112,6 +113,41 @@ function chatAvatar(id) {
   return bytes;
 }
 
+// The archived advisor shared its entire deployment skill with a separate
+// asset. In chat the host owns deployment. Check the actual ZIP, not just
+// the list of skills requested by the candidate builder.
+export function verifyAdvisorArchive(archive, store) {
+  return verifyAdvisorContents(archive, readFileSync(join(store, "scripts/merchant.mjs")));
+}
+
+// The release index only has the final standalone skill ZIP, not the build directory.
+export function verifyAdvisorContents(archive, merchantBytes) {
+  const read = name => execFileSync("unzip", ["-p", archive, name], { maxBuffer: 16 * 1024 * 1024 });
+  const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8" })
+    .trimEnd().split("\n").filter(name => !name.endsWith("/"));
+  const card = JSON.parse(read(".codebuddy-plugin/plugin.json"));
+  const team = card.name === "kiwi-launch-team";
+  const required = ["kiwi-store", "kiwi-quote-check"];
+  if (team) required.push("kiwi-merchant-cs-prep");
+  const paths = required.map(name => "./skills/" + name).sort();
+  if ((!team && card.name !== "kiwi-onboarding-advisor") ||
+      JSON.stringify([...card.skills].sort()) !== JSON.stringify(paths) ||
+      new Set(entries).size !== entries.length ||
+      entries.some(name => name.includes("kiwi-cloud-deploy") ||
+        (name.startsWith("skills/") && !required.includes(name.split("/")[1]))))
+    throw Error("开通顾问技能清单或归档内容不匹配");
+  const scripts = new Map([
+    ["skills/kiwi-store/scripts/merchant.mjs", merchantBytes],
+    ["skills/kiwi-quote-check/scripts/check.mjs", readFileSync(join(source(roles[1]), "skills/kiwi-quote-check/scripts/check.mjs"))],
+  ]);
+  if (entries.some(name => (name.includes("/scripts/") || /\.(?:[cm]?js|py|sh)$/i.test(name)) && !scripts.has(name)))
+    throw Error("专家包含未登记的脚本");
+  for (const [name, bytes] of scripts) {
+    if (!entries.includes(name) || !read(name).equals(bytes)) throw Error("技能脚本不匹配 " + name);
+  }
+  return Object.fromEntries([...scripts].map(([name, bytes]) => [name, createHash("sha256").update(bytes).digest("hex")]));
+}
+
 function buildPlugin(spec, stage, out, store) {
   const team = spec === lead;
   const dir = join(stage, spec.name);
@@ -182,6 +218,7 @@ function buildPlugin(spec, stage, out, store) {
       manifest.displayName.zh +
       "\n\n" +
       spec.description +
+      "\n\n项目来源 https://github.com/harrylabsj/kiwi · Apache-2.0。" +
       "\n\n本地开发候选，未发布。" +
       (skills.has("kiwi-store")
         ? "需 Node.js 22.19 或更新版本。离线检查不读取店铺凭据，云端操作仅限原店已授权范围。开店依赖宿主提供可信部署和私有交接能力。"
@@ -191,10 +228,12 @@ function buildPlugin(spec, stage, out, store) {
   const filename = spec.name + "-" + candidateVersion + ".zip";
   const archive = join(out, filename);
   bundle(dir, archive);
+  const scripts = team || spec === roles[0] ? verifyAdvisorArchive(archive, store) : undefined;
   return {
     name: manifest.displayName.zh,
     file: filename,
     sha256: hash(archive),
+    ...(scripts && { scripts, deployment: "host-only" }),
     skills: [...skills],
   };
 }
@@ -206,6 +245,7 @@ export function buildChatExperts(
     // CLI imports still require the actual target export and skill asset.
     platformBase = join(root, "import/industry-config.1.8.3.json"),
     storeSkillId,
+    iconDir,
   } = {},
 ) {
   const out = resolve(outDir);
@@ -216,6 +256,7 @@ export function buildChatExperts(
       ? createChatPreview(sourceConfig)
       : createChatPilot(sourceConfig, storeSkillId);
   const translated = renderPlatformChat(json(platformBase), industry);
+  if (storeSkillId) verifyIconBindings(translated, iconDir);
   const market = buildMarketCandidate(json(join(root, "out/market.json")), industry, storeSkillId);
   const modes = industry.ui.nav.items.find((i) => i.id === "home").config.modes.items;
   const scenes = modes.flatMap((m) => m.scenes);
@@ -297,14 +338,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     !dir ||
     !(
       flags.length === 0 ||
-      (flags.length === 4 &&
+      (flags.length === 6 &&
         flags[0] === "--platform-base" &&
         flags[2] === "--store-id" &&
-        flags[3])
+        flags[3] && flags[4] === "--icon-dir" && flags[5])
     )
   )
-    throw Error("需新目录，平台转换时另传 --platform-base 文件 --store-id 已核实资产");
+    throw Error("需新目录，平台转换时另传 --platform-base 文件 --store-id 已核实资产 --icon-dir 图标回读目录");
   console.log(
-    JSON.stringify(buildChatExperts(dir, { platformBase: flags[1], storeSkillId: flags[3] })),
+    JSON.stringify(buildChatExperts(dir, { platformBase: flags[1], storeSkillId: flags[3], iconDir: flags[5] })),
   );
 }

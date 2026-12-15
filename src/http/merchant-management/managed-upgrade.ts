@@ -96,6 +96,8 @@ function mapError(error: unknown): RouteError {
       case "OPERATION_NOT_FOUND":
         return new RouteError(404, error.code);
       case "OPERATION_NOT_PREPARED":
+      case "UPGRADE_DIALOG_PENDING":
+      case "UPGRADE_DIALOG_STATE_UNVERIFIED":
       case "UPGRADE_PUBLICATION_PENDING":
       case "UPGRADE_PUBLICATION_STATE_UNVERIFIED":
       case "UPGRADE_DEVICE_AUTHORITY_UNSUPPORTED":

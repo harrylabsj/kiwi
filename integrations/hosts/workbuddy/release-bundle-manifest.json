@@ -221,12 +221,12 @@
       "kind": "connector",
       "id": "oc_0053ad85c92a6587",
       "name": "Kiwi商家运营",
-      "platform_version": "1.3.0",
-      "observed_state": "Server-side OAuth package parsed by WorkBuddy on 2026-12-12. Check the release ledger for self-test and review status.",
+      "platform_version": "1.3.1",
+      "observed_state": "WorkBuddy showed 1.3.1 under review on 2026-12-15. Local 1.3.2 has not been submitted.",
       "source": "kiwi-merchant-gateway-connector",
-      "source_version": "1.3.0",
-      "mapping": "Adds activation and receipt timestamps. Requests only the two catalog scopes via WorkBuddy dynamic OAuth registration.",
-      "bundle_mode": "native-package",
+      "source_version": "1.3.2",
+      "mapping": "Catalog-only tools for the conversation workflow. Preserve the original asset and existing OAuth scopes.",
+      "bundle_mode": "candidate-package",
       "builder": "package-gateway-connector.mjs"
     },
     {
@@ -408,7 +408,7 @@
       "observed_state": "Published for Buddy app users only. Verified on WorkBuddy 2026-12-12 15:28 UTC+8.",
       "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy",
       "source_version": "0.3.9",
-      "mapping": "Existing-account target and workspace verification, pinned preparation and same-workspace upgrade reconciliation. Cross-device platform publication awaits acceptance.",
+      "mapping": "Local maintenance source includes publication-history checks added after the 0.3.9 release. The platform status applies to the historical release only. Do not submit a rebuilt archive under this version.",
       "bundle_mode": "candidate-source"
     },
     {
@@ -564,11 +564,12 @@
       "id": "oe_eee5ab6349f00203",
       "name": "开通顾问",
       "platform_version": "0.2.4",
-      "observed_state": "Submitted to WorkBuddy on 2026-12-12. In review as of 15:28 UTC+8.",
+      "observed_state": "Rejected on 2026-12-14. Historical mapping only.",
       "source": "kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.4",
       "source_version": "0.2.4",
-      "mapping": "Start with a private product simulation. Reuse the existing cloud deployment skill.",
-      "bundle_mode": "candidate-source",
+      "mapping": "Archived packaging provenance. Use the conversation candidate for local verification.",
+      "bundle_mode": "hold",
+      "reason": "0.2.4 was rejected for the bundled kiwi-cloud-deploy skill. Do not resubmit this archive.",
       "shared_skills": {
         "./skills/kiwi-product-import": {
           "id": "os_32c612d72d2c3bcd",

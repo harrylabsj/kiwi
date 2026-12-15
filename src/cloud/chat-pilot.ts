@@ -1,3 +1,4 @@
+import { checkBuyerDialogs } from "./dialog-review.js";
 import { devicePin } from "./device-continuity.js";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -229,6 +230,9 @@ export async function evaluateChatPilot(input: Options) {
           .get(owner)
       )
         return "pending_reconciliation";
+      const dialogs = checkBuyerDialogs(config.dataDir);
+      if (dialogs === "pending") return "pending_reconciliation";
+      if (dialogs !== "clear") return "check_unavailable";
       const pinned = devicePin(db,config.publicOrigin);
       if (pinned === null || input.deviceProof?.() !== pinned) return "device_authority_unverified";
       const deviceHold = approvalDeviceHold(db,owner,principal,config.publicOrigin,now());

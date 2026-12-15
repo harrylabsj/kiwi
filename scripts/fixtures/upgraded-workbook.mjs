@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { checkPublicationRollback } from "../../dist/cloud/publication-review.js";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,11 +11,12 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { prepareLegacyShop } from "./legacy-shop.mjs";
-import { installHistoricalCloud } from "./installed-cloud.mjs";
+import { installHistoricalCloud, installPackedTrial } from "./installed-cloud.mjs";
 import { verifyAuthorizedWorkbook } from "./authorized-workbook.mjs";
 
 export async function verifyUpgradedWorkbook({
   archive,
+  python,
   roundTrip = false,
   root,
   state,
@@ -47,18 +47,19 @@ export async function verifyUpgradedWorkbook({
   const table = () => read(productFile);
   // Provision the test owner independently of both the program and the merchant data.
   const deviceFile = join(realpathSync(program), "isolated-owner-registration.json");
-  let instance;
+  let instance, trial;
+  let candidateStarts = 0;
   async function stop() {
     await instance?.close();
     instance = undefined;
   }
   async function boot(legacy = false, pilot = false, restored) {
     await stop();
-    const { bootstrapCloudRuntime } = legacy
-      ? await load("cloud/bootstrap")
-      : await import("../../dist/cloud/bootstrap.js");
+    if (!legacy) trial.verify();
+    const artifactRoot = legacy ? old : trial.artifact;
+    const { bootstrapCloudRuntime } = await import(pathToFileURL(join(artifactRoot, "app/cloud/bootstrap.js")).href);
     instance = await bootstrapCloudRuntime({
-      artifactRoot: legacy ? old : root,
+      artifactRoot,
       env: {
         PORT: String(port),
         KIWI_CLOUD_BIND_HOST: "127.0.0.1",
@@ -78,6 +79,7 @@ export async function verifyUpgradedWorkbook({
       log: () => {},
       catalogFetchImpl: transport,
     });
+    if (!legacy) candidateStarts++;
   }
   async function login() {
     const response = await request("/admin/login", {
@@ -203,6 +205,11 @@ export async function verifyUpgradedWorkbook({
     console.log(
       "PASS original", baseline.version, "enrollment, signed binding, public card and two searchable products",
     );
+    const stage = join(program, "candidate");
+    mkdirSync(stage, { mode: 0o700 });
+    trial = installPackedTrial(stage, python);
+    const fromCandidate = name => import(pathToFileURL(join(trial.artifact, "app/cloud", name + ".js")).href);
+    const { checkPublicationRollback } = await fromCandidate("publication-review");
     await boot();
     assert.deepEqual(pending(id), approval);
     assert.deepEqual(table().products, original.products);
@@ -241,8 +248,7 @@ export async function verifyUpgradedWorkbook({
       return summary;
     };
     const history = await audit();
-    await instance.close();
-    instance = undefined;
+    await stop();
     assert.equal(checkPublicationRollback(state), "clear");
     await boot();
     assert.deepEqual(await audit(), history);
@@ -291,11 +297,22 @@ export async function verifyUpgradedWorkbook({
     const cutover = roundTrip ? await (await import("./legacy-cutover.mjs")).legacyCutover({
       state, root, origin, owner, actor, deviceFile, id, approval, pending, old, baseline, profile,
       status, ownerAccount, args, env, request, login, boot, stop, counts, table, oldListings, before,
-      verifyBuyer, verifyOriginalEndpoint,
+      verifyBuyer, verifyOriginalEndpoint, fromCandidate,
     }) : undefined;
+    trial.verify();
+    assert.ok(candidateStarts >= 2);
+    const next = {
+      version: trial.manifest.runtime_version,
+      archive: trial.archive,
+      program_digest: trial.installed.program_digest,
+      installed: trial.installed.installed,
+      starts: candidateStarts,
+      installed_files_verified: true,
+    };
     return {
       ...(cutover ? {cutover} : {}),
       history,
+      next,
       original_projection: discoveryOnly ? "discovery" : "full",
       offline_publication_check: "clear",
       public_price_replies_cny_minor: prices,

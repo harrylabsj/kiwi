@@ -1,8 +1,8 @@
 # kiwi-merchant-gateway-connector — 商家连接器（「Kiwi 商家运营」）包
 
-商家连接器 v1.3.0 提供 8 个目录工具，包含新增加的开通记录工具。v1.2.0 提供 7 个工具。各版本的实际发布情况以[平台台账](../../../../docs/platform-release-ledger.md)及 WorkBuddy 后台为准。
+商家连接器 v1.3.2 是本地会话版候选，尚未提审。保留原资产、8 个目录工具和原授权范围。v1.2.0 提供 7 个工具。各版本的实际发布情况以[平台台账](../../../../docs/platform-release-ledger.md)及 WorkBuddy 后台为准。
 
-升级时保留原 OAuth 来源。旧连接器仍可只读查询，缺失的验证数据保持待核验。
+1.3.1 留档中的开店状态和发布草稿描述仍会指向旧工作台。1.3.2 以当前网关声明为准，目录信息仅供查店，登记开通意图不能代替部署许可，未核实原店时停止新建。旧客户端缺少字段时仍须保留原记录。
 
 指向 **Kiwi 商家连接器网关**（多商家共享入口，`https://merchant.kiwi.harrylabsj.com/mcp`，远程 HTTPS MCP + OAuth）。商家在 OAuth 授权页完成目录注册/登录后，网关按已验证 `merchant_id` 提供目录能力（本包静态声明的 8 个工具）：
 
@@ -31,7 +31,7 @@
 
 ```sh
 node integrations/hosts/workbuddy/package-gateway-connector.mjs --check
-node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/kiwi-merchant-gateway-1.3.0.zip
+node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/kiwi-merchant-gateway-1.3.2.zip
 ```
 
 脚本只读、不联网、不覆盖已有压缩包。校验：meta/mcp/icon 合法性、`url` 必须为 https 且路径 `/mcp` 且**不在**商家自有实例域名上、`tools` 声明与 `src/merchant-gateway/catalog-tools.ts` 实现名字一致、包内无疑似凭据。
@@ -44,9 +44,9 @@ node integrations/hosts/workbuddy/package-gateway-connector.mjs --out /abs/path/
 2. **认证模式**。按 [WorkBuddy 文档](https://open.workbuddy.cn/docs/connector) 使用 `server-side` 与 `mcp_oauth`。授权资源地址与 MCP 地址相同，只申请 `catalog:read catalog:write`。客户端及回调由平台动态注册，包内不填写凭据。省略认证模式会导致自测把网关当成无需授权的服务。
 3. **入口域名**：`merchant.kiwi.harrylabsj.com` 已切换为商家网关；公网 `/health` 返回 `kiwi-merchant-entry`，OAuth 元数据提供 catalog/merchant scope。
 4. **OAuth 回调**。在发布页用测试店验证平台 HTTPS 回调、授权同意和工具发现。共享网关从 0.12.48 起支持此流程，仍保留桌面回调 `workbuddy://workbuddy/mcp/connector%3Akiwi-merchant/oauth/callback` 和 loopback 回退。Buddy 应用级回调另行配置。
-5. **工具可见性**：连接器版本更新（如本次新增的关注总数工具）后，已在用的 Buddy 是否需重连/刷新才看到新工具——属预览实测项。
+5. **工具可见性**　连接器版本更新后，已在用的 Buddy 是否需重连/刷新才看到新工具——属预览实测项。
 
 ## 注意
 
-- 本包**只声明第 0 版目录工具**；按「网关不碰实例」原则，入口不会出现实例工具，声明与运行时一致。
-- 商家**无需部署任何服务器**即可使用全部能力（注册、草稿、请求发布、状态、撤回、关注总数）——第 0 版不依赖实例。
+- 本包**只声明目录工具**；按「网关不碰实例」原则，入口不会出现实例工具，声明与运行时一致。
+- 目录账号与店铺经营权限分别办理。连接器只保存私有草稿，名片公开、实例经营与商品上架各自核验权限和回执。

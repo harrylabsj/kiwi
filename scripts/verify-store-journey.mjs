@@ -1402,7 +1402,7 @@ async function run() {
     assert.ok(["--upgrade-excel","--upgrade-return"].includes(process.argv[2]));
     const { verifyUpgradedWorkbook } = await import("./fixtures/upgraded-workbook.mjs");
     const evidence = await verifyUpgradedWorkbook({
-      archive: resolve(process.argv[3]), roundTrip:process.argv[2]==="--upgrade-return", root, state, origin, catalog, port, base, args, env, local,
+      python, archive: resolve(process.argv[3]), roundTrip:process.argv[2]==="--upgrade-return", root, state, origin, catalog, port, base, args, env, local,
       ownerAccount, counts, transport, bridge, verifyOriginalEndpoint, verifyBuyer,
     });
     console.log(JSON.stringify({result:"PASS", upgraded_excel:evidence, ...counts()}));

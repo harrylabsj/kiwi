@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
+import { Server } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MerchantOAuthServer, MerchantOAuthStore } from "../src/auth/merchant-oauth.js";
 import { buildBindingClaims } from "../src/trust/binding/claims.js";
@@ -894,6 +895,39 @@ it("查店不接收网址、目录、文件或业务参数，不能打开本机�
   expect(result).toEqual({status:"unverified",code:"LOCAL_BROWSER_REQUIRED",scope:"catalog",can_create_store:false});
   expect(output).not.toHaveBeenCalled();
   expect(f.calls).toEqual([]);
+});
+
+it.each(["recover", "publish", "bound-recover", "bound-publish"])("本机回调端口不可用时停止，不打开浏览器、改绑定或上架 %s", async mode => {
+  const f = fixture();
+  const bound = mode.startsWith("bound-");
+  if (bound) expect(await f.run()).toMatchObject({ recovered: true });
+  const requests = [...f.calls];
+  const snapshot = () => ["binding.json", "token.enc", "adapter-key"].map(name => {
+    const file = join(dir, name);
+    return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null;
+  });
+  const before = snapshot();
+  expect(before.every(value => value !== null)).toBe(bound);
+  const book = selectedBook();
+  const original = readFileSync(book.file);
+  vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR", dir);
+  const browser = vi.spyOn(ownerBrowser, "openLocalPage").mockResolvedValue(undefined);
+  const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.spyOn(Server.prototype, "listen").mockImplementationOnce(function(this: Server) {
+    process.nextTick(() => this.emit("error", new Error("simulated local callback failure")));
+    return this;
+  });
+  const args = mode.endsWith("recover") ? ["recover-store"] : ["recover-store", "--publish-file", book.file];
+  expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+  expect(output.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+    {status: "blocked", code: "LOCAL_BROWSER_REQUIRED"},
+  ]);
+  expect(stderr).not.toHaveBeenCalled();
+  expect(browser).not.toHaveBeenCalled();
+  expect(f.calls).toEqual(requests);
+  expect(snapshot()).toEqual(before);
+  expect(readFileSync(book.file)).toEqual(original);
 });
 
 it.each(["recover","publish","deny-account","deny-owner","changed","no-browser","switch"])(

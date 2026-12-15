@@ -139,6 +139,23 @@ try {
   }
   await checkRuntime(prior.artifact, initial);
   await seedHistory(prior.artifact);
+  // Write with the actual historical runtime. An unchanged product catalog
+  // cannot show whether a buyer can still retrieve a previous answer.
+  const clock = () => "2026-12-15T00:00:00.000Z";
+  const buyerCases = async artifact => {
+    const { BuyerFollowups } = await load(artifact, "merchant-core/support/buyer-followups");
+    return new BuyerFollowups(join(data, "a2a"), owner, clock);
+  };
+  const oldCases = await buyerCases(prior.artifact);
+  const question = { buyer:"buyer-fixture", negotiation:"dialog-fixture", message:"message-fixture",
+    index:0, sku:"SKU-1", topic:"stock", wireDigest:"fixture-digest" };
+  const {case_ref: caseRef} = oldCases.create(question);
+  oldCases.changeOwner(actor, caseRef, 1, {kind:"claim"});
+  oldCases.changeOwner(actor, caseRef, 2, {kind:"answer", answer:"fixture-answer"});
+  const readAnswer = cases => cases.readBuyer(question.buyer, question.negotiation, caseRef);
+  const originalAnswer = readAnswer(oldCases);
+  assert.equal(originalAnswer.status, "answered");
+  assert.equal(originalAnswer.answer, "fixture-answer");
   const before = join(scratch, "before"), after = join(scratch, "after");
   copyStoppedStore(data, before);
   // Keep channel data only in stopped copies. The running HTTP processes
@@ -170,6 +187,11 @@ try {
   writeFileSync(main, original);
   console.log("PASS version alone held, same-version replacement refused before execution, no repeated submission");
   await checkRuntime(next.artifact, initial);
+  const newCases = await buyerCases(next.artifact);
+  assert.deepEqual(readAnswer(newCases), originalAnswer);
+  assert.equal(newCases.create(question).case_ref, caseRef);
+  assert.deepEqual(readAnswer(newCases), originalAnswer);
+  console.log("PASS original buyer answer retrieved after upgrade, replay returned the same case");
   retained.forEach((name, i) => assert.ok(readFileSync(join(data, name)).equals(snapshots[i]), name));
   // Only after independent readiness and data checks, record a fresh observation.
   writeFileSync(receipt, JSON.stringify({ ...observation, ready: true, data_verified: true }));
@@ -187,6 +209,19 @@ try {
   assert.equal(wx.loadSyncState(join(after, relative(before, wx.syncFile))).get_updates_buf, "before");
   console.log("PASS new version read original offline binding and draft, with no channel client");
   const history = (dir) => [...compare, "--before-store", before, "--after-store", dir];
+  for (const [name, sql] of [
+    ["answer", "UPDATE buyer_followup_case SET answer='substitute'"],
+    ["case-event", "DELETE FROM buyer_followup_event WHERE version=2"],
+  ]) {
+    const other = join(scratch, name);
+    copyStoppedStore(after, other);
+    const db = new DatabaseSync(join(other, "a2a", "buyer-followups.sqlite"));
+    try { assert.equal(db.prepare(sql).run().changes, 1); } finally { db.close(); }
+    assert.equal(run("reconcile", history(other), false).code, "STORE_DIALOGS_CHANGED");
+    assert.equal(run("status").history_check, "required");
+    assert.equal(run("reconcile", compare, false).code, "STORE_HISTORY_REQUIRED");
+  }
+  console.log("PASS substituted buyer answer and missing follow-up event held on original receipt");
   for (const [name, change, expected] of [
     ["device", "UPDATE workbench_webauthn_credentials SET revoked_at='2026-12-14'", "STORE_DEVICES_CHANGED"],
     ["collection", "UPDATE alipay_collection_config SET account='other@example.invalid'", "STORE_COLLECTION_CHANGED"],
@@ -212,6 +247,16 @@ try {
     assert.equal(run("reconcile", history(other), false).code, "STORE_WEIXIN_CHANGED");
   }
   console.log("PASS changed device, collection, audit, binding and draft all held");
+  // An unexpected new operation cannot be dismissed as a clean, stopped upgrade.
+  const extra = join(scratch, "extra-publication");
+  copyStoppedStore(after, extra);
+  mkdirSync(join(extra, "listing-operations"), { mode: 0o700, recursive: true });
+  writeFileSync(join(extra, "listing-operations", "b".repeat(64) + ".json"), '{"sent":true}', {
+    mode: 0o600, flag: "wx",
+  });
+  assert.equal(run("reconcile", history(extra), false).code, "STORE_PUBLICATIONS_CHANGED");
+  assert.equal(run("status").history_check, "required");
+  assert.equal(run("claim-publish", [...op, ...staged], false).code, "RECONCILE_BEFORE_PUBLISH");
   const changed = join(scratch, "changed-products");
   copyStoppedStore(after, changed);
   const prices = json(join(changed, "products.json"));
@@ -228,13 +273,14 @@ try {
   const status = run("status");
   assert.equal(status.status, "observed_complete");
   assert.equal(status.history_check, "matched");
-  assert.equal(status.history_scope, "business_devices_channels_v1");
+  assert.equal(status.history_scope, "business_devices_channels_publications_dialogs_v3");
   assert.equal(status.program_check, "installed_copy");
   console.log(JSON.stringify({ result: "PASS", from: prior.version, to: next.version, simulated_platform: true,
     version_only_held: true, same_version_change_held: true, repeated_submission_held: true,
     program_check: verified.program_check, runtime_ready: true, retained_login: true,
     retained_identity: true, retained_signer: true, products: initial.products.length,
-    history_scope: status.history_scope, device_change_held: true, collection_change_held: true,
+    buyer_answer_retained: true, buyer_replay_same_case: true, buyer_answer_change_held: true,
+    buyer_event_removal_held: true, history_scope: status.history_scope, publication_change_held: true, device_change_held: true, collection_change_held: true,
     collection_audit_change_held: true, binding_change_held: true, draft_change_held: true,
     offline_draft_read_back: true, channel_client_started: false, real_payment: false,
     history_check: verified.history_check, order_amount_change_held: true, order_removal_held: true,

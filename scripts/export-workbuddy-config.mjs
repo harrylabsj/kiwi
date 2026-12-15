@@ -9,7 +9,7 @@
  *
  * 用法：
  *   node scripts/export-workbuddy-config.mjs \
- *     --base platform/platform-export/2026-11-24/industry-config.json \
+ *     --base <fresh-platform-export.json> --icon-dir <downloaded-icons> \
  *     --local platform/out/industry-config.json \
  *     --out platform/out/industry-config.platform-import.json --onboarding-refresh
  */
@@ -173,7 +173,7 @@ export function convertToPlatformImport(base, local, { onSkip, onboardingRefresh
   return output;
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2);
   const value = (name) => {
     const index = args.indexOf(name);
@@ -186,7 +186,7 @@ function main() {
   const outPath = value("--out");
   if (!outPath) {
     console.error(
-      "用法：node scripts/export-workbuddy-config.mjs --base <平台导出 industry-config.json> --local <本仓生成 industry-config.json> --out <输出文件>",
+      "用法：node scripts/export-workbuddy-config.mjs --base <平台导出 industry-config.json> --local <本仓生成 industry-config.json> --out <输出文件> --icon-dir <平台图标回读目录>",
     );
     process.exit(2);
   }
@@ -195,10 +195,14 @@ function main() {
     JSON.parse(readFileSync(localPath, "utf8")),
     { onboardingRefresh: args.includes("--onboarding-refresh"), onSkip: (label) => console.warn(`警告：平台侧存在但本地已删除，导入包保留平台旧文案：${label}`) },
   );
+  const { verifyIconBindings } = await import(
+    "../integrations/hosts/workbuddy/kiwi-merchant-buddy/platform/review-icons.mjs"
+  );
+  verifyIconBindings(converted, value("--icon-dir"));
   writeFileSync(outPath, `${JSON.stringify(converted, null, 2)}\n`);
   console.log(`已生成平台导入格式：${outPath}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

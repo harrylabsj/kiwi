@@ -1,7 +1,8 @@
+import { ReceptionReplyOutbox } from "../src/a2a/reception/reply-outbox.js";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { evaluateChatPilot,pilotCollectionRevision } from "../src/cloud/chat-pilot.js";
@@ -476,4 +477,53 @@ it("签名设备店只有原核验方已加载才可切换，发布核对期间�
  }})).toBe("device_authority_unverified");
  db.exec("DROP TABLE owner_device_authorizations");
  expect(await status({deviceProof})).toBe("device_authority_unverified");
+});
+
+it.each([
+  ["idempotency/inflight-123.json", "{}", "pending_reconciliation"],
+  ["negotiation-approvals.json.lock", "owner", "pending_reconciliation"],
+  ["ledger/old.jsonl.lock", "writer", "pending_reconciliation"],
+  ["segments/.redactions/item.json.tmp", "writing", "pending_reconciliation"],
+  ["reception-conversations.json.tmp", "pending", "pending_reconciliation"],
+  ["reception-reply-outbox.json", '{"version":1,"records":[{"response_id":"original","status":"unknown"}]}', "pending_reconciliation"],
+  ["reception-reply-outbox.json", '{"version":1,"records":[{"status":"future"}]}', "check_unavailable"],
+  ["reception-reply-outbox.json", '{"version":1,"records":[{"status":"dispatched"}]}', "check_unavailable"],
+  ["reception-reply-outbox.json", '{"version":1,"records":[{"response_id":"r","status":"dispatched"},{"response_id":"r","status":"dispatched"}]}', "check_unavailable"],
+  ["reception-reply-outbox.json", "{", "check_unavailable"],
+] as const)("买家会话未核实不得切店 %s", async (file, content, reason) => {
+  const path = join(dir, "a2a", file);
+  mkdirSync(dirname(path), {recursive:true, mode:0o700});
+  writeFileSync(path, content, {mode:0o600});
+  const record = vi.fn(() => true);
+  const remote = vi.fn(options.binding);
+  expect(await status({binding:remote, desktopReadVerified:record})).toBe(reason);
+  expect(remote).not.toHaveBeenCalled();
+  expect(record).not.toHaveBeenCalled();
+  expect(readFileSync(path, "utf8")).toBe(content);
+});
+
+it("核对公开名片期间出现未知的买家回复，保留原入口且不记录本次读取", async () => {
+  mkdirSync(join(dir,"a2a"), {mode:0o700});
+  const file = join(dir,"a2a","reception-reply-outbox.json");
+  const outbox = new ReceptionReplyOutbox({ file, now:iso });
+  const record = vi.fn(() => true);
+  const result = await status({desktopReadVerified:record, approvedCard:async () => {
+    outbox.record({merchantId:owner,identity:"buyer",contextId:"context",reply_seq:1,
+      response_id:"original", text_digest:"digest", dispatch_class:"automatic",status:"unknown"});
+    return options.approvedCard();
+  }});
+  expect(result).toBe("pending_reconciliation");
+  expect(record).not.toHaveBeenCalled();
+  expect(outbox.markStatus("original","dispatched")).toBe(true);
+  expect(await status({desktopReadVerified:record})).toBe("enabled");
+  expect(record).toHaveBeenCalledTimes(1);
+});
+
+it("买家回复文件不可安全读取时不能把它当作空队列", async () => {
+  mkdirSync(join(dir, "a2a"), { mode:0o700 });
+  const target = join(dir, "elsewhere");
+  writeFileSync(target, '{"version":1,"records":[]}', {mode:0o600});
+  symlinkSync(target, join(dir, "a2a", "reception-reply-outbox.json"));
+  expect(await status()).toBe("check_unavailable");
+  expect(await status({requested:undefined})).toBe("off");
 });

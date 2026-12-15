@@ -15,6 +15,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -853,6 +854,7 @@ interface ScopeExtension {
 
 type ExistingWorkbook=Readonly<{file:string; worksheet?:string; digest:string; update:boolean}>;
 class OpeningContextChanged extends Error {}
+class LocalCallbackUnavailable extends Error {}
 export async function startSetupServer(
   dataDir: string,
   opening?:OpeningLink,
@@ -1410,10 +1412,19 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
       response.writeHead(400).end("绑定失败（已收敛）");
     }
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address !== null ? address.port : 0;
-  origin = `http://127.0.0.1:${port}`;
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string" || !address.port) throw new LocalCallbackUnavailable();
+    origin = `http://127.0.0.1:${address.port}`;
+  } catch {
+    closed = true;
+    server.close();
+    server.closeAllConnections();
+    await recovery?.close();
+    throw new LocalCallbackUnavailable();
+  }
   const deadline=recovery?.expiresAt??opening?.expiresAt;
   const expiry=deadline?setTimeout(()=>{closed=true;finish({status:"blocked",code:recovery?"RECOVERY_EXPIRED":"OPENING_EXPIRED"});},Math.max(0,deadline-Date.now())):undefined;
   // Resolve only once, for the exact client just authorized. The workbook
@@ -1745,7 +1756,14 @@ async function sendOpeningEvent(message: {kind:"kiwi.authorize"; link:string}) {
   });
 }
 async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extension?:ScopeExtension,workbook?:ExistingWorkbook):Promise<Record<string,unknown>>{
-  const session=await startSetupServer(paths.dir,opening,extension,opening?undefined:createRecoveryFlow(undefined,await readRecoveryPipe()),workbook);
+  const recovery = opening ? undefined : createRecoveryFlow(undefined, await readRecoveryPipe());
+  let session;
+  try {
+    session = await startSetupServer(paths.dir, opening, extension, recovery, workbook);
+  } catch (error) {
+    if (error instanceof LocalCallbackUnavailable) return {status:"blocked", code:"LOCAL_BROWSER_REQUIRED"};
+    throw error;
+  }
   try{
     if(!session.completion||!session.link)throw Error("Authorization unavailable");
     if(opening?.privateOwner){

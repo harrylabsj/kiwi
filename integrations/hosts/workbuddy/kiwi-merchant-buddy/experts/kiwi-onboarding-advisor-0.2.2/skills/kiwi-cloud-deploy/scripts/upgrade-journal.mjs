@@ -3,7 +3,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export const HISTORY_SCOPE = "business_devices_channels_v1";
+export const HISTORY_SCOPE = "business_devices_channels_publications_dialogs_v3";
 
 export function inTransaction(db, work) {
   db.exec("BEGIN IMMEDIATE");
@@ -74,7 +74,9 @@ export function lastOperation(db, target) {
       const scope = available && db.prepare(
         "SELECT scope FROM upgrade_check_scope WHERE operation_id=? AND receipt_ref=?"
       ).get(row.id, row.receipt_ref);
-      checks.history_scope = scope?.scope === HISTORY_SCOPE ? HISTORY_SCOPE : "unrecorded";
+      // Completed checks retain their original coverage, even after a tool update.
+      checks.history_scope = [HISTORY_SCOPE, "business_devices_channels_publications_v2", "business_devices_channels_v1"].includes(scope?.scope)
+        ? scope.scope : "unrecorded";
     }
     row.checks = checks ?? { program_check: "unrecorded", history_check: "unrecorded" };
   }
