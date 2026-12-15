@@ -179,7 +179,7 @@
     {
       "id": "workbuddy-merchant-app",
       "name": "WorkBuddy merchant operations app",
-      "version": "1.8.4-preview.6",
+      "version": "1.8.4-preview.7",
       "version_source": {
         "type": "json",
         "scope": "central",
@@ -188,7 +188,7 @@
       },
       "channel": "WorkBuddy app review",
       "release_controller": "WorkBuddy app builder; manual configuration",
-      "artifact": "release/workbuddy/kiwi-merchant-buddy-1.8.4-preview.6/*",
+      "artifact": "release/workbuddy/kiwi-merchant-buddy-1.8.4-preview.7/*",
       "platform_asset_id": null,
       "state": "Offline conversation preview only. No platform import, approval, deployment or store cutover.",
       "gates": [
