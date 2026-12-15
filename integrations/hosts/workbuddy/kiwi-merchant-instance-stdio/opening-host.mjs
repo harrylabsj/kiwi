@@ -1,6 +1,10 @@
 /** Private host library. No CLI entry point, account lookup, deployment or
  * permission issuance. The platform integration owns all of those decisions.
- * A workspace marker alone has no authority, even if every local hash matches. */
+ * A workspace marker alone has no authority, even if every local hash matches.
+ * The Kiwi merchant identity (catalogOpening) may be resolved per call: while
+ * the merchant has none, only the trusted host's own enrollment callback may
+ * run the browser registration/login round trip, and the identical opening
+ * request resumes afterwards through the same verification chain. */
 import { reservedApplicationDigest } from "./opening-inventory.mjs";
 export { createPlatformInventory } from "./opening-inventory.mjs";
 import { publishedRelease } from "./opening-release.mjs";
@@ -18,6 +22,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { Socket } from "node:net";
@@ -316,7 +321,54 @@ function matchReservation(expected, actual) {
 export function createOpeningHost(host) {
   const fromSession = host && Object.hasOwn(host, "cloudSession") ? publishedRelease(host.cloudSession) : undefined;
   const hasRelease = () => fromSession ? !("verifiedRelease" in host) : typeof host.verifiedRelease === "function";
-  const center = host && Object.hasOwn(host, "catalogOpening") ? catalogSession(host.catalogOpening) : undefined;
+  const staticCenter = host && Object.hasOwn(host, "catalogOpening") ? catalogSession(host.catalogOpening) : undefined;
+  // The merchant identity is resolved per call, not captured once: the merchant
+  // may complete the Kiwi registration/login round trip between two calls. The
+  // provider returns null only to certify that no verified identity exists for
+  // this trusted session yet; any failure to determine it must throw.
+  const identityProvider = host && typeof host.catalogIdentity === "function" ? host.catalogIdentity : undefined;
+  let center = staticCenter;
+  let centerSettings;
+  let centerFingerprint;
+  async function withCenter() {
+    if (!identityProvider) return center;
+    requireMatch(!staticCenter, "HOST_VERIFICATION_REQUIRED");
+    const settings = await identityProvider();
+    requireMatch(settings === null || (settings && typeof settings === "object" && !Array.isArray(settings)),
+      "HOST_VERIFICATION_REQUIRED");
+    if (settings === null) {
+      center = undefined;
+      centerSettings = undefined;
+      centerFingerprint = undefined;
+      return undefined;
+    }
+    // Re-querying must not rebuild the session while it is the same identity:
+    // the session pins the review state that later steps of one flow verify
+    // against. Only a different identity replaces it.
+    const fingerprint = JSON.stringify([
+      settings.origin, settings.requestId, settings.accountScope, settings.merchantId,
+    ]);
+    if (center && centerFingerprint === fingerprint) return center;
+    center = undefined;
+    centerSettings = undefined;
+    centerFingerprint = undefined;
+    const session = catalogSession(settings);
+    // Validates the trusted settings eagerly (origin, requestId, accountScope,
+    // merchantId, ownerFetch, presentReview) before any state is touched.
+    if (typeof session.origin !== "string" || !session.origin.startsWith("https://"))
+      throw new Hold("HOST_VERIFICATION_REQUIRED");
+    center = session;
+    centerSettings = settings;
+    centerFingerprint = fingerprint;
+    return session;
+  }
+  // State-managing entries refuse to run while the merchant identity is
+  // missing. Legacy hosts without the provider keep their original behavior.
+  async function requireSession() {
+    const session = await withCenter();
+    requireMatch(Boolean(session) || !identityProvider, "IDENTITY_ENROLLMENT_REQUIRED");
+    return session;
+  }
   // Only the private Catalog session selects the store directory service.
   // Legacy preparations always targeted production; never adopt an old
   // journal as evidence for a different environment.
@@ -373,6 +425,7 @@ export function createOpeningHost(host) {
   async function prepareRequest(request, withReview, extra, prior) {
     return guarded(async () => {
       requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
+      await requireSession();
       const input = openingInput(request);
       let raw = await accountEvidence();
       const catalogAccount = requireNewStore(raw, Boolean(center && withReview));
@@ -573,6 +626,7 @@ export function createOpeningHost(host) {
   async function checkOriginalOpening(...args) {
     return guarded(async () => {
       requireMatch(!args.length, "INVALID_OPENING_REQUEST");
+      await requireSession();
       requireMatch(center, "HOST_VERIFICATION_REQUIRED");
       const root = privateRoot();
       const proof = submittedProof(root);
@@ -598,6 +652,7 @@ export function createOpeningHost(host) {
   }
   async function prepare(storeName, session) {
     return guarded(async () => {
+      await requireSession();
       requireMatch(
         typeof storeName === "string" &&
           storeName === storeName.trim() &&
@@ -757,6 +812,7 @@ export function createOpeningHost(host) {
   // once before calling the host, then only ask for the original receipt.
   async function submitOnce(session) {
     return guarded(async () => {
+      await requireSession();
       const { app, dir } = await current();
       requireMatch(lstatSync(dir).isDirectory() && !(lstatSync(dir).mode & 0o077));
       const record = document(join(dir, "prepared.json"));
@@ -854,6 +910,7 @@ export function createOpeningHost(host) {
   }
   async function handoff(excelSelection, session) {
     return guarded(async () => {
+      await requireSession();
       requireMatch(
         excelSelection === undefined ||
           (typeof excelSelection === "string" && /^xsel_[a-f0-9]{48}$/.test(excelSelection)),
@@ -1275,6 +1332,7 @@ export function createOpeningHost(host) {
   // short-lived write lock. OS close releases it after a host crash.
   async function drive(input, storeOnly = false, reservation) {
     return guarded(async () => {
+      await requireSession();
       const resume = input === undefined;
       if (!resume) input = openingInput(input);
       if (reservation) {
@@ -1466,16 +1524,157 @@ export function createOpeningHost(host) {
       }
     });
   }
+  // The pending record pins the original session and request association in
+  // the private directory while the merchant completes Kiwi registration or
+  // login. It is an association marker only: never an authorization, never a
+  // platform input. Every continuation re-reads it from disk and only the
+  // attempt that wrote it may consume it; an unexpired marker for a different
+  // account or request pauses untouched.
+  const identityPending = "identity-pending.json";
+  async function inspectIntent(input) {
+    if (!input.workbook) return { intent: { storeName: input.storeName, file: null } };
+    const { inspectOpeningWorkbook } = await import(new URL("./cli.mjs", import.meta.url).href);
+    const inspection = inspectOpeningWorkbook(input.workbook, input.worksheet);
+    if (inspection.report.status !== "checked") return { report: inspection.report };
+    requireMatch(
+      typeof inspection.digest === "string" && /^[a-f0-9]{64}$/.test(inspection.digest),
+      "CHECK_FILE",
+    );
+    const visibleSheet = inspection.visibleSheet;
+    if (input.worksheet !== undefined)
+      requireMatch(Number.isSafeInteger(visibleSheet) && visibleSheet > 0 && visibleSheet <= 128, "CHECK_FILE");
+    return { intent: { storeName: input.storeName,
+      file: { digest: "sha256:" + inspection.digest, rows: inspection.report.rows.length,
+        ...(visibleSheet ? { visible_sheet: visibleSheet } : {}) } } };
+  }
+  function readIdentityPending() {
+    if (host.privateDir == null) return undefined;
+    const path = join(privateRoot(), identityPending);
+    if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
+    const record = JSON.parse(read(path).toString("utf8"));
+    requireMatch(
+      record?.kind === "kiwi.opening-identity.v1" &&
+        validHash(record.accountScope) &&
+        typeof record.enrollmentRef === "string" && record.enrollmentRef.length > 0 &&
+        typeof record.requestedAt === "string" && Number.isFinite(Date.parse(record.requestedAt)) &&
+        Number.isSafeInteger(record.expiresAt) &&
+        record.expiresAt === Date.parse(record.requestedAt) + ttl &&
+        typeof record.intent?.storeName === "string" && record.intent.storeName.length > 0 &&
+        (record.intent.file === null ||
+          (validHash(record.intent.file?.digest) && Number.isSafeInteger(record.intent.file?.rows) &&
+            record.intent.file.rows >= 0 &&
+            (record.intent.file.visible_sheet === undefined ||
+              (Number.isSafeInteger(record.intent.file.visible_sheet) &&
+                record.intent.file.visible_sheet > 0 && record.intent.file.visible_sheet <= 128)))),
+      "CHECK_ORIGINAL_OPENING",
+    );
+    return record;
+  }
+  function writeIdentityPending(record) {
+    const root = privateRoot();
+    const tmp = join(root, ".identity-" + randomUUID());
+    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600, flag: "wx", flush: true });
+    renameSync(tmp, join(root, identityPending));
+  }
+  function discardIdentityPending(ref) {
+    const record = readIdentityPending();
+    if (!record) return;
+    requireMatch(record.enrollmentRef === ref, "CHECK_ORIGINAL_OPENING");
+    unlinkSync(join(privateRoot(), identityPending));
+  }
+  // Without its own flow, only a stale marker may be cleared: an unexpired
+  // record can still belong to another host's live enrollment.
+  function discardExpiredIdentityPending() {
+    const record = readIdentityPending();
+    if (record && record.expiresAt <= Date.now())
+      unlinkSync(join(privateRoot(), identityPending));
+  }
+  // 未登录续办衔接。The trusted host — never this library and never the model —
+  // owns the enrollment page, the browser, the callback and the account
+  // binding. Completion is re-verified here against the same WorkBuddy account
+  // scope, the same intent and the same file bytes before anything is created.
+  // The login round trip itself creates no Catalog record and grants nothing,
+  // and the returned true alone proves nothing: every check below re-reads
+  // disk, re-queries the identity and re-runs the strict account inventory.
+  async function continueIdentityEnrollment(input) {
+    requireMatch(typeof host.presentIdentityEnrollment === "function", "IDENTITY_ENROLLMENT_REQUIRED");
+    requireMatch(hasRelease(), "RELEASE_NOT_VERIFIED");
+    requireMatch(host.privateDir != null, "PRIVATE_DIRECTORY_REQUIRED");
+    // Complete WorkBuddy-side account inventory first. A reserved application
+    // always implies an earlier merchant identity: such accounts pause instead
+    // of re-registering, and only the original request may continue.
+    const raw = await accountEvidence();
+    requireMatch(requireNewStore(raw, false) === undefined, "CHECK_ORIGINAL_OPENING");
+    const { intent, report } = await inspectIntent(input);
+    if (report) return report;
+    const root = privateRoot();
+    // An unexpired marker for a different account or a different request is
+    // another enrollment in progress: pause without touching, deleting or
+    // advancing it. Only the same request's own marker (or an expired one) is
+    // replaced by this fresh explicit request.
+    const pending = readIdentityPending();
+    if (pending && pending.expiresAt > Date.now() &&
+        (pending.accountScope !== raw.accountScope ||
+          JSON.stringify(pending.intent) !== JSON.stringify(intent)))
+      return { status: "blocked", code: "CHECK_ORIGINAL_OPENING" };
+    const enrollmentRef = randomUUID();
+    const requestedAt = new Date().toISOString();
+    writeIdentityPending({ kind: "kiwi.opening-identity.v1", accountScope: raw.accountScope, intent,
+      requestedAt, expiresAt: Date.parse(requestedAt) + ttl, enrollmentRef });
+    let completed = false;
+    try {
+      // The correlation ref lets the host bind its one-time connector request
+      // to exactly this attempt, so a late or duplicate callback for another
+      // request cannot satisfy this one.
+      completed = await host.presentIdentityEnrollment(
+        Object.freeze({ accountScope: raw.accountScope, enrollmentRef })) === true;
+    } catch {
+      completed = false;
+    }
+    if (!completed) return { status: "blocked", code: "IDENTITY_ENROLLMENT_INCOMPLETE" };
+    // Read this attempt's own record back from disk before anything else: a
+    // replaced or consumed marker belongs to another flow and is left alone.
+    const resumed = readIdentityPending();
+    if (!resumed || resumed.enrollmentRef !== enrollmentRef ||
+      resumed.accountScope !== raw.accountScope ||
+      JSON.stringify(resumed.intent) !== JSON.stringify(intent) ||
+      resumed.expiresAt <= Date.now())
+      return { status: "blocked", code: "IDENTITY_ENROLLMENT_INCOMPLETE" };
+    const session = await withCenter();
+    requireMatch(session, "IDENTITY_ENROLLMENT_INCOMPLETE");
+    // The fresh identity must belong to the same WorkBuddy account scope that
+    // was registered, and the same private directory must still hold the
+    // marker. Nothing here carries this identity into another session: the
+    // session lives in this host instance only.
+    requireMatch(centerSettings?.accountScope === raw.accountScope, "ACCOUNT_STORES_UNVERIFIED");
+    requireMatch(privateRoot() === root, "PRIVATE_DIRECTORY_REQUIRED");
+    // Same WorkBuddy account scope, same intent, same file bytes. The
+    // authenticated Catalog lookup vetoes creation again after login.
+    const fresh = await accountEvidence();
+    requireMatch(validHash(fresh.accountScope) && fresh.accountScope === raw.accountScope,
+      "ACCOUNT_STORES_UNVERIFIED");
+    requireNewStore(fresh, false);
+    const again = await inspectIntent(input);
+    if (again.report) return again.report;
+    requireMatch(JSON.stringify(again.intent) === JSON.stringify(intent), "CHECK_FILE");
+    discardIdentityPending(enrollmentRef);
+  }
   // One trusted conversation call. The platform must resolve the same reservation
   // by openingRef on retry, with independent owner approval for resources and fees.
+  // Without a verified Kiwi merchant identity the same call first continues the
+  // trusted registration/login round trip, then resumes the identical request.
   let reserving = false;
   async function openCatalogStore(request, ...extra) {
     if (reserving) return { status: "opening_in_progress" };
     reserving = true;
     try {
       return await guarded(async () => {
-        requireMatch(center, "HOST_VERIFICATION_REQUIRED");
         requireMatch(!extra.length, "INVALID_OPENING_REQUEST");
+        if (await withCenter()) discardExpiredIdentityPending();
+        else {
+          const resumed = await continueIdentityEnrollment(openingInput(request));
+          if (resumed !== undefined) return resumed;
+        }
         const prior = priorPreparation();
         const checked = await prepareRequest(request, true, [], prior);
         if (checked.status !== "ready_for_reservation") return checked;
