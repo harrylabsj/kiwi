@@ -35,7 +35,7 @@
 商家说单号记录有误，先运行 `node scripts/merchant.mjs order` 按原单号查本店。若同号有多种来源，询问要核对哪种，不能合并状态或猜一笔。明确选择人工申报后用 `{"order_no":"原单号","evidence_source":"manual_report"}`。仍有多笔、找不到、CSV 导入或外部核实记录时停止。更正不通过 record 重报，也不调整订单号、付款、退款、履约或库存。
 
 1. 本人明确要求更正，且唯一的人工记录返回 correction.status 为 available，才在同一 order 命令传 `{"action":"review_correction","record_id":"刚查到的记录编号"}`。protected、unverified、旧店未支持或来源不明时保留原单，不能另换单号。
-2. awaiting_owner 只表示需本人办理。只将 owner_url 交给店主本人，不代开、代填、代点或请求账号和金额。店主在原店登录后核对原单、发生时间和人民币明细，逐行填写商品编号、数量、行合计，预览后确认。原始记录保留。打开页面、预览和超时都不能当作保存成功。
+2. awaiting_owner 只表示需本人办理。只将 owner_url 交给店主本人，不代开、代填、代点或请求账号和金额。订单的时间、商品编号、数量和人民币合计仅在原店受保护页面逐行预览并由店主确认。原始记录保留。打开页面、预览和超时都不能当作保存成功。
 3. 本人完成后仍用 order，传 `{"action":"correction_receipt","record_id":"原记录编号","correction_ref":"本次入口返回值"}`。只有 corrected 才说明本次人工更正已保存。changed_since 表示后来又有更正。更正次数不能替代这次回执。单据仍是人工申报，不能推断已付款或已履约。回执不明时停止，不能重复提交。不要展示内部编号、原始 JSON、回执参数或凭据。
 
 ## 查一笔审批和处理原申请
@@ -99,7 +99,7 @@
 本节仅处理本店已经存在且不含群发的促销待审。先用 status 查原单并按 tool 末尾区分 promotion_publish（申请发布促销）与 promotion_withdraw（申请撤回促销）。要停止正在生效的促销，须有对应的撤回申请。拒绝发布申请和批准撤回申请含义不同。多笔匹配时先澄清时间和操作，不猜编号，不批量清空。
 
 - 仅当店主明确要求批准或拒绝指定的原申请时，用 `approval` 的 `review_promotion_approval` 或 `review_promotion_rejection`，标准输入仍只传 action 和原 candidate_id。会话不改活动规则、价格和有效期，不接受聊天提供的跳转地址。
-- awaiting_owner 只代表可由店主本人核对。只向本人提供当前原店返回的 owner_url，由本人登录核对商品、单价、数量门槛、起止时间和决定后在已登记设备签名。不能代签，不能把打开页面、口头同意或签名受理当作促销已生效。按原单用 status 查执行结果。批准发布后仍须区分尚未开始、正在生效和已结束。
+- awaiting_owner 只代表可由店主本人核对。只向本人提供当前原店返回的 owner_url，商品、单价、数量门槛、起止时间和决定须由原店核对，审批须有本人已登记设备的签名。不能代签，不能把打开页面、口头同意或签名受理当作促销已生效。按原单用 status 查执行结果。批准发布后仍须区分尚未开始、正在生效和已结束。
 - PROMOTION_CLOCK_UNVERIFIED 表示原店时间尚未核实，PROMOTION_ENDED 表示活动已结束，PROMOTION_BROADCAST_PENDING 表示仍有关联群发。PROMOTION_REVIEW_UNAVAILABLE 表示暂时无法核对本次决定。保留原单，不擅自改成拒绝或新建申请。
 
 ## 多商品经营计划

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildPlatformPack, CONFIG_PATH } from "./build-platform-pack.mjs";
 import { createChatPreview } from "./chat-pilot.mjs";
 import { buildMarketCandidate, candidateVersion, lead, roles } from "./chat-experts.mjs";
-import { buildChatExperts, verifyAdvisorContents } from "./package-chat-experts.mjs";
+import { buildChatExperts, validateChatCard, verifyAdvisorContents } from "./package-chat-experts.mjs";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const read = path => JSON.parse(readFileSync(path, "utf8"));
@@ -62,6 +62,7 @@ function verifyDirectory(dir) {
     assert.equal(hash(join(dir, item.file)), item.sha256, "Expert archive digest mismatch");
     const archive = join(dir, item.file);
     const card = JSON.parse(unzip(archive, ".codebuddy-plugin/plugin.json"));
+    validateChatCard(card);
     const spec = roles[index] ?? lead;
     assert.equal(card.name, spec.name);
     assert.equal(card.version, delivery.expert_suite);

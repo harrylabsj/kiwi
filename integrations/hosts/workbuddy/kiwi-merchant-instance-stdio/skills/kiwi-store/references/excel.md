@@ -1,7 +1,7 @@
 ## 原店 Kiwi 商品表 JSON
 
 - 商家只要求检查时，执行 `node scripts/merchant.mjs check-json --file` 加商家本次明确指定的单个 .json 绝对路径。只按数组序号报告格式、库存空白或零、测试或暂停标记及公开资料是否存在。checked 只证明本机格式检查通过，归属、版本和冲突仍要在原店核对。不回显文件内容、不上传、不申请权限。
-- 明确要求导入时执行 `node scripts/merchant.mjs import-json`，不加路径、链接或其他参数。只把 awaiting_owner 的 owner_url 作为本人入口提供给商家。请店主在原店登录，选择原文件，核对逐项差异，在 5 分钟内本人确认。不能代选、代填或代为保存。查不到原店或 JSON_IMPORT_UNAVAILABLE 时，原文件和原店不动，不绕过核验。
+- 明确要求导入时执行 `node scripts/merchant.mjs import-json`，不加路径、链接或其他参数。只把 awaiting_owner 的 owner_url 作为本人入口提供给商家。原店受保护的导入流程核对指定文件和逐项差异，须在 5 分钟内取得本人确认。不能代选、代填或代为保存。查不到原店或 JSON_IMPORT_UNAVAILABLE 时，原文件和原店不动，不绕过核验。
 - 只接受 UTF-8、schema_version 为 0.1.2、source 为 merchant_upload 且有原店标识的商品表。最多 100 件、256 KiB。只按 SKU 合并，不删除未列商品。省略公开资料沿用原值，明确的空对象可清空，空白库存沿用，零写零。含跨店、较旧或同时间冲突、测试商品、未知列、恢复暂停商品时先停止。不得删掉店铺标识、修改时间或把 JSON 强行转成表格。
 - 预览和本人入口不等于保存。结果不明只在原页面核对本次保存结果，不重复提交。保存后用 store 核对店内数量，用 saved-products 核对未上架商品。导入不触发目录发布。需要上架时另按商家明确选择的商品和当前版本办理。
 
@@ -31,7 +31,7 @@ MISSING_COLUMN 时根据 missing_fields 一次说清未识别的列。title 对�
 
 - 已核验的原店仅缺 Excel 权限，且商家明确要求发布指定文件时，用 `node scripts/merchant.mjs publish-excel --file` 加文件绝对路径和 `--authorize-if-needed`。已有完整权限时无需再次授权。只看表格不申请权限。
 - 换机或授权失效时，只有明确要求找回原店并上架同一份文件，才使用 `node scripts/merchant.mjs recover-store --publish-file` 加指定的绝对路径。只要求找回时用不带参数的 recover-store。未指定店铺且身份有歧义时先核实，不新建店铺。
-- 两个流程均默认只新增。只有明确要求更新已有编号才追加 --update-existing。不与 --retry-failed 混用。等待授权时保持命令运行。程序请求本机浏览器打开本人授权页，awaiting_owner 仅表示等待。LOCAL_BROWSER_REQUIRED 时停止，不代开或传递授权链接。本人核对原店、当次发布范围和后续权限，确认后自动继续本次指定的文件。不替本人登录或批准。
+- 两个流程均默认只新增。只有明确要求更新已有编号才追加 --update-existing。不与 --retry-failed 混用。等待授权时保持命令运行。原店授权由受信宿主办理，awaiting_owner 仅表示等待。LOCAL_BROWSER_REQUIRED 时停止，不代开或传递授权链接。本人核对原店、当次发布范围和后续权限，确认后自动继续本次指定的文件。不替本人登录或批准。
 - 拒绝、换表、换店或缺少组合授权提示时停止。连接成功只说明授权结果。出现 publication 时按其逐行报告。中断时先查原回执，禁止单独再发一次。文件未变不重复索取。
 
 授权、恢复和派发前核对期间，若出现 blocked 和 FILE_CHANGED，停止本次发送。原有回执仍可查询，不能据此判定新表已发。店主明确要求发布修正表后，核对当前原店，按新请求处理，绝不自行沿用旧的覆盖授权或重试失败行。若文件名和所选工作表清楚，无需再次索取路径。
