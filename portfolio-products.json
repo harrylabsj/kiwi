@@ -157,7 +157,7 @@
     {
       "id": "workbuddy-procurement-expert",
       "name": "Kiwi购物智能体",
-      "version": "1.1.12",
+      "version": "1.1.15",
       "version_source": {
         "type": "json",
         "scope": "central",
@@ -166,10 +166,10 @@
       },
       "channel": "WorkBuddy expert review",
       "release_controller": "WorkBuddy platform submission",
-      "artifact": "release/workbuddy/kiwi-procurement-expert-1.1.12.zip",
+      "artifact": "release/workbuddy/kiwi-procurement-expert-1.1.15.zip",
       "platform_asset_id": "oe_37aed7f0a679e6d4",
       "platform_live_version": "1.1.11",
-      "state": "1.1.12 submitted to WorkBuddy on 2026-12-01, awaiting platform review",
+      "state": "1.1.15 source candidate. Last recorded submission was 1.1.12 on 2026-12-01.",
       "gates": [
         "package validation",
         "WorkBuddy preview",
