@@ -3,6 +3,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+export const PRODUCT_HISTORY_SCOPE = "business_devices_channels_publications_dialogs_product_copies_v4";
 export const HISTORY_SCOPE = "business_devices_channels_publications_dialogs_v3";
 
 export function inTransaction(db, work) {
@@ -75,7 +76,7 @@ export function lastOperation(db, target) {
         "SELECT scope FROM upgrade_check_scope WHERE operation_id=? AND receipt_ref=?"
       ).get(row.id, row.receipt_ref);
       // Completed checks retain their original coverage, even after a tool update.
-      checks.history_scope = [HISTORY_SCOPE, "business_devices_channels_publications_v2", "business_devices_channels_v1"].includes(scope?.scope)
+      checks.history_scope = [PRODUCT_HISTORY_SCOPE, HISTORY_SCOPE, "business_devices_channels_publications_v2", "business_devices_channels_v1"].includes(scope?.scope)
         ? scope.scope : "unrecorded";
     }
     row.checks = checks ?? { program_check: "unrecorded", history_check: "unrecorded" };
@@ -113,7 +114,7 @@ export function setState(db, row, state, receiptRef = row.receipt_ref, checks) {
       .run(row.id, receiptRef, checks.program, checks.history);
     if (checks.history === "matched") {
       db.prepare("INSERT INTO upgrade_check_scope(operation_id,receipt_ref,scope) VALUES(?,?,?)")
-        .run(row.id, receiptRef, HISTORY_SCOPE);
+        .run(row.id, receiptRef, checks.productCopies ? PRODUCT_HISTORY_SCOPE : HISTORY_SCOPE);
     }
   }
 }
@@ -121,7 +122,8 @@ export function setState(db, row, state, receiptRef = row.receipt_ref, checks) {
 export function summary(row) {
   if (!row) return { status: "no_local_operation" };
   return { operation_id: row.id, app_id: row.app_id, origin: row.origin,
-    ...(row.state === "history_pending" ? { status: "validation_pending", history_check: "required" } : { status: row.state }),
+    ...(row.state === "product_history_pending" ? { products_check: "required" } : {}),
+    ...(["history_pending", "product_history_pending"].includes(row.state) ? { status: "validation_pending", history_check: "required" } : { status: row.state }),
     ...row.checks,
     version: { from: row.from_version, to: row.target_version }, artifact_sha256: row.digest,
     backup_dir: row.backup, receipt_ref: row.receipt_ref ?? null };

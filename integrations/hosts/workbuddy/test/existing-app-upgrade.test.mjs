@@ -183,8 +183,11 @@ test("concurrent preparation joins one operation, and a lost publication respons
   assert.equal(run(reconcile).status, "observed_complete");
 });
 
-function submittedUpgrade(withHistory = false) {
+function submittedUpgrade(withHistory = false, productsFile) {
   const f = fixture();
+  if (productsFile) write(f.live, "cloud.config.json", {
+    public_origin: origin, data_dir: "/workspace/.kiwi-runtime-shop", products_file: productsFile,
+  });
   if (withHistory) write(f.live, "pilot/merchant.yaml", "owner_id: fixture-shop\nagent_id: original-shop\n");
   const row = run(f.prep);
   const op = [...f.target, "--operation", row.operation_id];
@@ -256,8 +259,8 @@ test("upgrade receipts compare the independent program copy and original shop id
   assert.deepEqual(inventory(f.stage), staged);
 });
 
-function historyFixture() {
-  const f = submittedUpgrade(true);
+function historyFixture(productsFile) {
+  const f = submittedUpgrade(true, productsFile);
   const before = path.join(realpathSync(f.dir), "before"), after = path.join(realpathSync(f.dir), "after");
   mkdirSync(before, { mode: 0o700 });
   write(before, "merchant-identity.json", { owner_id: "fixture-shop", agent_id: "original-shop" });
@@ -289,6 +292,104 @@ function historyFixture() {
     f.reconcile({ running_digest: f.digest, ...fields }, ok, ["--before-store", before, "--after-store", destination]);
   return { ...f, before, after, compare };
 }
+
+test("configured external product source cannot be replaced by matching stale directory copies", () => {
+  const f = historyFixture("/workspace/catalog/goods.json");
+  assert.equal(f.compare(false).code, "STORE_PRODUCT_COPIES_REQUIRED");
+  assert.equal(f.status().history_check, "required");
+  assert.equal(f.reconcile({running_digest: f.digest}, false).code, "STORE_PRODUCT_COPIES_REQUIRED");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+});
+
+function selectedProducts(f) {
+  const oldFile = path.join(realpathSync(f.dir), "private-before.json");
+  const newFile = path.join(realpathSync(f.dir), "private-after.json");
+  const opts = ["--before-store", f.before, "--after-store", f.after];
+  const run = (pass, fields = {}, first = oldFile, second = newFile) => f.reconcile(
+    { running_digest: f.digest, ...fields }, pass,
+    [...opts, "--before-products", first, "--after-products", second],
+  );
+  for (const file of [oldFile, newFile]) cpSync(path.join(f.before, "products.json"), file);
+  return { oldFile, newFile, opts, run };
+}
+
+test("a nonstandard configured product file needs evidence even with positive operator flags", () => {
+  const f = historyFixture("/workspace/catalog/goods.json");
+  const result = f.reconcile({ running_digest: f.digest }, false);
+  assert.equal(result.code, "STORE_PRODUCT_COPIES_REQUIRED");
+  assert.equal(f.status().products_check, "required");
+  const pair = selectedProducts(f);
+  for (const dir of [f.before, f.after]) rmSync(path.join(dir, "products.json"));
+  assert.equal(pair.run(true).status, "observed_complete");
+  assert.equal(f.status().history_scope, "business_devices_channels_publications_dialogs_product_copies_v4");
+});
+
+test("external price drift holds the original receipt across retries even with identical stale default files", () => {
+  const f = historyFixture();
+  const pair = selectedProducts(f);
+  const current = readFileSync(pair.oldFile, "utf8");
+  writeFileSync(pair.newFile, current.replace('"price":10', '"price":20'));
+  const result = pair.run(false);
+  assert.equal(result.code, "STORE_PRODUCTS_CHANGED");
+  assert.doesNotMatch(JSON.stringify(result), /private-before|private-after|private-sku|price/);
+  assert.equal(f.status().products_check, "required");
+  assert.equal(f.compare(false).code, "STORE_PRODUCT_COPIES_REQUIRED");
+  assert.equal(pair.run(false, { receipt_ref: "replacement" }).code, "PLATFORM_OBSERVATION_MISMATCH");
+  assert.equal(run(f.claim, false).code, "RECONCILE_BEFORE_PUBLISH");
+  writeFileSync(pair.newFile, current);
+  assert.equal(pair.run(true, {ready:false}).status, "validation_pending");
+  assert.equal(f.compare(false).code, "STORE_PRODUCT_COPIES_REQUIRED");
+  assert.equal(pair.run(true).status, "observed_complete");
+  assert.equal(f.status().history_scope, "business_devices_channels_publications_dialogs_product_copies_v4");
+});
+
+test("selecting product copies cannot hide a changed or missing state-directory table", () => {
+  const f = historyFixture();
+  const pair = selectedProducts(f);
+  const table = path.join(f.after, "products.json");
+  writeFileSync(table, readFileSync(table, "utf8").replace('"price":10', '"price":11'));
+  assert.equal(f.compare(false).code, "STORE_PRODUCTS_CHANGED");
+  assert.equal(pair.run(false).code, "STORE_PRODUCTS_CHANGED");
+  rmSync(table);
+  assert.equal(pair.run(false).code, "STORE_PRODUCTS_CHANGED");
+  cpSync(path.join(f.before, "products.json"), table);
+  assert.equal(pair.run(true).status, "observed_complete");
+});
+
+test("explicit products require independent private copies and the original owner", () => {
+  const f = historyFixture();
+  const { run, oldFile, newFile } = selectedProducts(f);
+  const table = readFileSync(oldFile, "utf8");
+  for (const file of ["relative", oldFile, path.join(f.after, "products.json"), path.join(f.before,"products.json")]) {
+    assert.equal(run(false, {}, oldFile, file).code, "STORE_HISTORY_UNVERIFIED");
+  }
+  chmodSync(newFile, 0o644);
+  assert.equal(run(false).code, "STORE_HISTORY_UNVERIFIED");
+  rmSync(newFile);
+  assert.equal(run(false).code, "STORE_HISTORY_UNVERIFIED");
+  symlinkSync(oldFile, newFile);
+  assert.equal(run(false).code, "STORE_HISTORY_UNVERIFIED");
+  rmSync(newFile);
+  for (const file of [oldFile, newFile]) {
+    writeFileSync(file, table.replace("fixture-shop", "different-shop"), {mode:0o600});
+  }
+  assert.equal(run(false).code, "STORE_IDENTITY_UNVERIFIED");
+  for (const file of [oldFile, newFile]) writeFileSync(file, table);
+  changeHistoryFile(path.join(f.after, "state.sqlite"), "UPDATE order_lines_v2 SET amount_minor=1001");
+  assert.equal(run(false).code, "STORE_ORDERS_CHANGED");
+  assert.equal(f.status().products_check, "required");
+});
+
+test("partial product arguments fail without changing the submission or standard history scope", () => {
+  const f = historyFixture("/workspace/.kiwi-runtime-shop/products.json");
+  const { opts, oldFile, newFile } = selectedProducts(f);
+  for (const flags of [[...opts, "--before-products", oldFile], [...opts, "--after-products", newFile],
+    ["--before-products",oldFile,"--after-products",newFile]]) {
+    assert.equal(f.reconcile({ running_digest:f.digest }, false, flags).code, "UPGRADE_ARGUMENT_REQUIRED");
+    assert.equal(f.status().status,"submission_reserved");
+  }
+  assert.equal(f.compare(true).history_scope, "business_devices_channels_publications_dialogs_v3");
+});
 
 function changeHistoryFile(file, query) {
   const db = new DatabaseSync(file);
