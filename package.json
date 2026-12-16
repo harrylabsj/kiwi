@@ -110,7 +110,8 @@
     "@earendil-works/pi-schema": "1.8.0",
     "cross-spawn": "7.1.2",
     "minimatch": "11.0.10",
-    "standardwebhooks": "1.1.1"
+    "standardwebhooks": "1.1.1",
+    "semver": "7.8.6"
   },
   "allowScripts": {
     "fsevents@2.3.3": true,
