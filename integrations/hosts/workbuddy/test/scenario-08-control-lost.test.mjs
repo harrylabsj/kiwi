@@ -5,7 +5,6 @@ import {
   captureError,
   createFixture,
   createHarness,
-  digest,
   expectCode,
   readRawState,
 } from "./helpers/ledger-test-kit.mjs";

@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   createServiceFixture,
   createHarness,
-  digest,
   expectServiceCode,
 } from "./helpers/service-test-kit.mjs";
 

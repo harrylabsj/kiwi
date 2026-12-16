@@ -63,7 +63,7 @@ describe("链路 C2：角色与版本分离", () => {
     }
   });
 
-  it("密钥对不匹配 → ROLE_KEY_INVALID", async (t) => {
+  it("密钥对不匹配 → ROLE_KEY_INVALID", async () => {
     const mismatch = {
       privateKey: keyPair("chain-issuer").privateKey,
       publicKey: keyPair("chain-control").publicKey,

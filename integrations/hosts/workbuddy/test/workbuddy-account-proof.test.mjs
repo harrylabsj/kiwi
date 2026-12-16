@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import {
   createHash, generateKeyPairSync, randomBytes, sign as cryptoSign, verify as cryptoVerify,
 } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
