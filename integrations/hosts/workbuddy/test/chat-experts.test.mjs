@@ -250,6 +250,12 @@ test("六个专家候选独立解压运行，团队共享相同指令和脚本�
         const coordinator = readFileSync(join(dir, leadPath), "utf8");
         assert.doesNotMatch(coordinator, /^skills:|scripts\/merchant|publish-excel/m);
         assert.match(coordinator, /TeamCreate.*subagent_type.*SendMessage/);
+        assert.match(coordinator, /最终回复和文件.*成员编号/);
+        assert.match(coordinator, /STORE_NOT_CONNECTED.*停止.*不探测端口/);
+        assert.match(coordinator, /local_only.*本地检查/);
+        assert.match(coordinator, /旧版未签名还价.*笔数与合计未知/);
+        assert.match(coordinator, /\.\/output\/开店核对\.md.*全部受阻.*完整结论/);
+        assert.match(readFileSync(join(dir, "skills/kiwi-store/SKILL.md"), "utf8"), /blocked.*停止.*交付文件/);
         assert.match(coordinator, /开店加上架只交开通顾问/);
         assert.match(coordinator, /单独查表只交报价助理/);
         for (const id of manifest.teamInfo.memberAgents) {
