@@ -101,7 +101,7 @@ describe("场景 S5：错误目标绑定", () => {
     ]) {
       await expectServiceCode(() => f.create(overrides), "STORE_MISMATCH", { label });
     }
-    // 店不存在也给出明确错误码。
+    // 服务层对未登记或不归属当前账号的店统一返回 ACCOUNT_MISMATCH，不泄露存在性。
     await expectServiceCode(
       () =>
         f.service.createDeployment({
@@ -109,7 +109,7 @@ describe("场景 S5：错误目标绑定", () => {
           storeId: "store_missing",
           requestId: "request_missing",
         }),
-      "STORE_NOT_REGISTERED",
+      "ACCOUNT_MISMATCH",
       { label: "店未登记" },
     );
     // 失败尝试不产生部署。

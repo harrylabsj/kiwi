@@ -49,9 +49,13 @@ function nextMessage(state) {
   });
 }
 
-export async function runServiceWorkers(dbPath, configs, { timeoutMs = 30_000 } = {}) {
+export async function runServiceWorkers(
+  dbPath,
+  configs,
+  { timeoutMs = 30_000, workerPath = WORKER_PATH } = {},
+) {
   const states = configs.map((config, index) => {
-    const child = fork(WORKER_PATH, [dbPath, JSON.stringify(config)], WORKER_FORK_OPTIONS);
+    const child = fork(workerPath, [dbPath, JSON.stringify(config)], WORKER_FORK_OPTIONS);
     const state = { child, index, label: `worker ${index}`, stderr: "" };
     child.stdout.resume();
     child.stderr.setEncoding("utf8");

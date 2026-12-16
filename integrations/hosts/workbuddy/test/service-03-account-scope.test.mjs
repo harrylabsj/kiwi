@@ -66,13 +66,12 @@ describe("场景 S3：账号隔离（换号拒绝）", () => {
     assert.equal(f.ledger.getDeployment(deployment.deployment_id).status, "superseded");
   });
 
-  it("行为观察：错误账号查询不存在的店先返回 STORE_NOT_REGISTERED（存在性先于账号校验）", async (t) => {
+  it("错误账号查询不存在的店与存在的店统一返回 ACCOUNT_MISMATCH，不泄露存在性", async (t) => {
     const f = createServiceFixture(createHarness(t));
-    // 实现顺序为“先查店、后比账号”：错误账号 + 不存在的店得到 STORE_NOT_REGISTERED
-    // 而非 ACCOUNT_MISMATCH。这向错误账号泄露了店是否存在，作为设计观察记录于此。
+    // 不存在与属于他人的店对调用方不可区分，统一返回 ACCOUNT_MISMATCH。
     await expectServiceCode(
       () => f.service.createDeployment({ actorAccountScope: digest("account:other"), storeId: "store_missing" }),
-      "STORE_NOT_REGISTERED",
+      "ACCOUNT_MISMATCH",
       { label: "错误账号 + 不存在的店" },
     );
     // 而错误账号 + 存在的店始终 ACCOUNT_MISMATCH。
