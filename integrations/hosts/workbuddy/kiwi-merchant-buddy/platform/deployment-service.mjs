@@ -334,8 +334,9 @@ export function createDeploymentService({
   const storeFor = (actorAccountScope, storeId) => {
     if (!digest(actorAccountScope) || !id(storeId)) fail("INVALID_ACCOUNT_INPUT");
     const store = ledger.getStore(storeId);
-    if (!store) fail("STORE_NOT_REGISTERED");
-    if (store.account_scope !== actorAccountScope) fail("ACCOUNT_MISMATCH");
+    // A missing store and a foreign store are indistinguishable to the caller
+    // so the service does not reveal whether a store id exists.
+    if (!store || store.account_scope !== actorAccountScope) fail("ACCOUNT_MISMATCH");
     return store;
   };
   const deploymentFor = (actorAccountScope, deploymentId) => {

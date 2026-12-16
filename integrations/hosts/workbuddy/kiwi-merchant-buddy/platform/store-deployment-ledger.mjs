@@ -464,9 +464,11 @@ export function openStoreDeploymentLedger({
       if (!row) fail("DEPLOYMENT_NOT_FOUND");
       const store = storeById(row.store_id);
       requireStoreActive(store);
+      // Expiry must win over idempotent publish retries so an old published
+      // record cannot be replayed forever after its TTL.
+      if (markExpired(row, at)) return commitThenFail("DEPLOYMENT_EXPIRED");
       if (row.status === "published" && succeeded) return toDeployment(row);
       if (row.status === "failed" && !succeeded) return toDeployment(row);
-      if (markExpired(row, at)) return commitThenFail("DEPLOYMENT_EXPIRED");
       if (row.status === "superseded") fail("DEPLOYMENT_SUPERSEDED");
       if (row.status === "expired") fail("DEPLOYMENT_EXPIRED");
       if (row.status === "failed") fail("DEPLOYMENT_FAILED");
