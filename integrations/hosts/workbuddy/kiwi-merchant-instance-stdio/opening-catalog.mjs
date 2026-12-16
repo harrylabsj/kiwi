@@ -19,7 +19,17 @@ function check(value) {
 }
 
 export function catalogSession(settings) {
-  const { origin, requestId, accountScope, merchantId, ownerFetch, presentReview } = settings ?? {};
+  const { origin, requestId, accountScope, merchantId, ownerFetch, presentReview,
+    workbuddyAccountProof } = settings ?? {};
+  // workbuddyAccountProof（可选，受信宿主回调）：仅在新建开店 POST 前以
+  // {accountScope, merchantId, requestId: key, audience: origin} 调用一次，返回
+  // {proof, signature}。已配置时任何异常、形状不匹配、过期、重复签名或缺失签发
+  // 都让创建 POST 硬停，绝不发送、绝不回退为无证明请求；未配置时保持旧 v1 行为。
+  // proof 用可信宿主签署的独立用途证明（KIWI_CATALOG_OPENING_HOST_PUBLIC_KEY_HEX
+  // 验签），不复用 Catalog issuer 私钥；有效期不超过 300 秒。
+  const hasProof = typeof workbuddyAccountProof === "function";
+  // 配置了但不是函数（含 null）属于无效配置：硬停，绝不静默降级为 v1。
+  check(hasProof || workbuddyAccountProof === undefined);
   const requestKey = () => {
     check(typeof origin === "string" && origin.startsWith("https://") && new URL(origin).origin === origin &&
       typeof requestId === "string" && /^[A-Za-z0-9_-]{16,96}$/.test(requestId) &&
@@ -29,6 +39,48 @@ export function catalogSession(settings) {
   };
   const path = "/v1/accounts/store-openings";
   const validId = value => typeof value === "string" && /^opn_[A-Za-z0-9_-]{32}$/.test(value);
+
+  // 已核实账号摘要（新模式绑定）：每次 GET/POST 返回的 workbuddy_account_ref
+  // 都必须是与本次 accountScope 一致的有效摘要。配置了 proof 或本会话已见过该
+  // 字段后，缺字段一律拒绝；仅在未配置且从未出现时兼容旧 v1 原单。
+  let seenAccountRef = false;
+  function checkAccountRef(view) {
+    if (!("workbuddy_account_ref" in view)) {
+      check(!hasProof && !seenAccountRef);
+      return;
+    }
+    const ref = view.workbuddy_account_ref;
+    check(typeof ref === "string" && validDigest(ref) && ref === accountScope);
+    seenAccountRef = true;
+  }
+
+  // 新建开店 POST 前调用的受信证明回调。仅在创建时执行，供确认的后续读取不调用。
+  // 回调异常、返回形状不匹配、跨账号/跨请求、超 300 秒有效期、已过期或重复签名
+  // 一律硬停，绝不发送无证明请求。
+  let usedIdentitySignature;
+  async function workbuddyIdentity(key) {
+    check(hasProof);
+    const returned = await workbuddyAccountProof({ accountScope, merchantId, requestId: key, audience: origin });
+    check(returned !== null && typeof returned === "object" && !Array.isArray(returned));
+    const signature = returned.signature;
+    const proof = returned.proof;
+    check(typeof signature === "string" && /^[0-9a-f]{128}$/.test(signature) &&
+      proof !== null && typeof proof === "object" && !Array.isArray(proof));
+    check(JSON.stringify(Object.keys(proof).sort()) === JSON.stringify(
+      ["account_scope", "audience", "expires_at", "issued_at", "merchant_id", "purpose", "request_id"]));
+    check(proof.purpose === "kiwi.workbuddy-account.v1" && proof.audience === origin &&
+      proof.account_scope === accountScope && validDigest(proof.account_scope) &&
+      proof.merchant_id === merchantId && proof.request_id === key);
+    // 严格有效期窗口：0 < expires_at - issued_at <= 300，且签发不早于当下、
+    // 当下严格早于到期；零宽窗口、未来签发或已过期一律硬停。
+    check(Number.isSafeInteger(proof.issued_at) && Number.isSafeInteger(proof.expires_at) &&
+      proof.issued_at < proof.expires_at && proof.expires_at - proof.issued_at <= 300);
+    const now = Math.floor(Date.now() / 1000);
+    check(proof.issued_at <= now && now < proof.expires_at);
+    check(usedIdentitySignature !== signature);
+    usedIdentitySignature = signature;
+    return { proof, signature };
+  }
 
   async function call(key, id, body) {
     check(id === "current" || validId(id) || (id === "" && body));
@@ -44,7 +96,10 @@ export function catalogSession(settings) {
       view.merchant_id === merchantId && validDigest(view.intent_digest) &&
       view.request_ref === hash(["kiwi.opening-request.v1", merchantId, key]) &&
       JSON.stringify(view.actions) === '["runtime:bind","card:publish","heartbeat"]');
-    return view;
+    checkAccountRef(view);
+    // proof 只在创建 POST 的请求体里使用一次：任何回显都不得进入状态输出。
+    const { workbuddy_identity, ...clean } = view;
+    return clean;
   }
   function matchAccount(verified) {
     const catalog = verified?.storeInventory?.catalog;
@@ -73,7 +128,16 @@ export function catalogSession(settings) {
       const draft = { request_id: key, profile: profile(name), ...(batch ? { batch } : {}) };
       // A lost POST response is recovered by reading the same account's request.
       // Never treat a pending or foreign request as permission to create another.
-      const view = state === "pending" ? await call(key, "current") : await call(key, "", draft);
+      // 已配置新入口时禁止无证明的回读续办：命中已存在的原申请（pending 回读）
+      // 必须携带新绑定模式的 workbuddy_account_ref，旧单（无该字段）一律停止，
+      // 不回退为无证明创建；新建开店 POST 才携带同一请求的 workbuddy_identity。
+      const view = state === "pending"
+        ? await call(key, "current")
+        : await call(key, "", {
+            ...draft,
+            ...(hasProof ? { workbuddy_identity: await workbuddyIdentity(key) } : {}),
+          });
+      if (hasProof && state === "pending") check(seenAccountRef);
       matches(view, draft);
       if (prepared) check(view.status === "awaiting_deployment");
       if (view.status === "awaiting_consent") {

@@ -864,7 +864,10 @@ export async function startSetupServer(
 ): Promise<{ origin: string; close: () => Promise<void>; entryVisited?:()=>boolean; link?:string; completion?:Promise<Record<string,unknown>> }> {
   const paths = pathsFor(dataDir);
   ensureDir(dataDir);
-  const requestedScopes=extension?.scopes??[...OPENING_SCOPES];
+  // 首次开店未带有效首批选单时只申请 merchant:read 基础读取；带首批选单才同时
+  // 申请 merchant:excel-publish。已有店的显式发布、授权扩展和恢复路径不变。
+  const requestedScopes=extension?.scopes??
+    (!recovery&&opening&&!opening.excelSelection?["merchant:read"]:[...OPENING_SCOPES]);
   if(extension&&(!extension.token.scope.every(scope=>requestedScopes.includes(scope)||
        (BULK_SCOPES.includes(scope)&&bulkCeiling(requestedScopes)!==undefined)||
        (PRICING_SCOPES.includes(scope)&&pricingCeiling(requestedScopes)!==undefined))||
@@ -1367,7 +1370,8 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
           response.once("finish",()=>finish(result));
           if (!workbook && !recovery && !extension && opening.id.startsWith("install_")) {
             const outcome = verified.code === "OPENING_CANCELED" ? "canceled" :
-              verified.activation_pending ? "pending" : result.status === "ready_for_excel" ? "connected" : "unverified";
+              verified.activation_pending ? "pending" :
+              verified.card_verified === true || result.status === "ready_for_excel" ? "connected" : "unverified";
             response.writeHead(200, {"content-type":"text/html; charset=utf-8"})
               .end(openingDecisionPage(outcome, !!opening.excelSelection));
             return;
@@ -1622,29 +1626,47 @@ export function openingDesktop(directory: string) {
          current.mcpUrl!==fixed.mcpUrl || current.issuer!==fixed.issuer ||
          (id!==undefined && current.excelSelection!==id) || !existsSync(paths.key))return unavailable;
       const tokenStore=storeFor(paths,fixed);
-      const valid=()=>{
+      const validToken=()=>{
         const token=tokenStore.load();
-        return !!token && !tokenStore.isExpired(token) && token.scope.includes("merchant:read") &&
-          token.scope.includes("merchant:excel-publish") && bindingSignature(loadBinding(paths))===bindingSignature(current);
+        return token && !tokenStore.isExpired(token) && token.scope.includes("merchant:read") &&
+          bindingSignature(loadBinding(paths))===bindingSignature(current) ? token : undefined;
       };
-      if(!valid())return unavailable;
+      const valid=()=>{
+        const token=validToken();
+        return token && (id===undefined || token.scope.includes("merchant:excel-publish"))
+          ? token : undefined;
+      };
+      const token=valid();
+      if(!token)return unavailable;
       if(result.status==="connected" && result.opening_decision==="canceled" && result.code==="OPENING_CANCELED" &&
           result.card_verified===false && result.entry_source==="new_store" && result.activation_pending===undefined &&
           result.publication===undefined)
         return {status:"connected",opening_decision:"canceled",card_verified:false,code:"OPENING_CANCELED"};
       if(result.status==="connected" && result.activation_pending===true && result.code==="CHECK_ACTIVATION" &&
-          result.card_verified===false && result.local_products===0 && result.excel_authorized===true &&
+          result.card_verified===false && result.local_products===0 &&
           result.service_state==="OPERATING" && result.publication===undefined)
         return {status:"connected",activation_pending:true,card_verified:false,code:"CHECK_ACTIVATION",
           ...(result.opening_decision==="pending"?{opening_decision:"pending"}:{})};
-      if(result.card_verified!==true || result.excel_authorized!==true)return unavailable;
+      // 只读开店：名片核实后未申请上架不算开店失败，如实报告 excel_authorized=false；
+      // 旧版无表开店仅在令牌真实持有发布权限时保留 ready_for_excel，不信任超出令牌的权限声明。
+      if(result.card_verified!==true)return unavailable;
+      if(id===undefined){
+        if(result.excel_authorized===true){
+          if(!token.scope.includes("merchant:excel-publish"))return unavailable;
+        }else if(result.excel_authorized!==false)return unavailable;
+      }else if(result.excel_authorized!==true)return unavailable;
       if(id===undefined){
         const count=result.local_products;
-        if(result.status!=="ready_for_excel" || result.service_state!=="OPERATING" ||
-           result.entry_mode!=="conversation" || result.entry_source!=="new_store" ||
+        if(result.entry_mode!=="conversation" || result.entry_source!=="new_store" ||
            typeof count!=="number" || !Number.isSafeInteger(count) || count<0 || result.publication!==undefined)return unavailable;
-        return {status:"ready_for_excel",card_verified:true,excel_authorized:true,entry_mode:"conversation",
-          entry_source:"new_store",service_state:"OPERATING",local_products:count};
+        if(result.status==="ready_for_excel" && result.service_state==="OPERATING" && result.excel_authorized===true)
+          return {status:"ready_for_excel",card_verified:true,excel_authorized:true,entry_mode:"conversation",
+            entry_source:"new_store",service_state:"OPERATING",local_products:count};
+        if(result.status==="connected" && result.code==="EXCEL_AUTHORIZATION_REQUIRED" &&
+           result.service_state==="OPERATING" && result.excel_authorized===false)
+          return {status:"connected",card_verified:true,excel_authorized:false,entry_mode:"conversation",
+            entry_source:"new_store",service_state:"OPERATING",local_products:count};
+        return unavailable;
       }
       if(result.status!=="connected" || typeof result.publication!=="object" || !result.publication ||
          Array.isArray(result.publication))return unavailable;

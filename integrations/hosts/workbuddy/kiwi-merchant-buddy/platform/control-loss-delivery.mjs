@@ -17,6 +17,8 @@ const check = (ok) => {
 };
 const exact = (object, names) => object && Object.keys(object).sort().join(" ") === names;
 const keyId = (key) => key.export({ format: "pem", type: "spki" });
+const digest = (value) =>
+  typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
 
 function validate(document, audience, publicKey) {
   check(exact(document, "control_loss installation signature"));
@@ -26,8 +28,15 @@ function validate(document, audience, publicKey) {
       exact(installation, "receipt signature"),
   );
   const { receipt } = installation;
+  // The loss notice wraps either receipt generation; a v2 receipt must carry a
+  // well-formed account_scope and a v1 receipt must not carry one, so the two
+  // generations are never mixed inside one signed document.
   check(
-    receipt?.purpose === "kiwi.workbuddy-installation.v1" &&
+    (receipt?.purpose === "kiwi.workbuddy-installation.v1" ||
+      receipt?.purpose === "kiwi.workbuddy-installation.v2") &&
+      (receipt.purpose === "kiwi.workbuddy-installation.v2"
+        ? digest(receipt.account_scope)
+        : receipt.account_scope === undefined) &&
       loss.purpose === "kiwi.workbuddy-installation-control-lost.v1" &&
       loss.audience === audience &&
       receipt.audience === audience &&

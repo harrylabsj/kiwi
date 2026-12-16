@@ -287,7 +287,6 @@ export async function readOpeningStatus(
       originalOpening && s.opening_decision === "pending" ? {opening_decision:"pending"} : {}),
     ...(!canceled && s.activation_pending === true &&
     operating &&
-    excelAuthorized &&
     !published &&
     count === 0 &&
     expectedId?.startsWith("install_") &&

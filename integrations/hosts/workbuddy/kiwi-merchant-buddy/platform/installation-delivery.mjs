@@ -35,11 +35,20 @@ const keyId = key => key.export({ format: "pem", type: "spki" });
 function validate(document, audience, publicKey, artifact) {
   check(exact(document, "receipt signature"));
   const { receipt, signature } = document;
-  check(exact(receipt, "app_id artifact_digest audience card_digest control_verified deployment_id "
+  // v2 = v1 body plus exactly one extra field, account_scope; an undeclared
+  // pre-reserved account keeps the historical v1 shape. The two purposes are
+  // never mixed.
+  const v2 = receipt?.purpose === "kiwi.workbuddy-installation.v2";
+  const fields = "app_id artifact_digest audience card_digest control_verified deployment_id "
     + "expires_at generation installed inventory_complete inventory_scope issued_at key_thumbprint "
-    + "merchant_id opening_ref prior_stores purpose running_digest runtime_origin service_epoch"));
+    + "merchant_id opening_ref prior_stores purpose running_digest runtime_origin service_epoch";
+  // exact() sorts keys, so the expected string must be alphabetical too:
+  // account_scope sorts before app_id; appending it at the end would reject
+  // every v2 receipt.
+  check(exact(receipt, v2 ? "account_scope " + fields : fields));
   check(
-    receipt.purpose === "kiwi.workbuddy-installation.v1" &&
+    (v2 ? digest(receipt.account_scope) : receipt.account_scope === undefined) &&
+      (v2 || receipt.purpose === "kiwi.workbuddy-installation.v1") &&
       receipt.audience === audience &&
       receipt.inventory_scope === "account" && receipt.inventory_complete === true &&
       receipt.prior_stores === 0 && receipt.control_verified === true && receipt.installed === true &&

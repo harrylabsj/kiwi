@@ -7,6 +7,10 @@
  * request resumes afterwards through the same verification chain. */
 import { reservedApplicationDigest } from "./opening-inventory.mjs";
 export { createPlatformInventory } from "./opening-inventory.mjs";
+// Direct-callable factories wiring the real Catalog connector identity protocol
+// and the authenticated service-status read into createOpeningHost /
+// createPlatformInventory. Defined in opening-identity.mjs.
+export { createConnectedOpeningHost, createConnectedPlatformInventory } from "./opening-identity.mjs";
 import { publishedRelease } from "./opening-release.mjs";
 import { catalogSession } from "./opening-catalog.mjs";
 import { spawnSync } from "node:child_process";
@@ -512,7 +516,18 @@ export function createOpeningHost(host) {
               const openingRef = hash(JSON.stringify([
                 "kiwi.opening-resume.v1", view.merchant_id, view.opening_id, view.intent_digest,
               ]));
-              const reserved = await host.reserveOriginalApplication(Object.freeze({ accountScope, openingRef }));
+              // New binding mode only: the verified owner view carries the
+              // account ref checked by the catalog bridge; pass it through as
+              // workbuddyAccountRef, equal to this accountScope. v1 views lack
+              // the field and keep the historical two-argument call shape.
+              const accountRef = view.workbuddy_account_ref;
+              requireMatch(accountRef === undefined ||
+                (typeof accountRef === "string" && validHash(accountRef) &&
+                  accountRef === accountScope), "CHECK_ORIGINAL_OPENING");
+              const reserved = await host.reserveOriginalApplication(Object.freeze({
+                accountScope, openingRef,
+                ...(accountRef === undefined ? {} : { workbuddyAccountRef: accountRef }),
+              }));
               requireMatch(reserved === true, "CHECK_ORIGINAL_OPENING");
             }
           }
@@ -1013,7 +1028,7 @@ export function createOpeningHost(host) {
           return { status: "awaiting_deployment", code: "RUNTIME_STARTING" };
         if (check === "unsupported") return { status: "blocked", code: "UNSUPPORTED_RUNTIME" };
         if (check === "unhealthy") return { status: "blocked", code: "RUNTIME_NOT_READY" };
-        requireMatch(check === "ready" || check === "empty", "RUNTIME_NOT_VERIFIED");
+        requireMatch(check === "ready" || check === "empty" || check === "bootstrap", "RUNTIME_NOT_VERIFIED");
         // Nothing in the readiness body is an ownership or deployment proof.
         const stillManaged = async () => {
           const latest = await current(true);
@@ -1036,6 +1051,11 @@ export function createOpeningHost(host) {
             session.desktop === desktopLocation(app, dir),
           "INSTALLATION_MISMATCH",
         );
+        if (check === "bootstrap")
+          // The reserved address is still serving the first-publish placeholder:
+          // the real deployment has not replaced it yet. Keep the original
+          // application and never hand off through a placeholder.
+          return { status: "blocked", code: "FIRST_PUBLISH_BOOTSTRAP", next_action: "check_original_store" };
       }
       const privateOwner = session?.intent.privateOwner === true;
       if (privateOwner)

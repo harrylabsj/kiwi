@@ -33,7 +33,9 @@ export function ownerLocation(location, origin, callback, firstBatch) {
   verify(
     p.get("response_type") === "code" &&
       p.get("redirect_uri") === callback &&
-      p.get("scope") === "merchant:read merchant:excel-publish" &&
+      // Scope must match this opening exactly: first-batch selections request
+      // read + publish; a plain opening requests read only. Never accept extra scopes.
+      p.get("scope") === (firstBatch ? "merchant:read merchant:excel-publish" : "merchant:read") &&
       p.get("code_challenge_method") === "S256" &&
       /^mcp_client_[a-zA-Z0-9_-]{43}$/.test(p.get("client_id")) &&
       /^[a-zA-Z0-9_-]{43}$/.test(p.get("code_challenge")) &&
