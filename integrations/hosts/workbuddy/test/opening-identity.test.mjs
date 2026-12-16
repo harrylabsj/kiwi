@@ -397,8 +397,9 @@ test("从无身份到登录兑换、身份持久化，并由同一 ownerFetch �
   assert.match(request.request_id, /^creq_[0-9a-f]{32}$/);
   assert.equal(request.client_label, "kiwi-workbuddy-opening-host");
   assert.equal(request.status, "pending");
-  assert.match(request.return_url,
-    new RegExp("^" + CALLBACK_ORIGIN.replace(/\./g, "\\.") + CALLBACK_PATH + "\\?state=[A-Za-z0-9_-]{43}$"));
+  const returnPrefix = CALLBACK_ORIGIN + CALLBACK_PATH + "?state=";
+  assert.ok(request.return_url.startsWith(returnPrefix));
+  assert.match(request.return_url.slice(returnPrefix.length), /^[A-Za-z0-9_-]{43}$/);
   assert.match(request.expires_at, /^\d{4}-\d\d-\d\dT/);
   assert.ok(Date.parse(request.expires_at) > Date.now());
   // The fixed login page names exactly this request (handler query form).
