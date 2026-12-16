@@ -98,7 +98,8 @@ export function catalogSession(settings) {
       JSON.stringify(view.actions) === '["runtime:bind","card:publish","heartbeat"]');
     checkAccountRef(view);
     // proof 只在创建 POST 的请求体里使用一次：任何回显都不得进入状态输出。
-    const { workbuddy_identity, ...clean } = view;
+    const clean = { ...view };
+    delete clean.workbuddy_identity;
     return clean;
   }
   function matchAccount(verified) {

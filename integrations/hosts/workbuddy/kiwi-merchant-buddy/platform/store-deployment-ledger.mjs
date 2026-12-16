@@ -16,7 +16,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
@@ -287,7 +287,6 @@ export function openStoreDeploymentLedger({
     if (!isId(storeId) || !isDigest(accountScope) || !isId(appId) || !isCanonicalHttpsOrigin(origin)) {
       fail("INVALID_WITHDRAWAL_INPUT");
     }
-    const at = clock();
     return transaction(() => {
       const store = storeById(storeId);
       if (!store) fail("STORE_NOT_REGISTERED");

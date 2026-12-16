@@ -559,7 +559,7 @@ export function createOpeningEvidenceChain({
       }
       if (card.url !== store.origin || card.url !== record.origin) fail("CARD_TARGET_MISMATCH");
       const entryProof = verifyEntryPublishProof(entryPublishProof, record, store, actorAccountScope);
-      const controlProofValue = verifyControlProof(controlProof, record, store, actorAccountScope);
+      verifyControlProof(controlProof, record, store, actorAccountScope);
       const active = service.reverifyDeployment({ actorAccountScope, signedRecord, runtimeProof });
       const runtimeProofValue = runtime.verify(runtimeProof);
       if (
