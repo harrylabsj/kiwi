@@ -492,7 +492,8 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       const authorize=new URL(start.headers.get("location")!);
       expect(authorize.origin).toBe(opening.origin);
       expect(authorize.searchParams.get("redirect_uri")).toBe(session.origin+"/oauth/callback");
-      expect(authorize.searchParams.get("scope")).toBe("merchant:read merchant:excel-publish");
+      // 未选择首批商品的新店只申请基础读取；写入权限按需另行授权。
+      expect(authorize.searchParams.get("scope")).toBe("merchant:read");
       const loginUrl=new URL((await fetch(authorize,{redirect:"manual"})).headers.get("location")!,opening.origin);
       expect(loginUrl.pathname).toBe("/admin/login");
       const loginPage=await (await fetch(loginUrl,{redirect:"manual"})).text();
@@ -506,7 +507,8 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       expect(logged.headers.get("location")).toBe(next);
       const page=await fetch(new URL(logged.headers.get("location")!,opening.origin),{headers:{cookie},redirect:"manual"});
       const text=await page.text();
-      expect(text).toContain("桌面端可按你的指令发布商品");
+      expect(text).toContain("本次为只读授权，不包含商品写入权限");
+      expect(text).toContain("写入权限按需单独申请");
       expect(text).not.toContain("同意授权并上架");
       expect(text).not.toMatch(/工作台|逐次确认/);
       const csrf=/name="csrf" value="([^"]+)"/.exec(text)?.[1];
@@ -518,7 +520,7 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       expect((await fetch(back+"&state=duplicate")).status).toBe(400);
       expect((await fetch(back)).status).toBe(200);
       expect(await session.completion).toMatchObject({status:"connected",code:"CHECK_ACTIVATION",local_products:0,
-        card_verified:false,excel_authorized:true,store_name:name});
+        card_verified:false,excel_authorized:false,store_name:name});
       expect((await fetch(back)).status).toBe(400);
       await expect(launch()).rejects.toThrow(/Existing store/);
       expect(readFileSync(path.join(desktop,"binding.json"),"utf8")).not.toContain(ADMIN_PASSWORD);

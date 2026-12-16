@@ -1378,6 +1378,7 @@ var PAIRING_CODE_HINTS = {
   BIND_CLAIM_FIELD_MISMATCH: "Kiwi网关绑定材料与预览不一致：请重新发起",
   BIND_CLAIM_INVALID: "Kiwi网关签名材料未通过本机校验：请重新发起",
   CARD_PUBLISH_REJECTED: "名片发布被Kiwi网关拒绝：请稍后重试或联系管理员",
+  CARD_PUBLISH_CONTROL_UNVERIFIED: "首次公开前暂时无法核实原应用管理权，名片尚未公开：保留原申请，稍后会自动重新核对",
   CARD_PUBLISH_INVALID: "名片发布回执不完整：请刷新后重试",
   PRODUCT_TABLE_INVALID: "商品表无法校验或与当前商家不匹配，请先修复原实例的商品表",
   MERCHANT_DISPLAY_NAME_REQUIRED: "请先在原实例配置商家显示名，无需在聊天里重填",

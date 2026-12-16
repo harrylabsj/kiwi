@@ -2551,7 +2551,9 @@ async function run() {
     assertPrivateValuesAbsent(JSON.stringify(result));
     assert.doesNotMatch(JSON.stringify(result), /https?:|operation|retry_ref|binding_id|store_name|商品名称|春季|worksheet|token/);
   }
-  assert.equal(result.status, onlyStore ? "ready_for_excel" : "connected");
+  // 只开店（未选择首批商品）只申请 merchant:read：名片核实后状态是 connected，
+  // 未申请上架并非开店失败。excel_authorized 在下方 onlyStore 分支单独断言。
+  assert.equal(result.status, "connected");
   assert.equal(result.card_verified, true);
   assert.equal(host.publications.length, 1);
   assert.ok(!events.some((e) => e.route.includes("/accounts/enrollments/")));
@@ -2581,6 +2583,7 @@ async function run() {
   }
   if (onlyStore) {
     assert.equal(result.publication, undefined);
+    assert.equal(result.excel_authorized, false);
     assert.equal(result.local_products, 0);
     assert.equal(result.entry_source, "new_store");
     assert.equal(existsSync(join(desktop, "first-excel.enc")), false);

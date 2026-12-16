@@ -161,6 +161,8 @@ export const DETERMINISTIC_CONNECT_RELEASE_CODES = new Set([
   "BIND_REJECTED",
   "BIND_CLAIM_INVALID",
   "CARD_PUBLISH_REJECTED",
+  // Catalog 明确回复首次公开尚未执行（管理权查询暂时不可用）；同一绑定与原草稿可重新核实。
+  "CARD_PUBLISH_CONTROL_UNVERIFIED",
   "CARD_PUBLISH_INVALID",
   "PUBLICATION_RECEIPT_INVALID",
   "ACTIVATION_RECEIPT_INVALID",
@@ -169,6 +171,20 @@ export const DETERMINISTIC_CONNECT_RELEASE_CODES = new Set([
 
 export function isDeterministicConnectRelease(error: unknown): boolean {
   return error instanceof MerchantConnectError && DETERMINISTIC_CONNECT_RELEASE_CODES.has(error.code);
+}
+
+/**
+ * 首次公开等待期间允许 activation_pending 保持为 true 的失败码。
+ * null 表示尚无失败；CATALOG_RUNTIME_NOT_READY 为发布前本地就绪检查；
+ * CARD_PUBLISH_CONTROL_UNVERIFIED 为 Catalog 明确回复首次公开尚未执行、
+ * 管理权查询暂时不可用。其余拒绝、失权与未知结果必须停止等待。
+ */
+export function isAwaitingActivationCode(code: string | null): boolean {
+  return (
+    code === null ||
+    code === "CATALOG_RUNTIME_NOT_READY" ||
+    code === "CARD_PUBLISH_CONTROL_UNVERIFIED"
+  );
 }
 
 export class MerchantConnectError extends Error {
@@ -195,6 +211,7 @@ export const CONNECTION_PAIRING_SAFE_CODES = new Set([
   "BIND_REJECTED", // Catalog 拒绝 bind 请求（grant 过期/不匹配/版本冲突）
   "BIND_CLAIM_INVALID", // bind 已到达但签名声明未通过本地验真
   "CARD_PUBLISH_REJECTED", // 名片发布/激活被 Catalog 拒绝
+  "CARD_PUBLISH_CONTROL_UNVERIFIED", // 首次公开管理权复核暂不可用，尚未写入，可限时重试
   "CARD_PUBLISH_INVALID", // 发布/激活回执不完整或不合法
   "PAIRING_COMMUNICATION_FAILED", // 与 Catalog 通信失败（网络/5xx，可重试）
   "RUNTIME_UNREACHABLE",
@@ -2454,14 +2471,16 @@ class ConnectionServiceImpl implements MerchantConnectionService {
       this.identity,
     ).catch((error: unknown) => {
       // Catalog explicitly refused the initial activation before any public
-      // write. Keep the binding and staged revision. A transport failure or
-      // generic conflict must retain the existing unknown-operation guard.
+      // write. Keep the binding and staged revision and report a distinct
+      // retryable code so the opening waiter keeps checking the same request.
+      // A transport failure or generic conflict must retain the existing
+      // unknown-operation guard.
       if (expectedRevision === 0 && error instanceof CatalogClientError &&
           error.code === "REQUEST_REJECTED" && error.status === 403 &&
           error.remoteCode === "OPENING_CONTROL_UNVERIFIED") {
         throw new MerchantConnectError(
-          "CARD_PUBLISH_REJECTED",
-          "暂时无法核实原应用管理权。首次公开未执行，已保留原绑定和名片草稿。",
+          "CARD_PUBLISH_CONTROL_UNVERIFIED",
+          "暂时无法核实原应用管理权。首次公开未执行，已保留原绑定和名片草稿，将在原申请内重新核对。",
         );
       }
       throw error;

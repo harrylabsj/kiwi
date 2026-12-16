@@ -196,7 +196,7 @@ import { runCardPublicationReadiness, runReadiness, type ReadinessInputs, type R
 import {checkPilotState,evaluateChatPilot,chatPilotPage,pilotTargetsStore,pilotCollectionRevision} from "./chat-pilot.js";
 import { loadOrCreateMerchantIdentity } from "./merchant-identity.js";
 import { MERCHANT_DISPLAY_NAME_PLACEHOLDER, MerchantDisplayNameStore } from "./merchant-display-name.js";
-import { createMerchantConnectionService, MerchantConnectError, type MerchantConnectionService } from "./connect-service.js";
+import { createMerchantConnectionService, isAwaitingActivationCode, MerchantConnectError, type MerchantConnectionService } from "./connect-service.js";
 import { createProbeHandler } from "../tools/workbuddy-echo.js";
 import { StoreInquiryTests } from "./launch-inquiries.js";
 import { createFileListingPublicationService } from "./file-listing-publication.js";
@@ -2332,9 +2332,11 @@ export async function bootstrapCloudRuntime(
           ["awaiting_confirmation","authorized","bound","expired","idle","canceled"].includes(connection.status) && !connection.published
           ? await directConnection?.readOpeningDecision?.(request).catch(() => "unverified" as const)
           : undefined;
+        // 首次公开仅在 Catalog 明确回复尚未执行（管理权查询暂不可用）时继续
+        // 等待同一申请内的重新核对；普通拒绝、失权与结果未知不在此列。
         const waiting=decision!=="canceled"&&current&&!!connection&&serviceState.state==="OPERATING"&&age>=0&&age<30*60000&&
           !connection.published&&["idle","awaiting_confirmation","authorized","bound"].includes(connection.status)&&
-          (connection.code===null||connection.code==="CATALOG_RUNTIME_NOT_READY");
+          isAwaitingActivationCode(connection.code);
         return {
           ...(verified&&activeBinding?{binding_ref:storeBindingReference(activeBinding)}:{}),
           ...(verified&&activeBinding&&installed&&current&&request?{runtime_identity:{
