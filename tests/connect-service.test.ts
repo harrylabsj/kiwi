@@ -44,7 +44,7 @@ import { buildBindingClaims } from "../src/trust/binding/claims.js";
 import { signCompactJws, type JwsSigningIdentity } from "../src/trust/identity/jws.js";
 import { readEnrollmentStore } from "../src/cloud/binding/enrollment-challenge.js";
 import { createStoreOpening, parseNewStoreRequest } from "../src/cloud/store-opening.js";
-import { createMerchantConnectionService, type VerifiedBinding } from "../src/cloud/connect-service.js";
+import { createMerchantConnectionService, isAwaitingActivationCode, type VerifiedBinding } from "../src/cloud/connect-service.js";
 import { accessModePath } from "../src/cloud/access/access-mode.js";
 import { OpenInquiryLocalPolicy } from "../src/cloud/access/open-inquiry-policy.js";
 import { connectMerchant } from "../src/cloud/merchant-connect.js";
@@ -1894,9 +1894,43 @@ describe("CLI 适配层（connectMerchant 行为兼容）", () => {
     const pending = sessionRecord(h.dataDir);
     expect(pending).toMatchObject({ status: "bound", binding_id: BINDING_ID, card_revision: 1 });
     expect(pending["operation_claim"]).toBeUndefined();
+    const firstSummary = await service.getSummary();
+    expect(firstSummary).toMatchObject({ status: "bound", stage: "publish", published: false });
+    expect(firstSummary.code).toBe("CARD_PUBLISH_CONTROL_UNVERIFIED");
+    expect(firstSummary.detail).toBe("");
+    expect(JSON.stringify(firstSummary)).not.toContain("OPENING_CONTROL_UNVERIFIED");
+    expect(isAwaitingActivationCode(firstSummary.code)).toBe(true);
     const resumed = createMerchantConnectionService(h.serviceOptions);
     expect((await resumed.reconcile()).status).toBe("published");
     expect(h.catalog.counts).toMatchObject({ binds: 1, publications: 1, activations: 2 });
+  });
+
+  it("首次公开管理权查询中断时，同一服务下一次协调用原请求自动恢复且只公开一次", async () => {
+    const h = await makeHarness({
+      failPublishWith: { status: 403, code: "OPENING_CONTROL_UNVERIFIED", once: true },
+    });
+    const service = createMerchantConnectionService(h.serviceOptions);
+    await service.begin();
+    await expect(service.reconcile()).rejects.toMatchObject({ code: "CARD_PUBLISH_CONTROL_UNVERIFIED" });
+    expect((await service.getSummary()).code).toBe("CARD_PUBLISH_CONTROL_UNVERIFIED");
+    expect((await service.reconcile()).status).toBe("published");
+    expect((await service.getSummary()).status).toBe("published");
+    expect(h.catalog.counts).toMatchObject({ binds: 1, publications: 1, activations: 2 });
+  });
+
+  it("等待激活只接受明确可重试码，普通拒绝、失权与未知结果停止等待", () => {
+    expect(isAwaitingActivationCode(null)).toBe(true);
+    expect(isAwaitingActivationCode("CATALOG_RUNTIME_NOT_READY")).toBe(true);
+    expect(isAwaitingActivationCode("CARD_PUBLISH_CONTROL_UNVERIFIED")).toBe(true);
+    for (const code of [
+      "CARD_PUBLISH_REJECTED",
+      "CARD_PUBLISH_INVALID",
+      "CONNECTION_OPERATION_UNKNOWN",
+      "CONNECT_STEP_FAILED",
+      "PAIRING_COMMUNICATION_FAILED",
+      "OPENING_CONTROL_UNVERIFIED",
+    ])
+      expect(isAwaitingActivationCode(code)).toBe(false);
   });
 
   it.each([403, 409, 503] as const)("普通拒绝或不确定回复 %s 不得放开未知操作", async status => {
@@ -1907,6 +1941,9 @@ describe("CLI 适配层（connectMerchant 行为兼容）", () => {
     await service.begin();
     await expect(service.reconcile()).rejects.toThrow();
     expect(sessionRecord(h.dataDir)).toMatchObject({ status: "bound", operation_claim: { state: "unknown" } });
+    const refused = await service.getSummary();
+    expect(refused.code).toBe(status === 503 ? "PAIRING_COMMUNICATION_FAILED" : "CARD_PUBLISH_REJECTED");
+    expect(isAwaitingActivationCode(refused.code)).toBe(false);
     // The existing CAS path may have retried a changed revision once.
     const attempts = h.catalog.counts.activations;
     await expect(service.reconcile()).rejects.toThrow();

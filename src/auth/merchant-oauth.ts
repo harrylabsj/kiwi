@@ -1261,7 +1261,7 @@ export class MerchantOAuthServer {
     <ul class="auth-scopes">
       ${requestedScopes.map((s) => `<li><code>${escapeHtml(s)}</code>：${escapeHtml(SCOPE_LABELS[s] ?? "未识别的权限")}</li>`).join("\n      ")}
     </ul>
-    ${firstExcel ? "</details>" : `    <p class="muted">${catalogRead?"本次为只读授权，不创建店铺、发布资料或更改商品。若要连接店铺，仍需向原店单独授权。" : excelOnly ? "授权后，桌面端可按你的指令发布商品，无需逐件确认。未发起本次连接请选择拒绝。" : storeAccess ? "请核对以上权限。获准的操作可按指令直接执行，注明需要设备确认的操作仍须本人签名。" : "授权后可在目录门户拒绝或撤销。商家写操作仍需你在商家应用内逐次确认。"}</p>`}
+    ${firstExcel ? "</details>" : `    <p class="muted">${catalogRead?"本次为只读授权，不创建店铺、发布资料或更改商品。若要连接店铺，仍需向原店单独授权。" : excelOnly ? "授权后，桌面端可按你的指令发布商品，无需逐件确认。未发起本次连接请选择拒绝。" : storeAccess ? "请核对以上权限。获准的操作可按指令直接执行，注明需要设备确认的操作仍须本人签名。" : "授权后可在目录门户拒绝或撤销。本次为只读授权，不包含商品写入权限；写入权限按需单独申请，敏感操作仍需你在商家应用内逐笔确认。"}</p>`}
     <form method="post" action="/oauth/authorize">
       <input type="hidden" name="csrf" value="${escapeHtml(csrf)}">
       <div class="auth-actions">
