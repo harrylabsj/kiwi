@@ -1,6 +1,18 @@
 # Kiwi 平台发布版本台账
 
-最近一次发布与生产部署均为 2026-12-15（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+最近一次发布与生产部署均为 2026-12-16（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
+
+## 2026-12-16 kiwi 0.12.51 / Catalog 0.5.37 发布与生产部署
+
+- 发布：受保护 portfolio run [49767636934](https://github.com/harrylabsj/kiwi/actions/runs/49767636934)（`workflow_dispatch`，ref `fee41ffda7124f0a39fde7c2e0e92990291a0ba1`）成功；发布 npm `@harrylabsj/kiwi` 0.12.51、`@harrylabsj/kiwi-merchant-cloud` 0.12.51 和 PyPI `kiwi-catalog` 0.5.37。`@harrylabsj/kiwi-dsh-plugin` 0.1.6 与 `shopping-cli` 3.2.13 未重发。此前签名 dry-run [49762863503](https://github.com/harrylabsj/kiwi/actions/runs/49762863503) 成功。首次 dry-run 因 GHSA-RFGR-CJWV-66J6（semver）被 `SHIPPING_AUDIT_BLOCKED` 拦截，PR #366 将 semver 锁定到 7.8.6 并刷新 source contract 后重跑；首次 publish run 49764891633 因 `test_opening_accounts` 时间边界偶发失败、未发布，重跑成功。
+- 部署（kiwi-hk，2026-12-16 18:11–18:13 北京时间，部署完成 10:13Z）：
+  - 部署前快照 `/home/kiwi-merchant-v2/backups/pre-0.12.51-final-20261216T101007Z.tgz`（data + config，sha256 f95f4222…）；网关 oauth 备份 `/opt/kiwi-gateway/data/oauth-pre-0.12.51-20261216T101007Z.sqlite`；catalog 快照 `/opt/kiwi-catalog-backups/catalog-pre-0.5.37-20261216T101007Z.sqlite`（user_version 66，quick_check ok）。
+  - 运行时 `releases/kiwi-0.12.51-20261216T101007Z` 与工作台 `releases/kiwi-0.12.51-workbench-20261216T101007Z`（npm `@harrylabsj/kiwi@0.12.51`）；drop-in `10-kiwi-runtime-0.12.51.conf` / `10-kiwi-workbench-0.12.51.conf`，旧 0.12.50 配置改名 `.disabled-20261216T101007Z` 保留回滚。
+  - 网关 `/opt/kiwi-gateway/app` 由 0.12.51 tarball 解包并 `npm install --omit=dev` 后原子切换，旧版保留 `app.prev-20261216T101007Z`。
+  - Catalog 新增 `/opt/kiwi-catalog-0.5.37-admin-0.2.37`（PyPI 0.5.37 + 从 tag v0.2.37 源提交 4648249 构建的私有 admin 0.2.37 wheel），drop-in `999999999999999999999999999999999-package-0.5.37-admin-0.2.37.conf`；schema user_version 66 → 67（新增 `workbuddy_account_links`），quick_check ok。
+  - shopping-api 3.2.13 未动。
+- 验证：五个服务 active；网关 `/health`、两个 OAuth metadata，Catalog `/health` 与 `/portal/dashboard`，`https://veyquo.com/merchant/`、Veyquo agent-card 均 200，`/a2a` 405（预期）；重启后各服务 error 级日志为空。
+- 部署后验收：从已发布的 npm 0.12.51 包运行 Veyquo `VQ-001` 2 个的签名非约束链路（search → catalog_card → quote → negotiation → preaccept → agreement_terms → agreement → handoff）全部通过，agreement `agreement-01a27e58-0fc2-76ec-bd37-a04cd2510315`；`verify-release-acceptance` 通过；未下单、未付款、未锁库存。
 
 ## 2026-12-16 · WorkBuddy 开店账号绑定与安装状态发行候选
 
