@@ -9,6 +9,7 @@
 | 受信 provider 模块（`--provider`，绝对路径 `.mjs`） | 由部署方提供，导出 `createInstallationProvider()`，返回真实 adapter：`currentAccount`、`originalReservation`、`readPage`、`currentDeployment`、`readApplication`、`observeRuntime`、`sign`（宿主 Ed25519 签名句柄）。模块自行持有凭据与内部 API，本入口不读、不记录、不回显任何凭据 |
 | `installation-delivery.mjs` | 调 `createInstallationAttestor`（含独立重读核验）生成回执 → 独立校验（字段、窗口 ≤300s、artifact digest、宿主公钥验签）→ 私有 sqlite 队列 → stdin 交付 |
 | 私有队列 `<state-dir>/installation-outbox.sqlite` | 目录与文件限当前用户、无组/他者权限、`O_NOFOLLOW`、scope 绑定 audience+宿主公钥+artifact digest；只存摘要与必要字段，日志/输出不含凭据与原始签名报文。`digest` 列为含 signature 的整包摘要（防篡改与一致性去重主键），`receipt_digest` 列为回执正文摘要（不含 signature，与 Catalog 记账一致）；后者对既有私有库按需迁移回填，正文不可解析的旧行留空并仅由该行自身拒绝 |
+| `opening-account.mjs`（私有，仅受信宿主加载） | WorkBuddy 发布账号范围证明：完整 OAuth 2.1 PKCE S256 流程 + 宿主 Ed25519 签名（见「账号范围证明」节）；不发布到普通插件 |
 | Catalog `kiwi-catalog-opening-receipt --db <库>` | 唯一传输目标；`recorded` 才算已登记 |
 | Catalog `kiwi-catalog-opening-status --db <库>` | 只读状态投影（见下） |
 
@@ -72,8 +73,39 @@ attestation 失败输出 `attestation_unavailable`（不泄露内部细节）。
 2. 当前账号可认证，账号范围内原申请为 active、与 artifact digest 一致、确认窗口未过期；
 3. 账号范围内恰好一个应用，且当前部署 `installed`、`canManage`、`verifiedAt` 新鲜；
 4. 运行时名片可独立读取且与已核验程序摘要、申请 profile 完全一致（含 `kiwi-signature` 方案）；
-5. Catalog 侧四个公开环境变量与宿主/签发公钥一致，接收命令与隔离库绝对路径已核验。
+5. Catalog 侧四个公开环境变量与宿主/签发公钥一致，接收命令与隔离库绝对路径已核验；
+6. v2 回执另需：原申请受信预留的 `workbuddyAccountRef` 与本次独立核验的账号范围一致；账号范围本身由私有 `opening-account.mjs` 的完整 OAuth 2.1 PKCE S256 流程私下核得（见下节）。
 
 ## 与控制权失效通知的关系
 
 本入口不处理失权。宿主确认失去管理权时，仍由现有 `control-loss-delivery.mjs`（可共用同一 `--state-dir`）向同一接收命令投递签名失权通知；Catalog 侧会将对应安装转为 `needs_review`，本入口的状态输出随之反映 `control_review_required:true`。
+
+## 安装回执 v1 / v2
+
+回执 purpose 有两代，正文仅差一个字段，两代绝不混用：
+
+- `kiwi.workbuddy-installation.v1`：历史形态，仅用于未预留账号范围的旧申请；正文中不得出现 `account_scope`。
+- `kiwi.workbuddy-installation.v2`：仅当原申请（受信预留记录）声明了 `workbuddyAccountRef` 且其等于本次独立核验的当前账号范围（`sha256:` + 64 hex）时签发；正文为 v1 全部字段外加且仅加 `account_scope`，值恒等于该已核实账号范围。
+
+attestor、投递端独立校验（`installation-delivery.mjs`）、首次公开控制复核（`publication-control` 经 `controlReader`）与失权通知（`control-loss-delivery.mjs`）对两代的字段校验范围一致：v2 必带且 `account_scope` 匹配，v1 必不带；唯一应用、完整清单、单店、管理权、时效、实际运行制品等原有门槛全部保留，v2 不放宽任何一项，也不发明新的平台证据。
+
+## 账号范围证明（私有 `opening-account.mjs`）
+
+`opening-account.mjs` 仅由受信宿主加载，不进入普通插件、专家资产或模型可见面。导出：
+
+```
+createWorkBuddyAccountProof({audience, clientId, redirectUri, scope, clientSecret,
+  currentAccount, presentAuthorization, awaitCallback, sign, publicKey, fetchImpl})
+// => async ({accountScope, merchantId, requestId, audience}) => ({proof, signature})
+```
+
+每次调用完整执行真实 OAuth 2.1 PKCE S256 流程（对照 `src/cloud/managed-upgrade/workbuddy-identity.ts`）：
+
+1. 预检：`currentAccount()` 独立核验的账号范围必须等于调用传入的 `accountScope`；
+2. 生成一次性 `state` 与 `verifier`，`code_challenge = base64url(sha256(verifier))`，拼官方授权端点 `https://www.workbuddy.cn/openapi/v2/authorize` 的授权 URL（`response_type=code`、固定 `client_id`/`scope`/`redirect_uri`、`prompt=consent`、`code_challenge_method=S256`），交 `presentAuthorization(url)` 由宿主呈现；
+3. 回调协议：宿主在 `redirect_uri`（HTTPS、无 userinfo/query/fragment）捕获浏览器重定向 query 的 `state` 与 `code`，调用 `awaitCallback({state, started})` 返回 `{state, code}`；`state` 与本流程的待定值经 SHA-256 恒时比对，跨申请、过期（>300s）、错误或重放的回调一律拒绝，每个待定授权只消费一次；
+4. 私下兑换：POST 官方 token 端点（`authorization_code` + `code_verifier` + `client_secret`，redirect: error，10s 超时）；仅接受 `token_type=Bearer`、非空 `access_token`、`open_id` 与正整数 `expires_in`，拒绝任何 error；
+5. 账号匹配：`scope = "sha256:" + sha256(JSON.stringify([clientId, open_id]))`（统一固定应用客户端，不含会话或设备），必须与 `accountScope` 完全一致；随后 `currentAccount()` 再次重核仍为同一范围，否则整体失败；
+6. 签发 proof：`{purpose:"kiwi.workbuddy-account.v1", audience, account_scope, merchant_id, request_id, issued_at, expires_at}`，`expires_at = issued_at + 240`（协议上限 300s 之内），Ed25519 对 `canonical_bytes(proof)` 签名（128 小写 hex），并先用宿主公钥 `publicKey`（即 `KIWI_CATALOG_OPENING_HOST_PUBLIC_KEY_HEX` 对应密钥，沿用可信宿主签署通道）验签自证后才返回 `{proof, signature}`。
+
+失败统一抛 `WORKBUDDY_ACCOUNT_UNVERIFIED`，稳定错误码、不泄露内部细节。`clientSecret`、`code`、`verifier`、`access_token`、`open_id` 等一切 OAuth 数据只存在于本模块私有执行路径内：不返回、不打印、不写入任何日志或事件输出。proof 不携带原始 open_id、code 或任何密钥。

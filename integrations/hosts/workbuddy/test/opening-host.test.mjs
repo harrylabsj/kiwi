@@ -674,7 +674,12 @@ test("protected browser only receives the exact original OAuth request, scope an
     assert.throws(() => ownerLocation(copy.href, origin, callback, true));
   }
   url.searchParams.set("state", token);
+  // 无表开店只接受精确的只读 scope：多出的 excel-publish 即便 state 无上架前缀也拒绝。
+  assert.throws(() => ownerLocation(url.href, origin, callback, false));
+  url.searchParams.set("scope", "merchant:read");
   assert.equal(ownerLocation(url.href, origin, callback, false), url.href);
+  url.searchParams.set("scope", "merchant:read merchant:owner");
+  assert.throws(() => ownerLocation(url.href, origin, callback, false));
 });
 test("private opening cannot downgrade to a public authorization link on resume", async () => {
   const f = await fixture();
@@ -885,6 +890,73 @@ test("only an empty product table may defer readiness until the first publicatio
   ])
     assert.equal(await probe(report, 503, response), "invalid");
 });
+test("the real first-publish bootstrap cannot authorize a store or trigger a second publication", async () => {
+  const { createFirstPublishServer } = await import(
+    "../kiwi-merchant-buddy/experts/kiwi-onboarding-advisor-0.2.2/skills/kiwi-cloud-deploy/first-publish/index.js"
+  );
+  const server = createFirstPublishServer();
+  const f = await fixture();
+  const normal = f.providers.fetchImpl;
+  let starts = 0;
+  const paths = [];
+  f.providers.fetchImpl = async (url, init) => {
+    const origin = new URL(url);
+    assert.equal(origin.origin, f.app.origin);
+    assert.equal(init.method, "GET");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.credentials, "omit");
+    paths.push(origin.pathname);
+    return new Promise(resolve => {
+      server.emit("request", { url: origin.pathname, method: init.method }, {
+        writeHead(status, headers) { this.response = { status, headers }; },
+        end(body) { resolve(new Response(body, this.response)); },
+      });
+    });
+  };
+  let exit;
+  f.providers.startAdapter = () => {
+    starts++;
+    const child = spawn(process.execPath, ["-e", "require('fs').readFileSync(3);"],
+      { stdio: ["ignore", "ignore", "ignore", "pipe"], env: {}, timeout: 5000 });
+    exit = once(child, "close");
+    return child;
+  };
+  const pending = {status:"blocked",code:"FIRST_PUBLISH_BOOTSTRAP",next_action:"check_original_store"};
+  assert.deepEqual(await f.open().openStore({storeName:shop}), pending);
+  assert.deepEqual(await f.open().resumeStore(), pending);
+  assert.deepEqual(paths, ["/livez", "/readyz", "/livez", "/readyz"]);
+  assert.equal(starts, 0);
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody.length, 1);
+  f.providers.fetchImpl = normal;
+  assert.deepEqual(await f.open().resumeStore(), {status:"handed_off"});
+  assert.equal((await exit)[0],0);
+  assert.equal(starts, 1);
+  assert.equal(f.publications.length, 1);
+  assert.equal(f.custody.length, 1);
+});
+
+test("plain liveness identifies only the exact bootstrap response and never a ready store", async () => {
+  const origin = "https://shop.app.workbuddy.host";
+  const marker = {ready:false,reason:"first_publish_bootstrap"};
+  const probe = (reply, text = "ok\n") => openingReadiness(origin, undefined, async (url, init) => {
+    assert.equal(init.headers["x-share-code"],undefined);
+    return url.endsWith("/livez") ? new Response(text) : reply;
+  });
+  assert.equal(await probe(Response.json(marker, {status:503})), "bootstrap");
+  for (const response of [
+    Response.json(marker), Response.redirect("https://example.invalid"),
+    Response.json({...marker,ready:true},{status:503}),
+    Response.json({...marker,extra:"unexpected"},{status:503}),
+    new Response("first_publish_bootstrap",{status:503}),
+    Response.json({ready:true,checked_at:new Date().toISOString(),checks:Object.fromEntries(
+      ["products","identity","storage","policy"].map(key=>[key,{ok:true}]))}),
+    Response.json({...marker,extra:"a".repeat(9000)},{status:503}),
+  ]) assert.equal(await probe(response), "invalid");
+  for (const text of ["OK", "ok\nmore", "a".repeat(9000)])
+    assert.equal(await probe(Response.json(marker,{status:503}), text),"invalid");
+});
+
 test("bad runtime or changed account cannot expose owner login, republish or accept conflicting evidence", async () => {
   const f = await fixture();
   let prompts = 0,

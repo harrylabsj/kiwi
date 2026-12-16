@@ -155,7 +155,7 @@ it("仅核对已授权的商品发布能力，不返回敏感字段、不将空�
   fields.opening_id = "different";
   await expect(readOpeningStatus(client, id)).rejects.toThrow();
 });
-it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
+it.each(["deny", "wrong_store", "race", "extra_scope", "partial_scope", "lost_private_owner"])(
   "新授权失败保留原绑定，错单不保存令牌 %s",
   async (mode) => {
     const dir = mkdtempSync(join(tmpdir(), "kiwi-opening-"));
@@ -171,6 +171,7 @@ it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
     const server = await startSetupServer(dir, link);
     const original = globalThis.fetch;
     const seen: string[] = [];
+    const dispatched: string[] = [];
     const scopes = ["merchant:read", "merchant:excel-publish"];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
       const url = new URL(String(target));
@@ -198,12 +199,15 @@ it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
           access_token: "access",
           refresh_token: "refresh",
           token_type: "Bearer",
-          scope: mode === "partial_scope" ? "merchant:read" : scopes.join(" "),
+          // 无表开店只请求 merchant:read；extra_scope 模拟服务端越权多授，
+          // 其余模式模拟实例如实授予只读范围。
+          scope: mode === "extra_scope" ? scopes.join(" ") : "merchant:read",
           expires_in: 900,
         });
       if (url.pathname === "/oauth/revoke") return Response.json({});
       if (url.pathname === "/mcp") {
         const req = JSON.parse(String(init?.body));
+        if (req.method === "tools/call") dispatched.push(req.params?.name);
         const result =
           req.method === "tools/list"
             ? {
@@ -227,8 +231,11 @@ it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
       const entry = await fetch(server.link!, { redirect: "manual" });
       const authorize = new URL(entry.headers.get("location")!);
       expect(authorize.searchParams.has("sharecode")).toBe(false);
-      const callback = authorize.searchParams.get("redirect_uri")!;
+      // 无表只读：未带首批选单的开店只申请精确的 merchant:read，无上架前缀 state。
+      expect(authorize.searchParams.get("scope")).toBe("merchant:read");
       const state = authorize.searchParams.get("state")!;
+      expect(state.startsWith("kw_first_excel_")).toBe(false);
+      const callback = authorize.searchParams.get("redirect_uri")!;
       if (mode === "race")
         writeFileSync(
           join(dir, "binding.json"),
@@ -237,23 +244,149 @@ it.each(["deny", "wrong_store", "race", "partial_scope", "lost_private_owner"])(
       const back = await fetch(
         callback + "?state=" + state + (mode === "deny" ? "&error=access_denied" : "&code=once"),
       );
-      expect(back.status).toBe(mode === "deny" ? 200 : 400);
-      if (mode === "deny") {
+      const denied = mode === "deny";
+      const overGranted = mode === "extra_scope";
+      const readOnlyDone = mode === "partial_scope";
+      expect(back.status).toBe(denied || readOnlyDone ? 200 : 400);
+      if (denied) {
         expect(back.headers.get("content-type")).toContain("text/html");
         expect(back.headers.get("cache-control")).toBe("no-store");
         expect(await back.text()).toContain("不会撤回开店申请");
       }
       expect(await server.completion).toMatchObject({
-        status: "blocked",
-        ...(mode === "deny" ? { code: "AUTHORIZATION_DENIED" } : {}),
+        ...(readOnlyDone
+          ? // 拒绝写入不模糊只读进度：只读授权如实核实原店并完成本次连接，
+            // 不再因缺少上架权限阻塞；本店其余状态仍如实投影。
+            { status: "connected", code: "CHECK_SERVICE", excel_authorized: true, local_products: null }
+          : { status: "blocked" }),
+        ...(denied ? { code: "AUTHORIZATION_DENIED" } : {}),
         ...(mode === "lost_private_owner" ? { code: "OWNER_CONTEXT_UNVERIFIED" } : {}),
+        ...(mode === "wrong_store" || mode === "race" || overGranted
+          ? { code: "CHECK_ORIGINAL_STORE" }
+          : {}),
       });
-      expect(existsSync(join(dir, "token.enc"))).toBe(false);
+      // 只读授权全程不触发上架工具；本店 excel 能力只来自实例自有记录。
+      // deny 与越权多授在令牌交换处即终止，不会发起任何 MCP 调用。
+      expect(dispatched).toEqual(
+        denied || overGranted ? [] : ["kiwi_merchant_store_status"],
+      );
+      expect(existsSync(join(dir, "token.enc"))).toBe(readOnlyDone);
       if (mode === "race")
         expect(readFileSync(join(dir, "binding.json"), "utf8")).toContain("another-client");
-      else expect(existsSync(join(dir, "binding.json"))).toBe(false);
-      if (mode === "deny") expect(seen).not.toContain("/oauth/token");
+      else expect(existsSync(join(dir, "binding.json"))).toBe(readOnlyDone);
+      if (denied) expect(seen).not.toContain("/oauth/token");
+      else if (overGranted || readOnlyDone)
+        // 无表额外写入拒绝：服务端越权多授的令牌即拒即弃，不落盘也不需要撤回；
+        // 只读成功路径同样没有可撤回的本机令牌以外操作。
+        expect(seen.filter((path) => path === "/oauth/revoke")).toHaveLength(0);
       else expect(seen.filter((path) => path === "/oauth/revoke")).toHaveLength(2);
+    } finally {
+      await server.close();
+    }
+  },
+);
+
+it.each(["granted", "read_only_token", "store_not_authorized"])(
+  "首批明确上架必须同时读和 excel-publish，缺一或本店未授权都不得绑定 %s",
+  async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), "kiwi-opening-"));
+    dirs.push(dir);
+    const opening = seed();
+    const link = parseOpeningLink({
+      opening,
+      share_link: access,
+      excel_selection: "xsel_" + "0".repeat(48),
+    });
+    const server = await startSetupServer(dir, link);
+    const original = globalThis.fetch;
+    const seen: string[] = [];
+    const dispatched: string[] = [];
+    const granted = ["merchant:read", "merchant:excel-publish"];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (target, init) => {
+      const url = new URL(String(target));
+      if (url.origin === server.origin) return original(target, init);
+      expect(url.origin).toBe(origin);
+      expect(new Headers(init?.headers).get("x-share-code")).toBe("private-share");
+      seen.push(url.pathname);
+      if (url.pathname === "/.well-known/oauth-authorization-server")
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: origin + "/oauth/authorize",
+          token_endpoint: origin + "/oauth/token",
+          registration_endpoint: origin + "/oauth/register",
+          revocation_endpoint: origin + "/oauth/revoke",
+          scopes_supported: granted,
+          kiwi_first_excel_consent: true,
+          code_challenge_methods_supported: ["S256"],
+        });
+      if (url.pathname === "/oauth/register")
+        return Response.json({
+          client_id: "test",
+          redirect_uris: [server.origin + "/oauth/callback"],
+        });
+      if (url.pathname === "/oauth/token")
+        return Response.json({
+          access_token: "access",
+          refresh_token: "refresh",
+          token_type: "Bearer",
+          scope: mode === "read_only_token" ? "merchant:read" : granted.join(" "),
+          expires_in: 900,
+        });
+      if (url.pathname === "/oauth/revoke") return Response.json({});
+      if (url.pathname === "/mcp") {
+        const req = JSON.parse(String(init?.body));
+        if (req.method === "tools/call") dispatched.push(req.params?.name);
+        const result =
+          req.method === "tools/list"
+            ? {
+                tools: [
+                  { name: "kiwi_merchant_store_status" },
+                  { name: "kiwi_merchant_publish_excel" },
+                ],
+              }
+            : {
+                structuredContent: {
+                  source: "file-product-table",
+                  opening_id: link.id,
+                  excel_authorized: mode !== "store_not_authorized",
+                },
+              };
+        return Response.json({ jsonrpc: "2.0", id: req.id, result });
+      }
+      throw Error("Unexpected route");
+    });
+    try {
+      const entry = await fetch(server.link!, { redirect: "manual" });
+      const authorize = new URL(entry.headers.get("location")!);
+      // 有表读写：首批上架的开店必须精确同时申请读取与发布，并使用上架 state 前缀。
+      expect(authorize.searchParams.get("scope")).toBe("merchant:read merchant:excel-publish");
+      expect(authorize.searchParams.get("state")).toMatch(/^kw_first_excel_[A-Za-z0-9_-]{43}$/);
+      const callback = authorize.searchParams.get("redirect_uri")!;
+      const state = authorize.searchParams.get("state")!;
+      const back = await fetch(callback + "?state=" + state + "&code=once");
+      expect(back.status).toBe(mode === "granted" ? 200 : 400);
+      expect(await server.completion).toMatchObject(
+        mode === "granted"
+          ? // 双 scope 齐备且本店已授权上架：只读核对如实投影，本店其余状态另核。
+            { status: "connected", code: "CHECK_SERVICE", excel_authorized: true, local_products: null }
+          : { status: "blocked", code: "CHECK_ORIGINAL_STORE" },
+      );
+      // 授权流程本身只做只读核对；首批上架在之后的 dispatch 阶段单独进行。
+      // 实例少授时在令牌校验处即终止，不会发起任何 MCP 调用。
+      expect(dispatched).toEqual(
+        mode === "read_only_token" ? [] : ["kiwi_merchant_store_status"],
+      );
+      expect(existsSync(join(dir, "token.enc"))).toBe(mode === "granted");
+      if (mode === "granted") {
+        const binding = JSON.parse(readFileSync(join(dir, "binding.json"), "utf8")) as Record<string, unknown>;
+        expect(binding.excelSelection).toBe("xsel_" + "0".repeat(48));
+        expect(binding.openingId).toBe(link.id);
+        expect(seen.filter((path) => path === "/oauth/revoke")).toHaveLength(0);
+      } else {
+        expect(existsSync(join(dir, "binding.json"))).toBe(false);
+        // 实例少授或本店未授权上架时，已换取的令牌立即撤回，不保存。
+        expect(seen.filter((path) => path === "/oauth/revoke")).toHaveLength(2);
+      }
     } finally {
       await server.close();
     }
@@ -285,9 +418,14 @@ it("仅对核实过的原安装、营业中空店和有效 Excel 授权等待，
   }
   for(const patch of [{service_state:"PAUSED"},{connection:"paused"},{connection:"revoked"},{connection:"expired"},
     {connection:"unknown"},{connection:"error"},{local_products:2},{local_products:null},{card_published:true},
-    {excel_authorized:false},{activation_pending:"true"}]){
+    {activation_pending:"true"}]){
     expect(await get(patch,id)).not.toHaveProperty("activation_pending");
   }
+  // 无 Excel 等待：本店未授权上架（且本次也未申请）时仍只读等待新店激活，
+  // 并如实报告 excel_authorized=false，不得伪造成就绪或失败。
+  const noExcel = await get({excel_authorized:false},id);
+  expect(noExcel).toMatchObject({status:"connected",code:"CHECK_ACTIVATION",activation_pending:true,excel_authorized:false});
+  expect(JSON.stringify(noExcel)).not.toContain("ready_for_excel");
   await expect(get({opening_id:"other"},id)).rejects.toThrow("Wrong installation");
 });
 

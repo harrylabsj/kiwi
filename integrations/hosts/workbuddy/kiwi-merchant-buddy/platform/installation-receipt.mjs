@@ -26,6 +26,11 @@ export function createInstallationAttestor({audience, artifactDigest, publicKey,
       id(original.merchantId) && digest(original.openingRef) && id(original.appId) &&
       digest(original.submissionDigest) && original.artifactDigest === artifactDigest &&
       positive(original.confirmedAt) && positive(original.expiresAt) && now() < original.expiresAt);
+    // v2 receipts exist only for original applications that pre-reserved the
+    // WorkBuddy publication account; an undeclared field keeps the historical
+    // v1 shape. The pre-reserved digest must equal the live verified scope.
+    const accountRef = original.workbuddyAccountRef;
+    check(accountRef === undefined || (digest(accountRef) && accountRef === scope));
     const profile = original.profile;
     check(profile && ["name","description","organization","version"].every(field =>
       typeof profile[field] === "string" && profile[field].trim() && profile[field].trim() === profile[field]));
@@ -58,7 +63,8 @@ export function createInstallationAttestor({audience, artifactDigest, publicKey,
     const expires = Math.min(original.expiresAt, deployment.verifiedAt + 240);
     check(await currentAccount() === scope && deployment.verifiedAt <= now() && now() < expires);
     const receipt = {
-      purpose:"kiwi.workbuddy-installation.v1", audience, opening_ref:original.openingRef,
+      purpose:accountRef === undefined ? "kiwi.workbuddy-installation.v1" : "kiwi.workbuddy-installation.v2",
+      audience, opening_ref:original.openingRef,
       merchant_id:original.merchantId, app_id:original.appId, deployment_id:deployment.deploymentId,
       runtime_origin:original.origin, key_thumbprint:publicKeyThumbprint(scheme.publicKeyPem),
       card_digest:contentDigest(card), generation:deployment.generation, service_epoch:deployment.serviceEpoch,
@@ -66,6 +72,7 @@ export function createInstallationAttestor({audience, artifactDigest, publicKey,
       control_verified:deployment.canManage, installed:deployment.installState === "installed",
       artifact_digest:artifactDigest, running_digest:observed.runningDigest,
       issued_at:deployment.verifiedAt, expires_at:expires,
+      ...(accountRef === undefined ? {} : {account_scope:scope}),
     };
     return {scope, submission:original.submissionDigest, receipt};
   }
@@ -102,7 +109,15 @@ function controlReader({audience, publicKey, currentAccount, originalReservation
     const receipt = installation?.receipt;
     check(digest(scope) && reservation?.accountScope === scope && reservation.active === true &&
       digest(reservation.openingRef) && digest(reservation.submissionDigest) && id(reservation.appId) &&
-      id(reservation.merchantId) && receipt?.purpose === "kiwi.workbuddy-installation.v1" &&
+      id(reservation.merchantId) &&
+      (receipt?.purpose === "kiwi.workbuddy-installation.v1" ||
+        receipt?.purpose === "kiwi.workbuddy-installation.v2") &&
+      // v1 and v2 receipts are never mixed: a v2 receipt must carry exactly the
+      // verified live account scope, a v1 receipt must not carry one at all.
+      (receipt.purpose === "kiwi.workbuddy-installation.v2"
+        ? digest(receipt.account_scope) && receipt.account_scope === scope &&
+          reservation.workbuddyAccountRef === scope
+        : receipt.account_scope === undefined) &&
       receipt.audience === audience && receipt.control_verified === true && receipt.installed === true &&
       receipt.app_id === reservation.appId && receipt.runtime_origin === reservation.origin &&
       receipt.opening_ref === reservation.openingRef && receipt.merchant_id === reservation.merchantId &&

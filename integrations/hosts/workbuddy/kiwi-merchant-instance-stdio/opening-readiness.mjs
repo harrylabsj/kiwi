@@ -14,6 +14,28 @@ export function installationState(evidence) {
   return evidence.ready === true ? "installed" : evidence.ready === false ? "pending" : undefined;
 }
 
+async function boundedText(response) {
+  if (!response.body) throw Error("Missing probe body");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 8192) {
+        await reader.cancel();
+        throw Error("Oversized probe");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function boundedJson(response) {
   if (!response.body) throw Error("Missing probe body");
   const reader = response.body.getReader();
@@ -58,6 +80,8 @@ export async function openingReadiness(origin, share, fetchImpl = globalThis.fet
   const valid = (r, path) => !r.redirected && (!r.url || r.url === origin + path);
   const json = (r) =>
     r.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
+  const plain = (r) =>
+    r.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/plain";
   try {
     const live = await request("/livez");
     if (!valid(live, "/livez")) return "invalid";
@@ -65,9 +89,40 @@ export async function openingReadiness(origin, share, fetchImpl = globalThis.fet
       await live.body?.cancel();
       return "starting";
     }
-    if (live.status !== 200 || !json(live)) {
+    if (live.status !== 200) {
       await live.body?.cancel();
       return "invalid";
+    }
+    // The first-publish placeholder serving the reserved address is a normal,
+    // expected state, not a failure: its /livez answers text/plain "ok\n" and
+    // its /readyz reports exactly the bootstrap reason below. Recognize only
+    // that precise shape and let the caller keep the original request.
+    let bootstrap = false;
+    if (!json(live) && plain(live)) {
+      const text = await boundedText(live);
+      if (text !== "ok\n") return "invalid";
+      bootstrap = true;
+    } else if (!json(live)) {
+      await live.body?.cancel();
+      return "invalid";
+    }
+    if (bootstrap) {
+      const placeholder = await request("/readyz");
+      if (!valid(placeholder, "/readyz") || placeholder.status !== 503 || !json(placeholder)) {
+        await placeholder.body?.cancel();
+        return "invalid";
+      }
+      const report = await boundedJson(placeholder);
+      if (
+        !report ||
+        typeof report !== "object" ||
+        Array.isArray(report) ||
+        Object.keys(report).sort().join() !== "ready,reason" ||
+        report.ready !== false ||
+        report.reason !== "first_publish_bootstrap"
+      )
+        return "invalid";
+      return "bootstrap";
     }
     const l = await boundedJson(live);
     const version = typeof l?.node === "string" && /^v(\d+)\.(\d+)\.\d+$/.exec(l.node);
