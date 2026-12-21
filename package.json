@@ -65,7 +65,7 @@
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
