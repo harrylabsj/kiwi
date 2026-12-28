@@ -22,8 +22,8 @@
           "en": "Kiwi Shopping"
         },
         "description": {
-          "zh": "本地启动 Kiwi，发现商家并处理采购询价。",
-          "en": "Run Kiwi locally to discover merchants and request quotes."
+          "zh": "本地启动 Kiwi，后台并行发现商家并在授权后处理采购询价。",
+          "en": "Run Kiwi locally to discover merchants in parallel and handle authorized quote inquiries."
         },
         "auth": {
           "type": "none"

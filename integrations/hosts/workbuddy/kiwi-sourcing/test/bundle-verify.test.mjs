@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {isHostMetadata,verifyFiles} from '../../kiwi-procurement-expert/runtime/bundle-verify.mjs';
+import {isHostMetadata,verifyFiles,verifyFilesAsync} from '../../kiwi-procurement-expert/runtime/bundle-verify.mjs';
 import {makeTempDirectory} from './fixtures/temp-directory.mjs';
 
 function digest(content){return createHash('sha256').update(content).digest('hex')}
@@ -24,6 +24,38 @@ test('host metadata does not block a verified bundle and expected files must all
     ]);
     verifyFiles(root,manifest);
     assert.equal(manifest.size,0);
+  }finally{rmSync(root,{recursive:true,force:true})}
+});
+
+test('async bundle verification preserves fail-closed integrity and supports abort',async()=>{
+  const root=makeTempDirectory('kiwi-bundle-verify-async-');
+  try{
+    mkdirSync(join(root,'nested'),{mode:0o700});
+    writeFileSync(join(root,'runtime.mjs'),'export{};');
+    writeFileSync(join(root,'nested','data.json'),'{}');
+    writeFileSync(join(root,'.DS_Store'),'finder');
+    const manifest=new Map([
+      ['runtime.mjs',digest('export{};')],
+      ['nested/data.json',digest('{}')],
+    ]);
+    await verifyFilesAsync(root,manifest);
+    assert.equal(manifest.size,0);
+
+    await assert.rejects(
+      verifyFilesAsync(root,new Map([['runtime.mjs',digest('different')],['nested/data.json',digest('{}')]])),
+      /BUNDLED_RUNTIME_INVALID/,
+    );
+    writeFileSync(join(root,'injected.mjs'),'evil');
+    await assert.rejects(
+      verifyFilesAsync(root,new Map([['runtime.mjs',digest('export{};')],['nested/data.json',digest('{}')]])),
+      /BUNDLED_RUNTIME_INVALID/,
+    );
+    const controller=new AbortController();
+    controller.abort();
+    await assert.rejects(
+      verifyFilesAsync(root,new Map([['runtime.mjs',digest('export{};')]]),'',controller.signal),
+      /PREPARE_CANCELLED/,
+    );
   }finally{rmSync(root,{recursive:true,force:true})}
 });
 

@@ -11,10 +11,10 @@ const root=dirname(fileURLToPath(import.meta.url));
 const raw=JSON.parse(readFileSync(join(root,'..','runtime','mcp-tools-0.12.12.json'),'utf8'));
 const baseline=Array.isArray(raw)?raw:raw.tools;
 const prepared={name:'@harrylabsj/kiwi',latestChecked:true,authorizationProven:false,executionAuthorized:false,sessionDirectory:'/private/tmp/synthetic-prepared'};
-function harness({prepare=async()=>prepared,activate,consentTimeoutMs=50,deferPreparation=false,serverName,collectionQr=false}={}){
+function harness({prepare=async()=>prepared,activate,consentTimeoutMs=50,deferPreparation=false,serverName,collectionQr=false,toolTimeoutMs=30000,searchTimeoutMs=toolTimeoutMs,prepareWaitTimeoutMs=25000}={}){
   const input=new PassThrough(),output=new PassThrough(),messages=[],statuses=[];let buffer='';
   output.on('data',chunk=>{buffer+=chunk.toString();let index;while((index=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,index);buffer=buffer.slice(index+1);if(line)messages.push(JSON.parse(line))}});
-  const server=startProductionMcpServer({input,output,baseline,prepare,deferPreparation,serverName,collectionQr,activate:activate??(async()=>fakeBackend()),onStatus:code=>statuses.push(code),consentTimeoutMs,backendRequestTimeoutMs:50});
+  const server=startProductionMcpServer({input,output,baseline,prepare,deferPreparation,serverName,collectionQr,toolTimeoutMs,searchTimeoutMs,prepareWaitTimeoutMs,activate:activate??(async()=>fakeBackend()),onStatus:code=>statuses.push(code),consentTimeoutMs,backendRequestTimeoutMs:50});
   return {input,messages,statuses,server,async send(message){input.write(JSON.stringify(message)+'\n');await new Promise(resolve=>setImmediate(resolve))}};
 }
 function fakeBackend(){
@@ -256,5 +256,82 @@ test('backend schema diagnostics identify known tools without exposing arbitrary
       assert.equal(result.content[0].text.includes(tool),tool==='kiwi_search');
       assert.equal(h.statuses.includes(`TOOL_SCHEMA_MISMATCH:${tool}`),tool==='kiwi_search');
     } finally {await close(h);}
+  }
+});
+
+test('searchTimeoutMs bounds kiwi_search without breaking the connection or shortening write calls', async () => {
+  assert.throws(() => harness({ toolTimeoutMs: 100, searchTimeoutMs: 101 }), /SERVER_ARGUMENT_INVALID/);
+  assert.throws(() => harness({ toolTimeoutMs: 100, searchTimeoutMs: 0 }), /SERVER_ARGUMENT_INVALID/);
+  const backend = fakeBackend();
+  let reply;
+  const h = harness({
+    serverName: 'kiwi-shopping-buyer',
+    toolTimeoutMs: 500,
+    searchTimeoutMs: 30,
+    activate: async (_prepared, { onMessage }) => {
+      reply = onMessage;
+      return backend;
+    },
+  });
+  try {
+    await initialize(h);
+    await until(h.messages, () => h.server.status === 'ready');
+    await h.send({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'kiwi_search', arguments: { query: 'slow' } } });
+    const searchReply = await until(h.messages, m => m.id === 20);
+    assert.equal(searchReply.result.isError, true);
+    assert.deepEqual(searchReply.result.structuredContent, { status: 'timeout', code: 'KIWI_SEARCH_TIMEOUT', requestSent: true });
+    assert.match(searchReply.result.content[0].text, /Read timed out/);
+    assert.equal(h.server.status, 'ready');
+    assert.equal(backend.calls.some(call => call.method === 'notifications/cancelled'), true);
+
+    await h.send({ jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'kiwi_request_quotes', arguments: { intent: { intent_id: 'i1', intent_type: 'inquiry', items: [{ query: 'cup', quantity: { value: 1, unit: 'piece' } }] }, merchant_ids: [] } } });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const rfqCall = backend.calls.find(call => call.method === 'tools/call' && call.params.name === 'kiwi_request_quotes');
+    assert.ok(rfqCall);
+    assert.equal(h.messages.some(m => m.id === 21), false, 'Write tool must keep full toolTimeoutMs');
+    reply({ jsonrpc: '2.0', id: rfqCall.id, result: { content: [{ type: 'text', text: 'ok' }] } });
+    assert.equal((await until(h.messages, m => m.id === 21)).result.content[0].text, 'ok');
+  } finally {
+    await close(h);
+  }
+});
+
+test('short prepareWaitTimeoutMs returns PREPARATION_IN_PROGRESS without aborting background readiness', async () => {
+  let resolvePrepare;
+  const prep = new Promise(resolve => { resolvePrepare = resolve; });
+  const backend = fakeBackend();
+  let reply;
+  const h = harness({
+    serverName: 'kiwi-shopping-buyer',
+    prepare: () => prep,
+    prepareWaitTimeoutMs: 25,
+    activate: async (_prepared, { onMessage }) => {
+      reply = onMessage;
+      return backend;
+    },
+  });
+  try {
+    await initialize(h);
+    await h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    assert.equal((await until(h.messages, m => m.id === 2)).result.tools.length, 13);
+    await h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'kiwi_search', arguments: { query: 'headphones' } } });
+    const pending = await until(h.messages, m => m.id === 3);
+    assert.equal(pending.result.isError, true);
+    assert.deepEqual(pending.result.structuredContent, {
+      status: 'retryable',
+      code: 'PREPARATION_IN_PROGRESS',
+      requestSent: false,
+    });
+    assert.equal(backend.calls.length, 0);
+
+    resolvePrepare(prepared);
+    await until(h.messages, () => h.server.status === 'ready');
+    await h.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'kiwi_search', arguments: { query: 'headphones' } } });
+    await until(h.messages, () => backend.calls.some(call => call.method === 'tools/call'));
+    const nextCall = backend.calls.find(call => call.method === 'tools/call');
+    reply({ jsonrpc: '2.0', id: nextCall.id, result: { content: [{ type: 'text', text: '{"merchants":[]}' }] } });
+    assert.equal((await until(h.messages, m => m.id === 4)).result.content[0].text, '{"merchants":[]}');
+  } finally {
+    await close(h);
   }
 });

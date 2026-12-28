@@ -5,7 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkEmbeddedExpertRuntime, embeddedExpertLauncher, packageEmbeddedExpert,
-  validateExpertAvatar, validateExpertDisplay, validateExpertToolReferences,
+  validateExpertAvatar, validateExpertDisplay, validateExpertFrontmatter, validateExpertToolReferences,
 } from './package-embedded-expert.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
@@ -16,15 +16,16 @@ for(const f of files)safeFile(bundle,f);
 const meta=JSON.parse(readFileSync(join(bundle,files[0]),'utf8'));
 const mcp=JSON.parse(readFileSync(join(bundle,'.mcp.json'),'utf8'));
 validateExpertDisplay(meta);
+validateExpertFrontmatter(meta, file => readFileSync(safeFile(bundle, file)));
 assert(files.includes(meta.avatar), 'Avatar must be included in the expert ZIP');
 validateExpertAvatar(readFileSync(safeFile(bundle,meta.avatar)));
-assert.equal(meta.version,'1.2.8');assert.equal(meta.dependencies.mcpServers,'./.mcp.json');assert(!meta.dependencies.connectors?.length);
+assert.equal(meta.version,'1.2.9');assert.equal(meta.dependencies.mcpServers,'./.mcp.json');assert(!meta.dependencies.connectors?.length);
 assert.deepEqual(Object.keys(mcp.mcpServers),['kiwi-shopping-buyer']);
-const server=mcp.mcpServers['kiwi-shopping-buyer'];assert.equal(server.type,'stdio');assert.equal(server.command,'node');assert.deepEqual(server.args,[embeddedExpertLauncher,'kiwi-shopping-buyer']);assert.equal(server['x-workbuddy'].auth.type,'none');
+const server=mcp.mcpServers['kiwi-shopping-buyer'];assert.equal(server.type,'stdio');assert.equal(server.command,'node');assert.deepEqual(server.args,[embeddedExpertLauncher,'kiwi-shopping-buyer']);assert.deepEqual(server.runtime,{type:'node',version:'22'});assert.equal(server.timeout,30_000);assert.deepEqual(server.env,{LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8'});assert.equal(server['x-workbuddy'].auth.type,'none');
 checkEmbeddedExpertRuntime();
 const instructions=files.filter(file=>file.endsWith('.md')).map(file=>readFileSync(join(bundle,file),'utf8')).join('\n');
 validateExpertToolReferences(instructions,['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate','kiwi_request_collection_qr']);
-assert(instructions.includes('kiwi-shopping-buyer'));assert(!instructions.includes('`kiwi-sourcing` 连接器'));assert(!instructions.includes('scripts/kiwi-tool.mjs'));
+assert(instructions.includes('kiwi-shopping-buyer'));assert(!instructions.includes('`kiwi-sourcing` 连接器'));assert(!instructions.includes('scripts/kiwi-tool.mjs'));assert(!instructions.includes('先 Kiwi，后其他平台'));
 console.log(`Validated ${meta.profession.zh} v${meta.version}: built-in MCP and embedded runtime.`);
 const args=process.argv.slice(2);if(args.length===1&&args[0]==='--check')process.exit(0);
 assert(args.length===2&&args[0]==='--out','Usage: node package-ecommerce-expert.mjs --check | --out /absolute/path.zip');

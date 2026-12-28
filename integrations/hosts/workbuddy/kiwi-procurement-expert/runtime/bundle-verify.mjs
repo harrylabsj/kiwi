@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Host and OS metadata is not executable input. Finder, iCloud and backup
@@ -26,5 +27,37 @@ export function verifyFiles(directory, manifest, relative = '') {
     } else {
       throw new Error('BUNDLED_RUNTIME_INVALID');
     }
+  }
+}
+
+export async function verifyFilesAsync(directory, manifest, relative = '', signal) {
+  if (signal?.aborted) throw new Error('PREPARE_CANCELLED');
+  const entries = await readdir(directory, { withFileTypes: true });
+  const pendingFiles = [];
+  for (const entry of entries) {
+    if (signal?.aborted) throw new Error('PREPARE_CANCELLED');
+    const file = join(directory, entry.name);
+    const key = relative ? `${relative}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      await verifyFilesAsync(file, manifest, key, signal);
+    } else if (entry.isFile() && manifest.has(key)) {
+      const expected = manifest.get(key);
+      manifest.delete(key);
+      pendingFiles.push({ file, expected });
+    } else if (entry.isFile() && isHostMetadata(entry.name)) {
+      continue;
+    } else {
+      throw new Error('BUNDLED_RUNTIME_INVALID');
+    }
+  }
+  const batchSize = 16;
+  for (let i = 0; i < pendingFiles.length; i += batchSize) {
+    if (signal?.aborted) throw new Error('PREPARE_CANCELLED');
+    const batch = pendingFiles.slice(i, i + batchSize);
+    await Promise.all(batch.map(async ({ file, expected }) => {
+      const content = await readFile(file);
+      const digest = createHash('sha256').update(content).digest('hex');
+      if (digest !== expected) throw new Error('BUNDLED_RUNTIME_INVALID');
+    }));
   }
 }

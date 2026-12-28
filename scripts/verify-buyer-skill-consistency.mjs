@@ -100,20 +100,85 @@ const PENDING_FILES = [
 /**
  * 严格顺序副本：先完成并展示 Kiwi Network，再检索其他平台。
  *
- * 该顺序目前只用于 WorkBuddy 网上购物助手（1.3.0 起）；主仓 `skills/kiwi-buyer/`
- * 与采购专家仍允许「同轮并行」。两份副本必须逐字保留顺序标记，避免只改一份时
- * 静默退回并行语义（token 校验看不出顺序差异）。
+ * 该顺序只保留给独立 WorkBuddy 技能 `online-shopping-assistant`（走随包 CLI
+ * `scripts/kiwi-tool.mjs`）；网购助手专家 `haina-ecommerce-expert` 走内置
+ * `kiwi-shopping-buyer` MCP，改为「后台并行、不阻塞首答」，单独在下方的
+ * `PARALLEL_NONBLOCKING_FILES` 中做双向断言。
  */
 const SEQUENTIAL_ORDER_FILES = [
   "integrations/hosts/workbuddy/online-shopping-assistant/SKILL.md",
-  "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/SKILL.md",
 ];
 
-/** 顺序标记与并行措辞；两份副本必须命中前者、不得命中后者。 */
+/** 顺序标记与并行措辞；独立技能副本必须命中前者、不得命中后者。 */
 const SEQUENTIAL_ORDER_MARKERS = {
   require: ["先 Kiwi，后其他平台"],
   forbid: ["或同轮并行"],
 };
+
+/**
+ * 网购助手专家（haina-ecommerce-expert）的并行与不阻塞首轮断言：
+ * - 开放选购改为 Kiwi 后台与其他平台并行；
+ * - 准备中（PREPARATION_IN_PROGRESS）、慢、超时不等不轮询阻塞首答；
+ * - 命中时单独列 Kiwi 栏并标注来源状态；
+ * - 批量/本地/定制/议价任一场景主动推荐 Kiwi 询价，且绝不自动发送；
+ * - 禁止回退到旧的阻塞式「先 Kiwi，后其他平台」口径。
+ */
+const PARALLEL_NONBLOCKING_FILES = [
+  {
+    path: "integrations/hosts/workbuddy/haina-ecommerce-expert/agents/haina-ecommerce-expert.md",
+    require: [
+      "kiwi-shopping-buyer",
+      "并行",
+      "PREPARATION_IN_PROGRESS",
+      "不要等待、不要轮询重试、不要阻塞首轮答复",
+      "单独列出 Kiwi Network 栏",
+      "批量",
+      "本地",
+      "定制",
+      "议价",
+      "绝不自动发送",
+    ],
+    forbid: ["先 Kiwi，后其他平台", "展示 Kiwi 结果后再", "单品和批量都先用"],
+  },
+  {
+    path: "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/SKILL.md",
+    require: [
+      "后台并行",
+      "PREPARATION_IN_PROGRESS",
+      "不阻塞首答",
+      "单独列",
+      "批量",
+      "本地",
+      "定制",
+      "议价",
+      "绝不自动发送",
+    ],
+    forbid: ["先 Kiwi，后其他平台", "展示 Kiwi 结果后再", "展示 Kiwi Network 结果后再", "不在 Kiwi 之前给出平台结论"],
+  },
+  {
+    path: "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/references/output-format.md",
+    require: [
+      "单独列",
+      "PREPARATION_IN_PROGRESS",
+      "批量",
+      "本地",
+      "定制",
+      "议价",
+      "不自动发送",
+    ],
+    forbid: ["顺序固定为 Kiwi Network 在前、互联网电商在后"],
+  },
+  {
+    path: "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/references/platform-research.md",
+    require: [
+      "并行检索",
+      "PREPARATION_IN_PROGRESS",
+      "KIWI_SEARCH_TIMEOUT",
+      "不等待、不轮询阻塞首轮答复",
+    ],
+    forbid: ["先 Kiwi，后其他平台"],
+  },
+];
 
 /**
  * 询价 reference 的入口必须与所在包的实际形态一致：
@@ -214,6 +279,20 @@ for (const relative of SEQUENTIAL_ORDER_FILES) {
   }
 }
 
+for (const entry of PARALLEL_NONBLOCKING_FILES) {
+  if (!existsSync(path.join(root, entry.path))) {
+    fail(`${entry.path} 不存在`);
+    continue;
+  }
+  const text = read(entry.path);
+  for (const token of entry.require) {
+    if (!text.includes(token)) fail(`${entry.path} 缺少并行/不阻塞语义标记：${token}`);
+  }
+  for (const token of entry.forbid) {
+    if (text.includes(token)) fail(`${entry.path} 残留旧阻塞顺序表述：${token}`);
+  }
+}
+
 for (const entry of REFERENCE_ENTRY_FILES) {
   if (!existsSync(path.join(root, entry.path))) {
     fail(`${entry.path} 不存在`);
@@ -269,5 +348,7 @@ if (failures.length > 0) {
 console.log(
   `buyer-skill consistency OK: ${DUAL_SOURCE_FILES.length} 个双来源副本 + ` +
     `${BOUNDARY_FILES.length} 个边界副本 + ${PENDING_FILES.length} 个未支持副本 + ` +
-    `${SEQUENTIAL_ORDER_FILES.length} 个严格顺序副本 + ${REFERENCE_ENTRY_FILES.length} 个 reference 入口`,
+    `${SEQUENTIAL_ORDER_FILES.length} 个严格顺序副本 + ` +
+    `${PARALLEL_NONBLOCKING_FILES.length} 个专家并行不阻塞文件 + ` +
+    `${REFERENCE_ENTRY_FILES.length} 个 reference 入口`,
 );

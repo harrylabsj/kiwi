@@ -1,7 +1,7 @@
 {
   "name": "haina-ecommerce-expert",
-  "version": "1.2.8",
-  "description": "Compare supplied links or screenshots, research a specified marketplace, or discover Kiwi merchants first for open-ended shopping. Request quotes and negotiate within the buyer’s mandate.",
+  "version": "1.2.9",
+  "description": "Compare supplied links or screenshots, research a specified marketplace, or search Kiwi in parallel with other platforms for open-ended shopping without blocking the first answer. Recommend Kiwi inquiries for bulk, local, custom, or negotiated purchases, and contact merchants only within the buyer’s explicit mandate.",
   "author": {
     "name": "harrylabsj",
     "email": "1711496337@qq.com"
@@ -31,8 +31,8 @@
     "en": "Online Shopping Assistant"
   },
   "displayDescription": {
-    "zh": "按指定平台或给定材料核对规格和价格，开放选购先查 Kiwi 商家，并在授权范围内询价与磋商。",
-    "en": "Compare supplied materials or a specified marketplace. For open-ended shopping, discover Kiwi merchants first and negotiate within the buyer’s mandate."
+    "zh": "按给定材料或指定平台核对规格与价格，开放选购并行查 Kiwi 与各平台，授权后询价磋商。",
+    "en": "Compare supplied materials or a specified marketplace. For open-ended shopping, search Kiwi in parallel with other platforms without blocking, and negotiate only with explicit authorization."
   },
   "avatar": "avatars/expert.png",
   "categoryId": "07-SalesCommerce",

@@ -188,7 +188,11 @@ await test('P2-2 · late search response after cancel or timeout cannot affect n
     try {
       const old=await host.call(2);
       if(cancel) host.send('notifications/cancelled',{requestId:2});
-      else assert.match((await host.response(2)).result.content[0].text,/Read timed out/);
+      else {
+        const timedOut = (await host.response(2)).result;
+        assert.match(timedOut.content[0].text,/Read timed out/);
+        assert.deepEqual(timedOut.structuredContent,{status:'timeout',code:'KIWI_SEARCH_TIMEOUT',requestSent:true});
+      }
       const next=await host.call(3);
       host.reply(old,{content:[{type:'text',text:'late'}]});
       host.reply(next,{content:[{type:'text',text:'new'}]});

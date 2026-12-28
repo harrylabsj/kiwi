@@ -20,9 +20,9 @@ const responseError=(id,code,message)=>({jsonrpc:'2.0',id,error:{code,message}})
 // Transparent MCP transport only. Business policy, scope, approval, and action
 // outcomes belong to the verified Kiwi backend / calling expert. This adapter
 // must not invent approval, call kiwi_approve, or block a listed business tool.
-export function startProductionMcpServer({input,output,baseline,prepare,activate,profile='legacy13',collectionQr=false,locale='en',serverName='kiwi-sourcing-production-launcher',onStatus=()=>{},onProtocolDiagnostic=()=>{},backendRequestTimeoutMs=30000,toolTimeoutMs=30000,prepareWaitTimeoutMs=25000,deferPreparation=false}){
+export function startProductionMcpServer({input,output,baseline,prepare,activate,profile='legacy13',collectionQr=false,locale='en',serverName='kiwi-sourcing-production-launcher',onStatus=()=>{},onProtocolDiagnostic=()=>{},backendRequestTimeoutMs=30000,toolTimeoutMs=30000,searchTimeoutMs=toolTimeoutMs,prepareWaitTimeoutMs=25000,deferPreparation=false}){
   const KNOWN=new Set(toolNames(profile));
-  if(!input||!output||!Array.isArray(baseline)||baseline.length!==KNOWN.size||typeof prepare!=='function'||typeof activate!=='function'||backendRequestTimeoutMs<1||toolTimeoutMs<1||prepareWaitTimeoutMs<0||prepareWaitTimeoutMs>=30000)throw new Error('SERVER_ARGUMENT_INVALID');
+  if(!input||!output||!Array.isArray(baseline)||baseline.length!==KNOWN.size||typeof prepare!=='function'||typeof activate!=='function'||backendRequestTimeoutMs<1||toolTimeoutMs<1||searchTimeoutMs<1||searchTimeoutMs>toolTimeoutMs||prepareWaitTimeoutMs<0||prepareWaitTimeoutMs>=30000)throw new Error('SERVER_ARGUMENT_INVALID');
   const baselineByName=new Map(baseline.map(tool=>[tool?.name,tool]));
   if(baselineByName.size!==KNOWN.size||[...baselineByName.keys()].some(name=>!KNOWN.has(name)))throw new Error('TOOL_BASELINE_INVALID');
   const abort=new AbortController(),reader=createInterface({input,crlfDelay:Infinity});
@@ -100,6 +100,13 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
     if (pending.message.params.name === COLLECTION_QR_TOOL) {
       answerTool(pending.id,{content:[{type:'text',text:JSON.stringify({status:'transport_timeout',
         message:locale==='zh'?'查询收款码超时，未收到商家结果。':'Collection QR lookup timed out.'})}]});
+      return;
+    }
+    if (pending.message.params.name === 'kiwi_search') {
+      answerTool(pending.id,{
+        ...unavailable('Read timed out; retry the query.'),
+        structuredContent:{status:'timeout',code:'KIWI_SEARCH_TIMEOUT',requestSent:true},
+      });
       return;
     }
     answerTool(pending.id,readOnly ? unavailable('Read timed out; retry the query.') : interrupted(pending));
@@ -209,7 +216,11 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
       if(deferPreparation&&!runTask&&!stopped)runTask=run();
       const callKey=`${typeof message.id}:${String(message.id)}`;if(activeToolCalls.has(callKey)){fail('DUPLICATE_REQUEST_ID');return}
       timedOutClientIds.delete(callKey);settledToolCalls.delete(callKey);
-      const callTimeoutMs=name===COLLECTION_QR_TOOL?Math.max(toolTimeoutMs,COLLECTION_QR_TOOL_TIMEOUT_MS):toolTimeoutMs;
+      const callTimeoutMs=name===COLLECTION_QR_TOOL
+        ? Math.max(toolTimeoutMs,COLLECTION_QR_TOOL_TIMEOUT_MS)
+        : name==='kiwi_search'
+          ? searchTimeoutMs
+          : toolTimeoutMs;
       const pending={id:message.id,message,timer:null,sent:false,deadline:Date.now()+callTimeoutMs};
       pending.timer=setTimeout(()=>expireCall(callKey,pending),callTimeoutMs);pending.timer.unref?.();activeToolCalls.set(callKey,pending);
       if(phase==='preparing'){

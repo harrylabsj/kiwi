@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startVerifiedBackend } from './backend-client.mjs';
-import { verifyFiles } from './bundle-verify.mjs';
+import { verifyFilesAsync } from './bundle-verify.mjs';
 import { expertDataDirectory, procurementDataDirectory } from './expert-data.mjs';
 import { prepareInstanceData } from './instance-store.mjs';
 import { startProductionMcpServer } from './mcp-production-server.mjs';
@@ -10,6 +11,12 @@ import { checkToolContract, enableQuoteHistory, enableTargetedNegotiation } from
 
 const sourceRoot = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '');
 const sessionDirectory = join(sourceRoot, 'buyer');
+// Shopping assistant runs Kiwi in parallel with other platforms on turn 1.
+// Bound preparation-wait and search budgets so slow startup or catalog latency
+// returns cleanly without blocking the first reply, while keeping full budgets
+// and confirmation guarantees for authorized RFQ/negotiation calls.
+const SHOPPING_PREPARE_WAIT_TIMEOUT_MS = 2_500;
+const SHOPPING_SEARCH_TIMEOUT_MS = 8_000;
 const startupHoldCodes = new Set([
   'EXPERT_DATA_UNAVAILABLE', 'INSTANCE_DATA_NOT_PRIVATE', 'INSTANCE_DATA_UNAVAILABLE',
   'INSTANCE_STATE_CONFLICT', 'INSTANCE_STATE_CORRUPT', 'INSTANCE_STATE_INCOMPLETE',
@@ -32,9 +39,10 @@ async function main() {
   }
   if (!company && serverName === 'kiwi-company-procurement-buyer') throw new Error('TOOL_BASELINE_INVALID');
   const profile = config?.profile ?? 'legacy13';
+  const shopping = !company && serverName === 'kiwi-shopping-buyer';
   // Fixed WorkBuddy asset IDs, independent of versioned MCP names and buyer identity.
   const buyerEntry = company ? 'oe_0b4f87f262be3fc6'
-    : serverName === 'kiwi-shopping-buyer' ? 'oe_6038d999d6308c6b'
+    : shopping ? 'oe_6038d999d6308c6b'
     : /^kiwi-procurement-buyer(?:-\d+-\d+-\d+)?$/.test(serverName) ? 'oe_37aed7f0a679e6d4'
     : undefined;
   // These two bundle profiles own different persistent namespaces. The MCP
@@ -83,16 +91,24 @@ async function main() {
     collectionQr: true,
     locale,
     serverName,
+    ...(shopping ? {
+      prepareWaitTimeoutMs: SHOPPING_PREPARE_WAIT_TIMEOUT_MS,
+      searchTimeoutMs: SHOPPING_SEARCH_TIMEOUT_MS,
+    } : {}),
     onStatus: code => process.stderr.write(`KIWI_STATUS:${code}\n`),
-    prepare: async () => {
-      const manifest = new Map(Object.entries(JSON.parse(readFileSync(join(sourceRoot, 'buyer-files.json'), 'utf8'))));
+    prepare: async ({ signal } = {}) => {
+      // Yield once so initialize / tools/list frames are answered immediately
+      // while full SHA-256 verification completes before spawning the backend.
+      await new Promise(resolve => setImmediate(resolve));
+      if (signal?.aborted) throw new Error('PREPARE_CANCELLED');
+      const manifest = new Map(Object.entries(JSON.parse(await readFile(join(sourceRoot, 'buyer-files.json'), 'utf8'))));
       // All executable and data files come from the submitted expert ZIP.
       // Verify the complete tree before allowing a child process to use it.
-      const entries = readdirSync(sourceRoot, { withFileTypes: true });
+      const entries = await readdir(sourceRoot, { withFileTypes: true });
       if (!entries.some(entry => entry.name === 'buyer' && entry.isDirectory())) {
         throw new Error('BUNDLED_RUNTIME_INVALID');
       }
-      verifyFiles(sessionDirectory, manifest);
+      await verifyFilesAsync(sessionDirectory, manifest, '', signal);
       if (manifest.size) throw new Error('BUNDLED_RUNTIME_INVALID');
       return sessionDirectory;
     },
