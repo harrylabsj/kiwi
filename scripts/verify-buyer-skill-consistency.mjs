@@ -127,6 +127,8 @@ const PARALLEL_NONBLOCKING_FILES = [
   {
     path: "integrations/hosts/workbuddy/haina-ecommerce-expert/agents/haina-ecommerce-expert.md",
     require: [
+      "直接用 `Read` 读取 `skills/online-shopping-assistant/SKILL.md`",
+      "禁止先调用 `Skill` 工具按注册名加载",
       "kiwi-shopping-buyer",
       "并行",
       "PREPARATION_IN_PROGRESS",
@@ -199,7 +201,33 @@ const REFERENCE_ENTRY_FILES = [
   },
 ];
 
+/**
+ * 网购助手（专家 prompt、内嵌技能/references 与独立技能同步副本）共享的
+ * `kiwi_search` 查询词规范：只传核心品类/型号，保留型号数字，不带预算或价格区间，
+ * 预算用于后续筛选核价。
+ */
+const SHOPPING_SEARCH_QUERY_FILES = [
+  "integrations/hosts/workbuddy/haina-ecommerce-expert/agents/haina-ecommerce-expert.md",
+  "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/SKILL.md",
+  "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/references/platform-research.md",
+  "integrations/hosts/workbuddy/haina-ecommerce-expert/skills/online-shopping-assistant/references/kiwi-inquiry-and-negotiation.md",
+  "integrations/hosts/workbuddy/online-shopping-assistant/SKILL.md",
+  "integrations/hosts/workbuddy/online-shopping-assistant/references/platform-research.md",
+  "integrations/hosts/workbuddy/online-shopping-assistant/references/kiwi-inquiry-and-negotiation.md",
+];
+
+const SHOPPING_SEARCH_QUERY_TOKENS = [
+  "kiwi_search",
+  "核心品类",
+  "保留型号数字",
+  "不带预算或价格区间",
+  "蓝牙耳机 800元以内",
+  "蓝牙耳机",
+  "后续筛选核价",
+];
+
 const REFERENCE_SHARED_TOKENS = [
+  '保留型号数字，不带预算或价格区间',
   '`constraints.budget` 与 `constraints.target_unit_price` 都用 money 对象',
   '{"currency":"CNY","amount_minor":20000}',
   '裸数字会被冻结契约拒绝',
@@ -293,6 +321,17 @@ for (const entry of PARALLEL_NONBLOCKING_FILES) {
   }
 }
 
+for (const relative of SHOPPING_SEARCH_QUERY_FILES) {
+  if (!existsSync(path.join(root, relative))) {
+    fail(`${relative} 不存在`);
+    continue;
+  }
+  const text = read(relative);
+  for (const token of SHOPPING_SEARCH_QUERY_TOKENS) {
+    if (!text.includes(token)) fail(`${relative} 缺少 kiwi_search 查询词规范标记：${token}`);
+  }
+}
+
 for (const entry of REFERENCE_ENTRY_FILES) {
   if (!existsSync(path.join(root, entry.path))) {
     fail(`${entry.path} 不存在`);
@@ -350,5 +389,6 @@ console.log(
     `${BOUNDARY_FILES.length} 个边界副本 + ${PENDING_FILES.length} 个未支持副本 + ` +
     `${SEQUENTIAL_ORDER_FILES.length} 个严格顺序副本 + ` +
     `${PARALLEL_NONBLOCKING_FILES.length} 个专家并行不阻塞文件 + ` +
+    `${SHOPPING_SEARCH_QUERY_FILES.length} 个网购查询词规范文件 + ` +
     `${REFERENCE_ENTRY_FILES.length} 个 reference 入口`,
 );

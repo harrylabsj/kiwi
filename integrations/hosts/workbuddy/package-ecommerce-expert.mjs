@@ -23,9 +23,12 @@ assert.equal(meta.version,'1.2.9');assert.equal(meta.dependencies.mcpServers,'./
 assert.deepEqual(Object.keys(mcp.mcpServers),['kiwi-shopping-buyer']);
 const server=mcp.mcpServers['kiwi-shopping-buyer'];assert.equal(server.type,'stdio');assert.equal(server.command,'node');assert.deepEqual(server.args,[embeddedExpertLauncher,'kiwi-shopping-buyer']);assert.deepEqual(server.runtime,{type:'node',version:'22'});assert.equal(server.timeout,30_000);assert.deepEqual(server.env,{LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8'});assert.equal(server['x-workbuddy'].auth.type,'none');
 checkEmbeddedExpertRuntime();
+const agentPrompt=readFileSync(join(bundle,'agents/haina-ecommerce-expert.md'),'utf8');
+assert(agentPrompt.includes('直接用 `Read` 读取 `skills/online-shopping-assistant/SKILL.md`'));
+assert(agentPrompt.includes('禁止先调用 `Skill` 工具按注册名加载'));
 const instructions=files.filter(file=>file.endsWith('.md')).map(file=>readFileSync(join(bundle,file),'utf8')).join('\n');
 validateExpertToolReferences(instructions,['kiwi_search','kiwi_request_quotes','kiwi_get_task','kiwi_negotiate','kiwi_request_collection_qr']);
-assert(instructions.includes('kiwi-shopping-buyer'));assert(!instructions.includes('`kiwi-sourcing` 连接器'));assert(!instructions.includes('scripts/kiwi-tool.mjs'));assert(!instructions.includes('先 Kiwi，后其他平台'));
+assert(instructions.includes('kiwi-shopping-buyer'));assert(instructions.includes('保留型号数字'));assert(instructions.includes('不带预算或价格区间'));assert(!instructions.includes('`kiwi-sourcing` 连接器'));assert(!instructions.includes('scripts/kiwi-tool.mjs'));assert(!instructions.includes('先 Kiwi，后其他平台'));
 console.log(`Validated ${meta.profession.zh} v${meta.version}: built-in MCP and embedded runtime.`);
 const args=process.argv.slice(2);if(args.length===1&&args[0]==='--check')process.exit(0);
 assert(args.length===2&&args[0]==='--out','Usage: node package-ecommerce-expert.mjs --check | --out /absolute/path.zip');
