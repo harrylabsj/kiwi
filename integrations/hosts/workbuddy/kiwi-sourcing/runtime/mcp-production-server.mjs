@@ -105,7 +105,7 @@ export function startProductionMcpServer({input,output,baseline,prepare,activate
     if (pending.message.params.name === 'kiwi_search') {
       answerTool(pending.id,{
         ...unavailable('Read timed out; retry the query.'),
-        structuredContent:{status:'timeout',code:'KIWI_SEARCH_TIMEOUT',requestSent:true},
+        structuredContent:{status:'timeout',code:'KIWI_SEARCH_TIMEOUT'},
       });
       return;
     }

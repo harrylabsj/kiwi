@@ -191,7 +191,8 @@ await test('P2-2 · late search response after cancel or timeout cannot affect n
       else {
         const timedOut = (await host.response(2)).result;
         assert.match(timedOut.content[0].text,/Read timed out/);
-        assert.deepEqual(timedOut.structuredContent,{status:'timeout',code:'KIWI_SEARCH_TIMEOUT',requestSent:true});
+        assert.deepEqual(timedOut.structuredContent,{status:'timeout',code:'KIWI_SEARCH_TIMEOUT'});
+        assert.equal(Object.hasOwn(timedOut.structuredContent,'requestSent'),false);
       }
       const next=await host.call(3);
       host.reply(old,{content:[{type:'text',text:'late'}]});

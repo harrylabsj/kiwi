@@ -279,7 +279,8 @@ test('searchTimeoutMs bounds kiwi_search without breaking the connection or shor
     await h.send({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'kiwi_search', arguments: { query: 'slow' } } });
     const searchReply = await until(h.messages, m => m.id === 20);
     assert.equal(searchReply.result.isError, true);
-    assert.deepEqual(searchReply.result.structuredContent, { status: 'timeout', code: 'KIWI_SEARCH_TIMEOUT', requestSent: true });
+    assert.deepEqual(searchReply.result.structuredContent, { status: 'timeout', code: 'KIWI_SEARCH_TIMEOUT' });
+    assert.equal(Object.hasOwn(searchReply.result.structuredContent, 'requestSent'), false);
     assert.match(searchReply.result.content[0].text, /Read timed out/);
     assert.equal(h.server.status, 'ready');
     assert.equal(backend.calls.some(call => call.method === 'notifications/cancelled'), true);
@@ -291,6 +292,50 @@ test('searchTimeoutMs bounds kiwi_search without breaking the connection or shor
     assert.equal(h.messages.some(m => m.id === 21), false, 'Write tool must keep full toolTimeoutMs');
     reply({ jsonrpc: '2.0', id: rfqCall.id, result: { content: [{ type: 'text', text: 'ok' }] } });
     assert.equal((await until(h.messages, m => m.id === 21)).result.content[0].text, 'ok');
+  } finally {
+    await close(h);
+  }
+});
+
+test('write tool semantics stay unchanged on preparation pending and dispatched timeout', async () => {
+  let resolvePrepare;
+  const prep = new Promise(resolve => { resolvePrepare = resolve; });
+  const backend = fakeBackend();
+  const h = harness({
+    serverName: 'kiwi-shopping-buyer',
+    prepare: () => prep,
+    toolTimeoutMs: 40,
+    searchTimeoutMs: 20,
+    activate: async () => backend,
+  });
+  try {
+    await initialize(h);
+    const rfqArgs = {
+      intent: { intent_id: 'i2', intent_type: 'inquiry', items: [{ query: 'cup', quantity: { value: 1, unit: 'piece' } }] },
+      merchant_ids: ['merchant-a'],
+      idempotency_key: 'rfq-idem-1',
+    };
+    await h.send({ jsonrpc: '2.0', id: 30, method: 'tools/call', params: { name: 'kiwi_request_quotes', arguments: rfqArgs } });
+    const pendingReply = await until(h.messages, m => m.id === 30);
+    assert.equal(pendingReply.result.isError, true);
+    assert.deepEqual(pendingReply.result.structuredContent, {
+      status: 'retryable',
+      code: 'PREPARATION_IN_PROGRESS',
+      requestSent: false,
+    });
+    assert.equal(backend.calls.length, 0);
+
+    resolvePrepare(prepared);
+    await until(h.messages, () => h.server.status === 'ready');
+    await h.send({ jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'kiwi_request_quotes', arguments: rfqArgs } });
+    const timeoutReply = await until(h.messages, m => m.id === 31);
+    assert.equal(timeoutReply.result.isError, true);
+    assert.deepEqual(timeoutReply.result.structuredContent, {
+      code: 'OUTCOME_UNKNOWN',
+      idempotency_key: 'rfq-idem-1',
+    });
+    assert.equal(Object.hasOwn(timeoutReply.result.structuredContent, 'requestSent'), false);
+    assert.deepEqual(await h.server.done, { status: 'failed', code: 'TOOL_OUTCOME_UNCERTAIN' });
   } finally {
     await close(h);
   }
