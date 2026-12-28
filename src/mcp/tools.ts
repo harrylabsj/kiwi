@@ -33,6 +33,7 @@ import { KiwiBuyerService } from "../buyer-core/service.js";
 import { DESTINATION_TYPES } from "../handoff/destination.js";
 import { describeAlipayQrFailure } from "../handoff/alipay-qr-request.js";
 import { tr } from "../i18n.js";
+import { searchProducts } from "./search-query.js";
 
 function counterTarget(value: unknown): { currency: string; amount_minor: number } | undefined {
   if (value === undefined) return undefined;
@@ -123,10 +124,11 @@ export function buildKiwiTools(service: KiwiBuyerService, profile: BuyerToolProf
       },
       async handle(args) {
         try {
-          const result = await service.search({
-            query: requiredString(args, "query"),
-            category: args.category === undefined ? undefined : String(args.category),
-          });
+          const result = await searchProducts(
+            service,
+            requiredString(args, "query"),
+            args.category === undefined ? undefined : String(args.category),
+          );
           // 旧字段 merchants/note 原样保留（已发布宿主在用）；
           // network_search 为增量字段：本次 Network 查询的结构化状态。
           return ok(

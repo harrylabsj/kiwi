@@ -589,6 +589,100 @@ describe("KiwiBuyerService.search：汇总与兼容口径", () => {
   });
 });
 
+describe("kiwi_search 商品词与品类回退", () => {
+  function searchTool(fetchImpl: typeof fetch, timeoutMs?: number) {
+    return buildKiwiTools(makeService(makeIndex(fetchImpl, timeoutMs))).find(tool => tool.name === "kiwi_search")!;
+  }
+
+  it.each([
+    ["蓝牙耳机 800元以内", "蓝牙耳机"],
+    ["预算：￥1,500 到 2,000 元的 WH-1000XM5", "WH-1000XM5"],
+    ["iPhone 15 Pro 256GB，价格区间 5000～6500 元", "iPhone 15 Pro 256GB"],
+    ["iPhone 15 预算 5000 元左右", "iPhone 15"],
+    ["价格在 300 到 800 元之间的耳机", "耳机"],
+    ["蓝牙耳机 800元预算", "蓝牙耳机"],
+    ["索尼 24-70mm F2.8（不超过 12000）", "索尼 24-70mm F2.8"],
+    ["保温杯500ml 80元-120元", "保温杯500ml"],
+    ["蓝牙耳机 500-800", "蓝牙耳机"],
+    ["耳机 1k-2k", "耳机"],
+    ["iPhone 15 ￥ 6000", "iPhone 15"],
+    ["AirPods Pro 2 under $199.99", "AirPods Pro 2"],
+    ["ThinkPad X1 Carbon 2026 32GB", "ThinkPad X1 Carbon 2026 32GB"],
+    ["USB-C 65W 100-240V", "USB-C 65W 100-240V"],
+    ["索尼 70-200 mm 镜头", "索尼 70-200 mm 镜头"],
+    ["显示器 100-240 V 1000元以下", "显示器 100-240 V"],
+    ["2025-2026 学年日历", "2025-2026 学年日历"],
+    ["21112256322", "21112256322"],
+  ])("三路检索都清洗预算且保留型号：%s", async (query, expected) => {
+    const terms: (string | null)[] = [];
+    const result = await searchTool(async input => {
+      terms.push(new URL(String(input)).searchParams.get("q"));
+      return Response.json(EMPTY);
+    }).handle({ query });
+    expect(result.isError).toBeUndefined();
+    expect(terms).toEqual([expected, expected, expected]);
+  });
+
+  it.each(["hit", "miss", "partial", "fallback error", "fallback miss"])("%s", async scenario => {
+    const calls: [string | null, string | null][] = [];
+    const tool = searchTool(async (input, init) => {
+      const url = new URL(String(input));
+      const q = url.searchParams.get("q");
+      if (url.pathname.endsWith("/listings/search")) calls.push([q, url.searchParams.get("category")]);
+      if (scenario === "fallback error" && q === "耳机") return new Response("{}", { status: 503 });
+      const hit = scenario === "hit" || (scenario === "miss" && q === "耳机");
+      return stubCatalog({
+        agents: { body: hit ? { results: [AGENT_V1], next_cursor: null } : EMPTY },
+        listings: { body: EMPTY },
+        publications: scenario === "partial" ? { status: 503 } : { body: EMPTY },
+      })(input, init);
+    });
+    const result = await tool.handle({ query: "降噪耳机 预算800元", category: " 耳机 " });
+    const body = JSON.parse(result.content[0]!.text);
+    const first = ["降噪耳机", "耳机"];
+    if (scenario === "hit" || scenario === "partial") {
+      expect(calls).toEqual([first]);
+      expect(body.network_search.status).toBe(scenario === "hit" ? "completed" : "partial");
+    } else {
+      expect(calls).toEqual([first, ["耳机", null]]);
+      expect(body.note).toMatch(/品类|category/i);
+      expect(body.network_search.notes.join("；")).toEqual(body.note);
+      expect(body.network_search.status).toBe(scenario === "fallback error" ? "error" : "completed");
+    }
+    const hit = scenario === "hit" || scenario === "miss";
+    expect(body.merchants).toHaveLength(hit ? 1 : 0);
+    expect(body.network_search.result_state).toBe(hit ? "has_candidates" :
+      scenario === "fallback miss" ? "no_match" : "undetermined");
+  });
+
+  it.each(["timeout", "error"])("目录 %s 时不按品类重试", async status => {
+    const route = status === "timeout" ? { hang: true } : { status: 503 };
+    const catalog = stubCatalog({ agents: route, listings: route, publications: route });
+    const queries: (string | null)[] = [];
+    const result = await searchTool(async (input, init) => {
+      queries.push(new URL(String(input)).searchParams.get("q"));
+      return catalog(input, init);
+    }, 50).handle({ query: "降噪耳机 预算800元", category: "耳机" });
+    expect(queries).toEqual(Array(3).fill("降噪耳机"));
+    expect(JSON.parse(result.content[0]!.text).network_search).toMatchObject({
+      status, result_state: "undetermined",
+    });
+  });
+
+  it("只有预算时使用品类，缺少品类时不发空查询，也不重复搜索相同品类", async () => {
+    const queries: (string | null)[] = [];
+    const tool = searchTool(async input => {
+      queries.push(new URL(String(input)).searchParams.get("q"));
+      return Response.json(EMPTY);
+    });
+    expect((await tool.handle({ query: "预算 800 元以内" })).isError).toBe(true);
+    expect(queries).toEqual([]);
+    await tool.handle({ query: "预算 800 元以内", category: "耳机" });
+    await tool.handle({ query: "耳机 800元以内", category: "耳机" });
+    expect(queries).toEqual(Array(6).fill("耳机"));
+  });
+});
+
 describe("discovery with typographic apostrophes", () => {
   const exact = "Women’s Desk Folder";
   const alternate = "Women's Desk Folder";

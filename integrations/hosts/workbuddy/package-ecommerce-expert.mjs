@@ -19,7 +19,7 @@ validateExpertDisplay(meta);
 validateExpertFrontmatter(meta, file => readFileSync(safeFile(bundle, file)));
 assert(files.includes(meta.avatar), 'Avatar must be included in the expert ZIP');
 validateExpertAvatar(readFileSync(safeFile(bundle,meta.avatar)));
-assert.equal(meta.version,'1.2.9');assert.equal(meta.dependencies.mcpServers,'./.mcp.json');assert(!meta.dependencies.connectors?.length);
+assert.equal(meta.version,'1.2.10');assert.equal(meta.dependencies.mcpServers,'./.mcp.json');assert(!meta.dependencies.connectors?.length);
 assert.deepEqual(Object.keys(mcp.mcpServers),['kiwi-shopping-buyer']);
 const server=mcp.mcpServers['kiwi-shopping-buyer'];assert.equal(server.type,'stdio');assert.equal(server.command,'node');assert.deepEqual(server.args,[embeddedExpertLauncher,'kiwi-shopping-buyer']);assert.deepEqual(server.runtime,{type:'node',version:'22'});assert.equal(server.timeout,30_000);assert.deepEqual(server.env,{LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8'});assert.equal(server['x-workbuddy'].auth.type,'none');
 checkEmbeddedExpertRuntime();

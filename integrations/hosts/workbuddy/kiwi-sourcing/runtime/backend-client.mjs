@@ -7,6 +7,8 @@ import {COLLECTION_QR_TOOL,checkToolContract} from './tool-contract.mjs';
 import {selectEnvironment} from './environment-policy.mjs';
 
 const PROTOCOL='2025-06-18';
+// Embedded experts ship pre-bundled ESM. Only the standalone connector uses an npm installation.
+export const embeddedBuyerPackage = 'vendor/@harrylabsj/kiwi';
 const key=id=>`${typeof id}:${String(id)}`;
 
 /**
@@ -35,11 +37,11 @@ function writeLine(stream,line){return new Promise((resolve,reject)=>{
   try{if(stream.write(line+'\n')){cleanup();resolve()}else stream.once('drain',()=>{cleanup();resolve()})}catch(e){cleanup();reject(e)}
 })}
 
-export async function startVerifiedBackend({nodeBinary,sessionDirectory,backendHome=sessionDirectory,dataDirectory,buyerEntry,baseline,profile='legacy13',collectionQr=false,clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
+export async function startVerifiedBackend({nodeBinary,sessionDirectory,embedded=false,backendHome=sessionDirectory,dataDirectory,buyerEntry,baseline,profile='legacy13',collectionQr=false,clientCapabilities={},onMessage=()=>{},timeoutMs=15000,sourceRoot,environment=process.env,signal}){
   if(![nodeBinary,sessionDirectory,sourceRoot,backendHome].every(value=>isAbsolute(value??''))||!Array.isArray(baseline)||typeof onMessage!=='function'||!environment||typeof environment!=='object')throw new Error('BACKEND_ARGUMENT_INVALID');
   if(signal?.aborted)throw new Error('BACKEND_CANCELLED');
   if(realpathSync(sourceRoot)!==sourceRoot)throw new Error('BACKEND_SOURCE_ROOT_INVALID');
-  const cli=join(sessionDirectory,'node_modules','@harrylabsj','kiwi','dist','cli.js');
+  const cli=join(sessionDirectory,embedded ? embeddedBuyerPackage : 'node_modules/@harrylabsj/kiwi','dist','cli.js');
   if(realpathSync(cli)!==cli){throw new Error('BACKEND_PATH_INVALID')}
   const cliStat=lstatSync(cli);if(!cliStat.isFile()||cliStat.isSymbolicLink())throw new Error('BACKEND_PATH_INVALID');
   // 统计身份的落盘目录必须跨 npm 版本更新稳定：优先 Host 提供的持久数据目录，

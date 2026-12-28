@@ -115,6 +115,7 @@ async function main() {
     activate: (prepared, { signal, clientCapabilities, onMessage }) => startVerifiedBackend({
       nodeBinary: process.execPath,
       sessionDirectory: prepared,
+      embedded: true,
       backendHome: instance.root,
       dataDirectory,
       buyerEntry,

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, posix, relative } from 'node:path';
 import { build } from 'esbuild';
+import { embeddedBuyerPackage as kiwi } from './kiwi-sourcing/runtime/backend-client.mjs';
 
-const kiwi = 'node_modules/@harrylabsj/kiwi';
 const runtimePrefix = 'runtime/buyer';
 const notices = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE', 'NOTICE.md', 'COPYING'];
 const SCHEMA_LOADER_PATTERN =
@@ -113,6 +114,12 @@ export async function stageEmbeddedBuyer(root, stage) {
   assert(rewriteStats.ajvRewrites >= 3, 'Expected AJV loaders to be bundled');
   assert(rewriteStats.packageRootRewrites >= 3, 'Expected schema packageRoot() helpers to be rewritten');
 
+  for (const output of Object.values(metafile.outputs)) {
+    for (const dependency of output.imports) {
+      assert(!dependency.external || isBuiltin(dependency.path), `Unbundled buyer dependency: ${dependency.path}`);
+    }
+  }
+
   for (const input of Object.keys(metafile.inputs)) {
     assert.equal(posix.normalize(input), input);
     if (input === 'package.json' || input.startsWith('dist/')) continue;
@@ -133,7 +140,8 @@ export async function stageEmbeddedBuyer(root, stage) {
     assert.equal(installed.version, lock.packages[directory].version, `Run npm ci for ${directory}`);
     for (const notice of notices) {
       const source = `${directory}/${notice}`;
-      if (existsSync(join(root, source))) add(source);
+      // Keep nested versions' notices distinct without shipping npm directory names.
+      if (existsSync(join(root, source))) add(source, source.replaceAll('node_modules/', 'vendor/'));
     }
   }
   addDirectory('contracts');

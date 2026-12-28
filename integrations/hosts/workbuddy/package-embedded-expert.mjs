@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
+import { embeddedBuyerPackage } from './kiwi-sourcing/runtime/backend-client.mjs';
 import { probeMcpIdentity } from './kiwi-sourcing/runtime/mcp-identity-probe.mjs';
 import { probeMcpSchema } from './kiwi-sourcing/runtime/mcp-schema-probe.mjs';
 import { COLLECTION_QR_TOOL, toolNames, enableTargetedNegotiation } from './kiwi-sourcing/runtime/tool-contract.mjs';
@@ -131,7 +132,7 @@ export async function packageEmbeddedExpert({bundle, files, output, profile = 'l
     mkdirSync(fixtureHome, {mode: 0o700});
     const probe = {
       nodeBinary: process.execPath,
-      packageRoot: join(stage, 'runtime/buyer/node_modules/@harrylabsj/kiwi'),
+      packageRoot: join(stage, 'runtime/buyer', embeddedBuyerPackage),
       fixtureHome,
     };
     for (const [locale, file] of [['en', 'mcp-tools-0.12.12.json'], ['zh', 'mcp-tools-0.12.12-zh.json']]) {
@@ -153,6 +154,9 @@ export async function packageEmbeddedExpert({bundle, files, output, profile = 'l
     assert.equal((await probeMcpIdentity({...probe, profile})).identity, 'supported');
 
     const entries = [...sources.keys(), ...embedded].sort();
+    for (const entry of entries) {
+      assert(!entry.split('/').includes('node_modules'), `WorkBuddy rejects node_modules in expert ZIPs: ${entry}`);
+    }
     const archive = join(workspace, 'expert.zip');
     const result = spawnSync('zip', ['-X', archive, ...entries], {cwd: stage, encoding: 'utf8'});
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);

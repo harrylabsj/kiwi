@@ -1,13 +1,33 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { validateExpertToolReferences } from "../package-embedded-expert.mjs";
+import { stageEmbeddedBuyer } from "../stage-embedded-buyer.mjs";
+import { verifyFilesAsync } from "../kiwi-procurement-expert/runtime/bundle-verify.mjs";
 import { COLLECTION_QR_TOOL, toolNames } from "../kiwi-sourcing/runtime/tool-contract.mjs";
 
 const workbuddyRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+
+test("shopping expert 1.2.10 stages the self-contained buyer and notices outside node_modules", async (t) => {
+  const plugin = JSON.parse(readFileSync(join(workbuddyRoot, "haina-ecommerce-expert/.codebuddy-plugin/plugin.json")));
+  assert.equal(plugin.version, "1.2.10");
+  const stage = mkdtempSync(join(tmpdir(), "kiwi-expert-stage-"));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  const files = await stageEmbeddedBuyer(resolve(workbuddyRoot, "../../.."), stage);
+  assert.deepEqual(files.filter(file => file.split("/").includes("node_modules")), []);
+  const hashes = new Map(Object.entries(JSON.parse(readFileSync(join(stage, "runtime/buyer-files.json")))));
+  assert.ok(hashes.has("vendor/@harrylabsj/kiwi/dist/cli.js"));
+  assert.ok(hashes.has("vendor/@harrylabsj/kiwi/package.json"));
+  assert.ok(hashes.has("vendor/@harrylabsj/kiwi/contracts/commerce-intent/1.0/schema.json"));
+  assert.ok(hashes.has("vendor/ajv/LICENSE"));
+  assert.deepEqual(files, [...hashes.keys()].map(file => `runtime/buyer/${file}`).concat("runtime/buyer-files.json"));
+  await verifyFilesAsync(join(stage, "runtime/buyer"), hashes);
+  assert.equal(hashes.size, 0);
+});
 
 test("procurement packaging requires its collection QR tool and rejects unknown references", () => {
   const required = [...toolNames(), COLLECTION_QR_TOOL];

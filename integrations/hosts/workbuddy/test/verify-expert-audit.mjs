@@ -17,7 +17,8 @@ function launchExpert(config, stdio, env = process.env) {
   return spawn(config.command,args,{cwd,stdio,env});
 }
 const runtime = name => pathToFileURL(resolve(root, 'runtime', name));
-const core = name => import(runtime('buyer/node_modules/@harrylabsj/kiwi/dist/' + name));
+const { embeddedBuyerPackage } = await import(runtime('backend-client.mjs'));
+const core = name => import(runtime(`buyer/${embeddedBuyerPackage}/dist/${name}`));
 const protocolVersion = '2025-06-18';
 const baseline = JSON.parse(readFileSync(runtime('mcp-tools-0.12.12.json')));
 const { startProductionMcpServer } = await import(runtime('mcp-production-server.mjs'));
@@ -29,6 +30,25 @@ const { buildKiwiTools } = await core('mcp/tools.js');
 const item = {sku:'LAMP',query:'desk lamp',quantity:{value:1,unit:'piece'}};
 const intent = {intent_id:'audit',intent_type:'inquiry',items:[item]};
 const frame = (method, params, id) => JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n';
+
+await test('packaged kiwi_search strips prices before discovery and marks category-only results', async () => {
+  const calls = [];
+  const tools = buildKiwiTools({
+    async search(input) {
+      calls.push(input);
+      const merchants = input.query === '耳机' ? [{merchant_id:'fixture'}] : [];
+      return {merchants, network_search: {
+        status:'completed', result_state:merchants.length ? 'has_candidates' : 'no_match', notes:[],
+      }};
+    },
+  });
+  const search = tools.find(tool => tool.name === 'kiwi_search');
+  const result = await search.handle({query:'WH-1000XM5 预算1500-2000元', category:'耳机'});
+  assert.deepEqual(calls, [{query:'WH-1000XM5',category:'耳机'},{query:'耳机'}]);
+  const body = JSON.parse(result.content[0].text);
+  assert.equal(body.merchants[0].merchant_id, 'fixture');
+  assert.match(body.note, /品类|category/i);
+});
 
 for (const locale of ['zh','en']) await test(`P1-4 / P2-1 · ${locale} packaged tools and real cold backend call`, {timeout:15000}, async () => {
   const [name, config] = Object.entries(JSON.parse(readFileSync(resolve(root,'.mcp.json'))).mcpServers)[0];
