@@ -82,6 +82,8 @@ export const DEFAULT_GATEWAY_ENTRY_PATH = "/mcp";
 const MAX_BODY_BYTES = 1_048_576;
 const CONNECT_STATE_COOKIE = "kiwi_connect_state";
 const CONNECT_STATE_TTL_MS = 10 * 60 * 1000;
+// Only the resume path survives registration delays. An expired grant is never exchanged.
+const CONNECT_RECOVERY_MS = 60 * 60 * 1000;
 const NO_STORE_HEADERS: Record<string, string> = {
   "cache-control": "no-store",
   pragma: "no-cache",
@@ -282,7 +284,7 @@ export async function startGatewayEntryServer(
   let pendingConnectRequests = 0;
   const pendingConnections = new Map<
     string,
-    { requestId: string; resume: string; expiresAt: number }
+    { requestId: string; resume: string; recoverUntil: number; expiresAt: number }
   >();
 
   const transports = new Set<StreamableHTTPServerTransport>();
@@ -313,7 +315,7 @@ export async function startGatewayEntryServer(
    */
   const startConnect = async (res: ServerResponse, resume: string): Promise<void> => {
     const stamp = Date.now();
-    for (const [key, pending] of pendingConnections) if (pending.expiresAt <= stamp) pendingConnections.delete(key);
+    for (const [key, pending] of pendingConnections) if (pending.recoverUntil <= stamp) pendingConnections.delete(key);
     if (pendingConnections.size + pendingConnectRequests >= 512) {
       writeJson(res, 429, { error: "rate_limited", error_description: "connection capacity reached" });
       return;
@@ -345,6 +347,7 @@ export async function startGatewayEntryServer(
     const state = randomBytes(32).toString("base64url");
     pendingConnections.set(state, {
       requestId: request.requestId,
+      recoverUntil: Date.now() + CONNECT_RECOVERY_MS,
       resume,
       expiresAt: Math.min(
         Date.now() + CONNECT_STATE_TTL_MS,
@@ -352,12 +355,12 @@ export async function startGatewayEntryServer(
       ),
     });
     for (const [key, pending] of pendingConnections) {
-      if (pending.expiresAt <= Date.now()) pendingConnections.delete(key);
+      if (pending.recoverUntil <= Date.now()) pendingConnections.delete(key);
     }
     const secure = publicBaseUrl.startsWith("https://") ? "; Secure" : "";
     res.writeHead(303, {
       location: request.loginUrl,
-      "set-cookie": `${CONNECT_STATE_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(CONNECT_STATE_TTL_MS / 1000)}${secure}`,
+      "set-cookie": `${CONNECT_STATE_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(CONNECT_RECOVERY_MS / 1000)}${secure}`,
       ...NO_STORE_HEADERS,
     });
     res.end();
@@ -949,6 +952,19 @@ ${current}
       }
       if (await routeOAuth(req, res, url)) return;
       if (req.method === "GET" && url.pathname === "/connect") {
+        if (url.searchParams.has("retry")) {
+          const key = cookieValue(req, CONNECT_STATE_COOKIE);
+          const pending = key && pendingConnections.get(key);
+          if (!key || !pending || pending.recoverUntil <= Date.now() ||
+              pending.requestId !== url.searchParams.get("retry")) {
+            writeHtml(res, 400, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>请重新连接</title><h1>无法恢复原连接</h1><p>请回到 WorkBuddy 重新连接「Kiwi 商家运营」。无需重新注册或重置密码。</p></html>');
+            return;
+          }
+          // Consume once before awaiting the directory. Never accept a replacement next.
+          pendingConnections.delete(key);
+          await startConnect(res, pending.resume);
+          return;
+        }
         handleConnect(res, url);
         return;
       }

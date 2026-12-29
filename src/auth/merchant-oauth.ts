@@ -1246,6 +1246,7 @@ export class MerchantOAuthServer {
   <div class="brand auth-brand"><span class="brand-name" aria-label="Kiwi">kiwi</span><span class="brand-title">${brand}</span></div>
   <section class="card auth-card">
     <h1>${catalogRead?"授权读取目录账号和店铺状态":firstExcel ? "连接本店并上架首批商品" : existingExcel ? "授权并上架本次选定的商品" : excelOnly ? "授权连接本店和发布商品" : "授权连接器访问你的商家"}</h1>
+    ${this.loginPath === "/connect" && requestedScopes.includes("catalog:read") ? '<p class="lead">授权成功后，请回 WorkBuddy 对「Kiwi 商家运营」说：“检查我的店铺状态。未开通就引导我开通接待，已有店铺就继续原店，再带我发布第一件商品并验证能否搜到。” 本次连接不会自动开店或上架。</p>' : ""}
     ${existingExcel ? `
     <p class="lead">授权后，桌面端会将本次指定的 Excel 或 CSV 商品发布到「<strong>${escapeHtml(this.merchantName ?? session.merchant_name ?? session.merchant_id)}</strong>」。</p>
     <p class="first-summary">${existingExcel==="update"?"本次可新增商品并按商品编号更新已有商品。表格未列出的商品保持不变。":"本次仅新增商品，不覆盖已有商品。"}文件变化时停止。</p>

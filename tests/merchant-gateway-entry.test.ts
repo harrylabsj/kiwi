@@ -15,7 +15,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MerchantOAuthServer,
@@ -357,6 +357,7 @@ async function connectAndAuthorize(
   const page = await fetch(authorizeUrl, { headers: { cookie }, redirect: "manual" });
   expect(page.status).toBe(200);
   const html = await page.text();
+  if (scope.includes("catalog:read")) expect(html).toContain("发布第一件商品");
   const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
   expect(csrf).not.toBe("");
 
@@ -545,6 +546,31 @@ describe("实例自助绑定页（§8.4 第一期）", () => {
 });
 
 describe("商家连接器入口：连接与授权闭环", () => {
+  it("注册超时后只能在原浏览器恢复原授权，旧状态不可重放", async () => {
+    const { issuer, catalog } = await startEntry();
+    const next = "/oauth/authorize?state=original";
+    const first = await fetch(issuer + "/connect?next=" + encodeURIComponent(next), { redirect: "manual" });
+    const cookie = first.headers.get("set-cookie")!.split(";")[0]!;
+    const original = catalog.lastReturnUrl();
+    const retry = issuer + "/connect?retry=" + catalog.lastRequestId() + "&next=/instance";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 35 * 60_000);
+    try {
+      expect((await fetch(retry, { redirect: "manual" })).status).toBe(400);
+      const opts = { headers: { cookie }, redirect: "manual" as const };
+      expect((await fetch(issuer + "/connect?retry=wrong", opts)).status).toBe(400);
+      const fresh = await fetch(retry, opts);
+      expect(fresh.status).toBe(303);
+      expect(fresh.headers.get("set-cookie")).not.toContain(cookie);
+      expect(catalog.lastReturnUrl()).toBe(original);
+      expect((await fetch(retry, opts)).status).toBe(400);
+      clock.mockReturnValue(Date.now() + 61 * 60_000);
+      const expired = fresh.headers.get("set-cookie")!.split(";")[0]!;
+      expect((await fetch(retry, { ...opts, headers: { cookie: expired } })).status).toBe(400);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("无会话 authorize 走目录连接，兑换后建立会话并完成授权码流程", async () => {
     const stack = await startEntry();
     const bound = await connectAndAuthorize(stack);

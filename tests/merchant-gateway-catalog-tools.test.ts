@@ -194,6 +194,16 @@ describe("GatewayCredentialVault", () => {
 });
 
 describe("目录工具（kiwi_catalog_*）", () => {
+  it("连接后先核对原店，引导首次发布，不自动开通", async () => {
+    const calls: RecordedCall[] = [];
+    const { bundle } = tools(calls);
+    const profile = await bundle.call("kiwi_catalog_get_merchant_profile", {}, ["catalog:read"]);
+    const payload = JSON.parse(text(profile));
+    expect(payload.connected).toBe(true);
+    expect(payload.note).toMatch(/kiwi_catalog_get_service_status.*不要重复开店.*确认发布.*试搜/);
+    expect(calls).toHaveLength(0);
+  });
+
   it("按 scope 收敛工具列表", async () => {
     const { bundle } = tools([]);
     const readOnly = (await bundle.listTools(["catalog:read"])).map((t) => t.name);

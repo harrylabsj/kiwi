@@ -246,7 +246,7 @@ export function buildCatalogTools(merchantId: string, deps: CatalogToolDeps): Sc
           note:
             stored === undefined
               ? "尚未连接或凭据已过期：请重新连接「Kiwi 商家运营」后再管理公开资料。"
-              : "已连接 Kiwi 商家账号（连接器授权），不代表实例名片已发布；商家后台可用已有账号登录。",
+              : "已连接 Kiwi 商家账号（连接器授权），不代表实例名片已发布。请先调用 kiwi_catalog_get_service_status 核对原店，已有店铺不要重复开店。未开通时询问店主是否开通接待，确认后引导开通。首件商品请在已授权的原店选择 Excel 或 CSV，核对商品并确认发布后再用买家端试搜。",
         },
         maxChars,
       );
