@@ -1,5 +1,9 @@
 # Kiwi 商家实例 stdio 适配器（WorkBuddy 构建候选）
 
+0.2.109 提供原生宿主入口 `createWorkBuddyStoreHost`，从私有适配器包的 `./opening-host` 导入。仅在可信进程内构造一次，传入同一账号的 `currentAccount`、`readPage`、`originalApplication`、可选 `readApplication`、下文的连接器身份配置及 `host` 部署提供方。提供方必须验证费用、当前应用管理权和店主同意。禁止从模型参数或工作簿构造这些能力。
+
+宿主把开店操作绑定到返回对象的 `openStore({storeName, workbook})`，内部进入 `openCatalogStore`，不直接调用旧版已分配应用路径。只读查店用 `checkAccount()`。没有可信宿主时停止，不得将目录名额视为免费部署凭据。仅安装经营技能 ZIP 不会安装或启动此宿主。
+
 0.2.108 调整经营技能的服务类目与授权边界。使用经营技能的 WorkBuddy 专家包声明现有目录连接器。目录登录、原店授权与具体业务确认各自独立。原店凭据和验证码不得进入对话。
 
 0.2.108 之后的工作候选补齐未登录续办：商家没有已验证 Kiwi 商家身份时，同一次 `openCatalogStore` 先由可信宿主完成浏览器注册/登录回流，再按原请求继续核对与本人确认。登录回跳不创建申请，也不是发布授权。详见「未登录时的目录身份注册与登录续办」。

@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import {
+  createWorkBuddyStoreHost,
   createConnectedOpeningHost,
   createConnectedPlatformInventory,
 } from "../kiwi-merchant-instance-stdio/opening-identity.mjs";
@@ -301,12 +302,13 @@ function setup(options = {}) {
     // after a restart; handed to the bridge verbatim (must be a function).
     ...(options.readOriginalOpeningId ? { readOriginalOpeningId: options.readOriginalOpeningId } : {}),
   };
-  const inventory = createConnectedPlatformInventory({
+  const platform = {
     currentAccount: async () => state.scope,
     readPage: async () => pages()[0],
     originalApplication,
     ...bridge,
-  });
+  };
+  const inventory = createConnectedPlatformInventory(platform);
   const hostOptions = {
     host: {
       privateDir,
@@ -348,7 +350,7 @@ function setup(options = {}) {
   const host = createConnectedOpeningHost(hostOptions);
   // Exposed so the resume tests can rebuild a brand-new host (fresh
   // catalogSession, "restart" simulation) over the very same vaults and state.
-  return { host, inventory, state, vault, privateDir, hostOptions };
+  return { host, inventory, state, vault, privateDir, hostOptions, platform };
 }
 
 test("服务状态投影按 connector_identity/service_status 形状核对账号与设备", async () => {
@@ -886,4 +888,24 @@ test("账号不匹配或 openingRef 变化时恢复停止；非法回调在构�
       readOriginalOpeningId: null,
     }), /HOST_VERIFICATION_REQUIRED/);
   }
+});
+
+test("WorkBuddy 新店入口从真实身份协议进入开店中心，不依赖模型传入查店结论", async () => {
+  const f = setup();
+  const api = createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform });
+  assert.equal(api.submitOnce, undefined);
+  const result = await api.openStore({ storeName: SHOP });
+  // The fixture has no signed platform application evidence. No deployment.
+  assert.equal(result.status, "blocked");
+  assert.equal(f.state.counts.exchange, 1);
+  assert.equal(f.state.counts.openingCreate, 1);
+  assert.equal(f.state.counts.review, 1);
+  assert.equal(f.state.counts.reserve, 1);
+});
+
+test("新店入口缺少账号全量查店能力时不允许用旧的本机查店结果代替", () => {
+  const f = setup();
+  assert.throws(() => createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform, readPage: undefined }));
+  assert.equal(f.state.counts.createRequest, 0);
+  assert.equal(f.state.counts.reserve, 0);
 });

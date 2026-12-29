@@ -985,7 +985,7 @@ export class MerchantOAuthServer {
       .filter(scope => !storeOnly(scope) || options.merchantId !== undefined);
     this.loginPath = options.loginPath ?? "/admin/login";
     this.callbackPolicy = options.callbackPolicy ?? {};
-    this.rememberConsent = options.rememberConsent === true;
+    this.rememberConsent = options.multiMerchant !== true && options.rememberConsent === true;
     this.consentTtlMs = options.consentTtlMs ?? CONSENT_TTL_MS;
     this.now = options.now ?? (() => new Date().toISOString());
   }
@@ -1262,7 +1262,7 @@ export class MerchantOAuthServer {
     <ul class="auth-scopes">
       ${requestedScopes.map((s) => `<li><code>${escapeHtml(s)}</code>：${escapeHtml(SCOPE_LABELS[s] ?? "未识别的权限")}</li>`).join("\n      ")}
     </ul>
-    ${firstExcel ? "</details>" : `    <p class="muted">${catalogRead?"本次为只读授权，不创建店铺、发布资料或更改商品。若要连接店铺，仍需向原店单独授权。" : excelOnly ? "授权后，桌面端可按你的指令发布商品，无需逐件确认。未发起本次连接请选择拒绝。" : storeAccess ? "请核对以上权限。获准的操作可按指令直接执行，注明需要设备确认的操作仍须本人签名。" : "授权后可在目录门户拒绝或撤销。本次为只读授权，不包含商品写入权限；写入权限按需单独申请，敏感操作仍需你在商家应用内逐笔确认。"}</p>`}
+    ${firstExcel ? "</details>" : `    <p class="muted">${requestedScopes.includes("catalog:write") ? "请核对当前 WorkBuddy 账号和商家。本次允许写入目录草稿、发布和撤回公开资料。若账号不符，请拒绝授权。" : catalogRead?"本次为只读授权，不创建店铺、发布资料或更改商品。若要连接店铺，仍需向原店单独授权。" : excelOnly ? "授权后，桌面端可按你的指令发布商品，无需逐件确认。未发起本次连接请选择拒绝。" : storeAccess ? "请核对以上权限。获准的操作可按指令直接执行，注明需要设备确认的操作仍须本人签名。" : "授权后可在目录门户拒绝或撤销。本次为只读授权，不包含商品写入权限；写入权限按需单独申请，敏感操作仍需你在商家应用内逐笔确认。"}</p>`}
     <form method="post" action="/oauth/authorize">
       <input type="hidden" name="csrf" value="${escapeHtml(csrf)}">
       <div class="auth-actions">

@@ -1,5 +1,7 @@
 ## 一键上云开店
 
+目录状态返回的 account.merchant_name 是当前商家的注册名称，仅供核对。账号或店名不符时先停止。由 WorkBuddy 可信宿主的开店入口办理（适配器 createWorkBuddyStoreHost 提供的 openStore，或平台已接入的 openCatalogStore）。只有目录连接器和本地 CLI 时，明确告知“当前会话缺少开店服务”，不要把无本地授权解释成已有店铺。不要让用户反复登录。
+
 商家目录身份由 WorkBuddy 官方连接器 kiwi-merchant 负责。核对目录状态与店主对原店、开店、上架的授权回执，分别判断。缺少平台连接或宿主能力时暂停。不可在聊天里指导鉴权、索取凭据或代替本人确认。单独检查本地商品表不访问目录。
 
 已获授权且提供 `kiwi_catalog_get_service_status` 时，以该工具读取的 `catalog_store_state` 补充核对当前目录账号。不要自行传商家编号。不要把目录结果、会话文本或截图作为平台归属证明。未提供该工具时，不声称已核对目录。

@@ -358,6 +358,11 @@ async function connectAndAuthorize(
   expect(page.status).toBe(200);
   const html = await page.text();
   if (scope.includes("catalog:read")) expect(html).toContain("发布第一件商品");
+  expect(html).toContain(MERCHANT_NAME);
+  if (scope.includes("catalog:write")) {
+    expect(html).toContain("本次允许写入目录草稿");
+    expect(html).not.toContain("本次为只读授权");
+  }
   const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
   expect(csrf).not.toBe("");
 
@@ -568,6 +573,18 @@ describe("商家连接器入口：连接与授权闭环", () => {
       expect((await fetch(retry, { ...opts, headers: { cookie: expired } })).status).toBe(400);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it("同浏览器再连接必须重新核对商家，旧会话和相同授权参数不能复用", async () => {
+    const stack = await startEntry();
+    const bound = await connectAndAuthorize(stack);
+    for (const suffix of ["", "&state=other-account"]) {
+      const response = await fetch(bound.authorizeUrl + suffix, {
+        headers: { cookie: bound.cookie }, redirect: "manual",
+      });
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toMatch(/^\/connect\?next=/);
     }
   });
 

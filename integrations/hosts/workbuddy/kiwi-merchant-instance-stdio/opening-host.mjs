@@ -10,7 +10,7 @@ export { createPlatformInventory } from "./opening-inventory.mjs";
 // Direct-callable factories wiring the real Catalog connector identity protocol
 // and the authenticated service-status read into createOpeningHost /
 // createPlatformInventory. Defined in opening-identity.mjs.
-export { createConnectedOpeningHost, createConnectedPlatformInventory } from "./opening-identity.mjs";
+export { createConnectedOpeningHost, createConnectedPlatformInventory, createWorkBuddyStoreHost } from "./opening-identity.mjs";
 import { publishedRelease } from "./opening-release.mjs";
 import { catalogSession } from "./opening-catalog.mjs";
 import { spawnSync } from "node:child_process";

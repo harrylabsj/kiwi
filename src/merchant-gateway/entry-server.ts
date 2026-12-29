@@ -287,6 +287,10 @@ export async function startGatewayEntryServer(
     { requestId: string; resume: string; recoverUntil: number; expiresAt: number }
   >();
 
+  // WorkBuddy accounts share the default browser. A prior merchant cookie is
+  // never proof of identity for a new authorization, even for the same client.
+  const confirmedConnections = new Map<string, { resume: string; merchantName: string; until: number }>();
+
   const transports = new Set<StreamableHTTPServerTransport>();
 
   const writeOAuthResult = (res: ServerResponse, result: OAuthHttpResult): void => {
@@ -459,6 +463,15 @@ export async function startGatewayEntryServer(
       principalId: `merchant:${identity.merchantId}`,
       merchantId: identity.merchantId,
     });
+    if (resume.startsWith("/oauth/authorize?")) {
+      const now = Date.now();
+      for (const [key, value] of confirmedConnections) {
+        if (value.until <= now) confirmedConnections.delete(key);
+      }
+      confirmedConnections.set(session.sessionId, {
+        resume, merchantName: identity.merchantName, until: now + 60_000,
+      });
+    }
     const secure = options.secureCookies === true ? "; Secure" : "";
     res.writeHead(303, {
       location: resume,
@@ -512,11 +525,10 @@ export async function startGatewayEntryServer(
     if (req.method === "GET" && p === "/oauth/authorize") {
       const query = Object.fromEntries(url.searchParams.entries());
       const session = sessionFor(req);
-      if (session === undefined) {
-        // 无会话：先走目录连接（loginPath 在 CLI 侧配置为 /connect）。
-        const next = `/oauth/authorize?${new URLSearchParams(
-          Object.entries(query).filter((e): e is [string, string] => e[1] !== undefined),
-        ).toString()}`;
+      const key = cookieValue(req, ADMIN_SESSION_COOKIE);
+      const confirmed = key === undefined ? undefined : confirmedConnections.get(key);
+      const next = `/oauth/authorize?${url.searchParams.toString()}`;
+      if (!session || !key || !confirmed || confirmed.until <= Date.now() || confirmed.resume !== next) {
         // 连接失败/被拒绝的标记只用于回跳语义，不进入 OAuth 参数。
         const connect = query.connect;
         delete query.connect;
@@ -539,7 +551,8 @@ export async function startGatewayEntryServer(
         });
         return true;
       }
-      writeOAuthResult(res, oauth.authorize(query, session));
+      confirmedConnections.delete(key);
+      writeOAuthResult(res, oauth.authorize(query, { ...session, merchant_name: confirmed.merchantName }));
       return true;
     }
     if (req.method === "POST" && p === "/oauth/authorize") {

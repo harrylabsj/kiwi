@@ -925,3 +925,30 @@ export function createConnectedPlatformInventory(options) {
     lookupCatalog: bridge.lookupCatalog,
   });
 }
+
+/** Private WorkBuddy entry point. Only the embedding host can supply the
+ * account inventory, original application, owner UI, vault and deployment
+ * provider. A conversation can supply only the normal opening input.
+ * In particular, do not expose drive()/submitOnce() as a new-store fallback. */
+export function createWorkBuddyStoreHost(options) {
+  const { host, currentAccount, readPage, originalApplication, readApplication, ...identity } = options ?? {};
+  requireBridge(host && typeof host === "object" && !Array.isArray(host) &&
+    typeof host.reserveOriginalApplication === "function", "HOST_VERIFICATION_REQUIRED");
+  const inventory = createConnectedPlatformInventory({
+    ...identity, currentAccount, readPage, originalApplication, readApplication,
+  });
+  const connected = createConnectedOpeningHost({
+    ...identity, accountScopeOf: currentAccount,
+    host: { ...host, ...inventory },
+  });
+  // openCatalogStore checks inventory, validates the selected file and obtains
+  // original owner confirmation before the provider may reserve any resources.
+  return Object.freeze({
+    checkAccount: connected.checkAccount,
+    openStore: connected.openCatalogStore,
+    checkOriginalOpening: connected.checkOriginalOpening,
+    resumeStore: connected.resumeStore,
+    cancelFirstWorkbook: connected.cancelFirstWorkbook,
+    resumeStoreOnly: connected.resumeStoreOnly,
+  });
+}
