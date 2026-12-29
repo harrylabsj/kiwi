@@ -97,7 +97,7 @@ export interface MerchantServiceStatus {
   readonly first_product?: Partial<Record<
     "started_at" | "saved_at" | "published_at" | "found_at" | "received_at" | "customer_at", string | null
   >>;
-  readonly account: { readonly merchant_id: string; readonly email_verified: boolean };
+  readonly account: { readonly merchant_id: string; readonly merchant_name?: string; readonly email_verified: boolean };
   readonly onboarding: {
     readonly status:
       | "not_started"
@@ -392,6 +392,7 @@ export class MerchantPublicationClient {
       ...(body.first_product === undefined ? {} : { first_product: first }),
       account: {
         merchant_id: asString(account, "merchant_id"),
+        ...(asString(account, "merchant_name") ? { merchant_name: asString(account, "merchant_name") } : {}),
         email_verified: account.email_verified,
       },
       onboarding: {
