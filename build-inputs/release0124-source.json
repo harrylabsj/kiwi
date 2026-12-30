@@ -1,7 +1,7 @@
 {
   "format": "kiwi-npm-shipping-source/1",
   "source_base": "e703bc0d67e24a98c417274e46f37d210eff86ac",
-  "reviewed_release": "0.12.52",
+  "reviewed_release": "0.12.53",
   "owner_runtime_default": "dual-off/private",
   "tool": {
     "node": "v22.22.3",
@@ -98,8 +98,8 @@
     "arch": "arm64"
   },
   "stage": {
-    "package_sha256": "sha256:77330eda82db97e5a1f3592dbd55b0d6eadc222e74bb6d2fe0d0d8947bf4aed3",
-    "lock_sha256": "sha256:a3aa4f71bad400223d5d4a173bef300fa3d4e47916debf11e2e39443c5d25632"
+    "package_sha256": "sha256:942d98c20256a3d22594fa05e0280e9f757ccabc164050eda5a419acdcd4cd5c",
+    "lock_sha256": "sha256:f66cc61258922a49cd0ef46cf3d33d0f51a8151afedb82e2bba1897a33bd92c3"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,11 +258,11 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:a3aa4f71bad400223d5d4a173bef300fa3d4e47916debf11e2e39443c5d25632"
+      "sha256": "sha256:f66cc61258922a49cd0ef46cf3d33d0f51a8151afedb82e2bba1897a33bd92c3"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
-      "sha256": "sha256:77330eda82db97e5a1f3592dbd55b0d6eadc222e74bb6d2fe0d0d8947bf4aed3"
+      "sha256": "sha256:942d98c20256a3d22594fa05e0280e9f757ccabc164050eda5a419acdcd4cd5c"
     },
     {
       "path": "build-inputs/shipping-audit-allow.json",
@@ -702,7 +702,7 @@
     },
     {
       "path": "docs/platform-release-ledger.md",
-      "sha256": "sha256:89056ee978407eb9a2440e305912154566d6814d8737475a64a17831a0518699"
+      "sha256": "sha256:6d69eedc9381f377494cabf22c053f25fb32122b8cda2b770b858c2bd55d2a00"
     },
     {
       "path": "docs/portfolio-release-management.md",
@@ -4742,19 +4742,19 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:49b34919046cff438f9be7fa7c5e8e541af9e5b3f085d7492ab9263e848784bd"
+      "sha256": "sha256:e0f4697ca1b96f77341ba197a50ac0d89b9876a6e5cb7bb6e41c11251ecad5d1"
     },
     {
       "path": "package.json",
-      "sha256": "sha256:38dfb21cef86301c784f17a89cd68ea94da35c210290a239585c744fe851bd3f"
+      "sha256": "sha256:a6872b020b54758eaebe0d427319846a8f6cac80f053dff3f3763741363ffa7f"
     },
     {
       "path": "packages/merchant-cloud/package-lock.json",
-      "sha256": "sha256:3a9e4a227f243a70bb2d0273ab6917073693ecc57dbd9f2ca6548f0adc6e3071"
+      "sha256": "sha256:c6800b149faa1b43f691b3a7a084a0a7dea8a400aff774bc0b45d467485fc38a"
     },
     {
       "path": "packages/merchant-cloud/package.json",
-      "sha256": "sha256:41276762d73d15bfd233b18192a0521607a227884a84176ebaa33982200ac3ef"
+      "sha256": "sha256:4cb83786ca0783ea87db72869be8583823242be276ee329b770d3c89ed9d7923"
     },
     {
       "path": "packages/merchant-cloud/prepare.mjs",
@@ -4762,7 +4762,7 @@
     },
     {
       "path": "portfolio-products.json",
-      "sha256": "sha256:3e7995abbb1a3f6ea5cfc9c1b15333942491f31af46f0d43430ee157e689c821"
+      "sha256": "sha256:2b6e6f484495d295bea57cd5d14be927330f6442094207b94efb28b62538728c"
     },
     {
       "path": "portfolio.lock.json",
@@ -5134,7 +5134,7 @@
     },
     {
       "path": "scripts/lib/npm-shipping.mjs",
-      "sha256": "sha256:f586163b5f2c1a74f59876658011ecd024113ddcbf1494592cca26297a4d5331"
+      "sha256": "sha256:3166aa6ec9e7f3b7868cc53b6dbd88586273065be64ea03f0ac4569cf511d56b"
     },
     {
       "path": "scripts/lib/portfolio-lock-verify.d.mts",
@@ -5326,7 +5326,7 @@
     },
     {
       "path": "scripts/verify-cloud-package-candidate.mjs",
-      "sha256": "sha256:4ba087ce565ecab6d8eb27b5cf2fa44e333e42bc4264eeb7340864ffc5419185"
+      "sha256": "sha256:a07983085604102f6ed3d301ef4576d9878db139e89a3ce18df274be6ad891ff"
     },
     {
       "path": "scripts/verify-contract-vectors.mjs",
@@ -5350,7 +5350,7 @@
     },
     {
       "path": "scripts/verify-npm-shipping-installed.mjs",
-      "sha256": "sha256:e2845962a45b284a6493236a38ef1b2b3eb977627075d11a1adc2195aa9f0d11"
+      "sha256": "sha256:682e709eebdea97985e1c52fa39169fdba0cf94c810d03ce79819610298ab253"
     },
     {
       "path": "scripts/verify-npm-shipping-runtime.mjs",
@@ -6278,7 +6278,7 @@
     },
     {
       "path": "src/cloud/bootstrap.ts",
-      "sha256": "sha256:efbab52bc7fc1698c5167c6784cccb7c9eebc7106457e608cbfe870990d7dba2"
+      "sha256": "sha256:f7ae9a76a73ed7c378db070daef93c32efa8e73c3079b6f332ddcc070ecc0d91"
     },
     {
       "path": "src/cloud/buyer-trial.ts",
@@ -6330,7 +6330,7 @@
     },
     {
       "path": "src/cloud/http-router.ts",
-      "sha256": "sha256:5575d0271fbab488e8fa87194345cdcbd9a2f1a3927331d1a3ad6aa49cdd019e"
+      "sha256": "sha256:4c7b3be28167f2f065dec4f245421ed05d164abcb0459ae44d93d3878d2bcd7e"
     },
     {
       "path": "src/cloud/launch-inquiries.ts",
@@ -6922,7 +6922,7 @@
     },
     {
       "path": "src/http/merchant-management/api.ts",
-      "sha256": "sha256:b39b9acfedb9334ece7fa20d155618f6b2810545c5a85b9637026da89e9d37fd"
+      "sha256": "sha256:6819b7b7e5acbe5b0d336b7205a63d074d128a5a9834631cf9bcd7d07f67cb1c"
     },
     {
       "path": "src/http/merchant-management/approval-resume.ts",
@@ -8650,9 +8650,9 @@
     },
     {
       "path": "supply-chain.sbom.json",
-      "sha256": "sha256:fa981296749f1face9c90054b0b1bb40c48b201cc2bc76013d6470b239d54419",
+      "sha256": "sha256:7c1136ea735cf8ee2cea22e0eac40c01d3805f47e5fb15501767fd5e8744d9ad",
       "digest_policy": "generated-SBOM-only-generated_at-excluded",
-      "raw_sha256": "sha256:ffe4f0bb0526b868dd2c3af0cecb2385cd479085b0584a8fb54a63088c30d5e2"
+      "raw_sha256": "sha256:297446436485137ceb0817085f215882a88c050ca881758c66cdb6f1e173f922"
     },
     {
       "path": "tests/a-handoff-intent-binding.test.ts",
@@ -9264,7 +9264,7 @@
     },
     {
       "path": "tests/cloud-bootstrap.test.ts",
-      "sha256": "sha256:afa76a3a02db6a75412c7e5daaca1b60a2f1c942d474e650eeaf7c83cae42c66"
+      "sha256": "sha256:288ebd784b6c7377fc5faa4df42f169f7097b4615e0382ddc15e9fd010a21f9b"
     },
     {
       "path": "tests/cloud-card-discovery.test.ts",
@@ -9968,7 +9968,7 @@
     },
     {
       "path": "tests/merchant-catalog-connection-api.test.ts",
-      "sha256": "sha256:d3c126fa75208f5473cb852048a85fa739f3e4861ef5c54c75cbde92862ba299"
+      "sha256": "sha256:212c2f47f05f4a9c3e58add9624a1162e35ca057ba7e13e27415034bc1777041"
     },
     {
       "path": "tests/merchant-channels.test.ts",
@@ -10660,7 +10660,7 @@
     },
     {
       "path": "tests/npm-shipping-contract.test.ts",
-      "sha256": "sha256:cdfac6a6e48ce69035384af949a70484865acb808bd62700ecd7dc78532c4aa7"
+      "sha256": "sha256:bda3f865d8ce0b7f876a6fa338839e9181fcc05ce5d6943c5ae0b4e54ca1a162"
     },
     {
       "path": "tests/onboarding-local-fallback.test.ts",
