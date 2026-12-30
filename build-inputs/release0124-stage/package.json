@@ -27,7 +27,7 @@
     "protobufjs@7.6.6": true
   },
   "overrides": {
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-mcp": "1.8.0",
     "@earendil-works/pi-telemetry": "1.8.0",
@@ -35,7 +35,7 @@
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
     "cross-spawn": "7.1.2",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.31",
     "standardwebhooks": "1.1.1",
     "semver": "7.8.6"
   },
