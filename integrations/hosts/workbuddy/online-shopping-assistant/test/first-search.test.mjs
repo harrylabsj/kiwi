@@ -45,6 +45,23 @@ test('only ordinary search has a 15-second budget; explicit waiting and task rea
   assert.deepEqual((await readback).structuredContent, { tool: 'kiwi_get_task', status: 'completed' });
 });
 
+test('background search has a separate two-minute budget and never applies to writes', async t => {
+  const root = temporaryDirectory(t);
+  const launcher = launcherFixture(root, "reply(id, { structuredContent: {} });");
+  const options = { args: {}, launcher, backgroundSearch: true };
+  await assert.rejects(invoke({ ...options, tool: 'kiwi_request_quotes' }), /INVALID_TOOL_REQUEST/);
+  await assert.rejects(invoke({ ...options, tool: 'kiwi_search', waitForReady: true }), /INVALID_TOOL_REQUEST/);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let settled = false;
+  const outcome = assert.rejects(invoke({ ...options, tool: 'kiwi_search' }), /KIWI_SEARCH_TIMEOUT/)
+    .then(() => { settled = true; });
+  t.mock.timers.tick(119_999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await outcome;
+});
+
 test('an interrupted negotiation has an unknown outcome and is sent only once', async t => {
   const root = temporaryDirectory(t);
   const calls = join(root, 'calls');

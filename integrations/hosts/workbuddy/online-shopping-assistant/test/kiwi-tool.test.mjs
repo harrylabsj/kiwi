@@ -44,6 +44,12 @@ test('the built skill excludes the legacy expert launcher and rejects a damaged 
     const files = execFileSync('unzip', ['-Z1', archive], {encoding:'utf8'}).trim().split('\n');
     assert(files.every(file => file.split('/').length <= 3), 'WorkBuddy accepts skill/resource/file at most');
     const manifest = JSON.parse(readFileSync(join(root, 'online-shopping-assistant', 'references', 'runtime-files.json'), 'utf8'));
+    for (const locale of ['', '-zh']) {
+      const tools = JSON.parse(readFileSync(join(scripts, `mcp-tools-0.12.12${locale}.json`), 'utf8'));
+      assert.deepEqual(tools.find(t => t.name === 'kiwi_get_follow_updates').inputSchema.properties, {
+        watermarks: { type: 'object', maxProperties: 500, additionalProperties: { type: 'string' } },
+      });
+    }
     assert.match(manifest['production-launcher.mjs'], /^[a-f0-9]{64}$/);
     assert.match(manifest['kiwi-tool.mjs'], /^[a-f0-9]{64}$/);
     assert.match(manifest['bundle-verify.mjs'], /^[a-f0-9]{64}$/);

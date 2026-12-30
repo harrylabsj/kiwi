@@ -5,6 +5,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const SEARCH_TIMEOUT_MS = 15_000;
+const BACKGROUND_SEARCH_MS = 120_000;
 const FULL_TIMEOUT_MS = 600_000;
 const allowedTools = new Set(['kiwi_search', 'kiwi_request_quotes', 'kiwi_get_task', 'kiwi_negotiate']);
 const launcherHoldCodes = new Set([
@@ -16,11 +17,12 @@ const launcherHoldCodes = new Set([
 ]);
 
 export async function invoke({
-  tool, args, launcher, node = process.execPath, dataDirectory, waitForReady = false,
-  timeoutMs = tool === 'kiwi_search' && !waitForReady ? SEARCH_TIMEOUT_MS : FULL_TIMEOUT_MS,
+  tool, args, launcher, node = process.execPath, dataDirectory, waitForReady = false, backgroundSearch = false,
+  timeoutMs = backgroundSearch ? BACKGROUND_SEARCH_MS :
+    tool === 'kiwi_search' && !waitForReady ? SEARCH_TIMEOUT_MS : FULL_TIMEOUT_MS,
 }) {
   if (!allowedTools.has(tool) || !args || typeof args !== 'object' || Array.isArray(args) ||
-      (waitForReady && tool !== 'kiwi_search')) throw new Error('INVALID_TOOL_REQUEST');
+      (waitForReady && backgroundSearch) || ((waitForReady || backgroundSearch) && tool !== 'kiwi_search')) throw new Error('INVALID_TOOL_REQUEST');
   const writesToMerchant = tool === 'kiwi_request_quotes' || tool === 'kiwi_negotiate';
   return new Promise((resolve, reject) => {
     const env = { ...process.env };
@@ -130,7 +132,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const [flag, path, option, ...extra] = process.argv.slice(2);
     if (flag !== '--workspace' || !path || !isAbsolute(path)) throw new Error('KIWI_WORKSPACE_REQUIRED');
-    if (extra.length || (option !== undefined && option !== '--wait-for-ready')) throw new Error('INVALID_REQUEST');
+    if (extra.length || ![undefined, '--wait-for-ready', '--background-search'].includes(option)) throw new Error('INVALID_REQUEST');
     if (!['darwin', 'linux'].includes(process.platform)) throw new Error('PLATFORM_UNSUPPORTED');
     const workspace = realpathSync(path);
     if (realpathSync(process.cwd()) !== workspace) throw new Error('KIWI_WORKSPACE_MISMATCH');
@@ -145,7 +147,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     await verifyBundledRuntime(runtime);
     const { expertDataDirectory } = await import(new URL('./expert-data.mjs', import.meta.url));
     const result = await invoke({
-      tool, args: args ?? {}, waitForReady: option === '--wait-for-ready',
+      tool, args: args ?? {}, waitForReady: option === '--wait-for-ready', backgroundSearch: option === '--background-search',
       dataDirectory: expertDataDirectory(workspace), launcher: join(runtime, 'production-launcher.mjs'),
     });
     process.stdout.write(JSON.stringify(result) + '\n');

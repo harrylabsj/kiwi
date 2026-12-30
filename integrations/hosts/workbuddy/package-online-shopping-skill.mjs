@@ -15,6 +15,7 @@ const expert = join(here, 'kiwi-procurement-expert/runtime');
 const local = [
   'SKILL.md',
   'scripts/kiwi-tool.mjs',
+  'scripts/price.mjs',
   ...['comparison-rules.md', 'kiwi-inquiry-and-negotiation.md', 'output-format.md', 'platform-research.md']
     .map(file => `references/${file}`),
 ];
@@ -45,7 +46,8 @@ for (const file of [...sources.keys(), manifest]) {
 
 const skill = readFileSync(sources.get('SKILL.md'), 'utf8');
 assert.match(skill, /^name: online-shopping-assistant$/m);
-const version = '1.3.1';
+const version = '1.4.0';
+assert.match(skill, /^display_name: 网购比价助手$/m);
 assert.equal(/^version: ([^\s]+)$/m.exec(skill)?.[1], version);
 assert(skill.includes('scripts/kiwi-tool.mjs'));
 assert(skill.includes('保留型号数字'));
@@ -54,7 +56,7 @@ assert(skill.includes('后续筛选核价'));
 assert(!skill.includes('`kiwi-sourcing` 连接器'));
 const reference = readFileSync(sources.get('references/kiwi-inquiry-and-negotiation.md'), 'utf8');
 assert(reference.includes('scripts/kiwi-tool.mjs'));
-console.log(`Validated 网上购物助手 ${version} with bundled Kiwi runtime (${runtimeSources.size} files).`);
+console.log(`Validated 网购比价助手 ${version} with bundled Kiwi runtime (${runtimeSources.size} files).`);
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--check') process.exit(0);
@@ -79,6 +81,17 @@ try {
   const hashes = new Map();
   for (const [relative, source] of sources) {
     const destination = stageFile(relative, source);
+    // The standalone npm buyer (0.12.51) advertises bounded follow acknowledgments.
+    // Pin the exact schema in both packaged locales without changing other hosts.
+    if (/^scripts\/mcp-tools-0\.12\.12(?:-zh)?\.json$/.test(relative)) {
+      const tools = JSON.parse(readFileSync(destination, 'utf8'));
+      const updates = tools.find(tool => tool.name === 'kiwi_get_follow_updates');
+      assert.deepEqual(updates.inputSchema.properties, {});
+      updates.inputSchema.properties.watermarks = {
+        type: 'object', maxProperties: 500, additionalProperties: { type: 'string' },
+      };
+      writeFileSync(destination, JSON.stringify(tools, null, 2) + '\n');
+    }
     if (relative.startsWith('scripts/')) {
       hashes.set(relative.slice('scripts/'.length), createHash('sha256').update(readFileSync(destination)).digest('hex'));
     }
