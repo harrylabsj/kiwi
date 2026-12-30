@@ -24,6 +24,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
         k !== "opening" &&
         k !== "share_link" &&
         k !== "excel_selection" &&
+        k !== "operation_proof" &&
         k !== "private_owner" &&
         k !== "expected_runtime" &&
         k !== "expected_artifact" &&
@@ -49,6 +50,8 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
   if (Object.hasOwn(data,"expected_artifact") && (typeof data.expected_runtime !== "string" ||
       typeof data.expected_artifact !== "string" || !/^sha256:[0-9a-f]{64}$/.test(data.expected_artifact)))
     throw Error("Invalid expected artifact");
+  if (Object.hasOwn(data,"operation_proof") && (data.operation_proof!=="v1" || data.owner_checks!=="v1"))
+    throw Error("Invalid operation proof");
   const opening = parseNewStoreRequest(data.opening);
   const created = Date.parse(opening.created_at);
   if (
@@ -70,6 +73,7 @@ export function parseOpeningLink(value: unknown, now = Date.now()) {
   }
   return {
     ...(typeof data.excel_selection === "string" ? { excelSelection: data.excel_selection } : {}),
+    ...(data.operation_proof==="v1"?{operationProof:true as const}:{}),
     ...(data.private_owner === true ? { privateOwner: true as const } : {}),
     ...(typeof data.expected_runtime==="string"?{expectedRuntime:data.expected_runtime}:{}),
     ...(typeof data.expected_artifact==="string"?{expectedArtifact:data.expected_artifact}:{}),

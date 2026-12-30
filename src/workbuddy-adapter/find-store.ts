@@ -1,3 +1,4 @@
+import { recheckOwner } from "./store-owner.js";
 /** A directory check stops before store discovery, owner authorization or deployment. */
 import { openLocalPage, ownerOutcome } from "./owner-browser.js";
 import { randomBytes } from "node:crypto";
@@ -7,7 +8,7 @@ import { createCatalogSession, RecoveryError } from "./recovery.js";
 
 type Status = Awaited<ReturnType<ReturnType<typeof createCatalogSession>["read"]>>;
 const actions = {
-  recoverable: "ask_owner_to_recover",
+  recoverable: "verify_original_account",
   multiple: "choose_original_store",
   pending: "check_original_opening",
   history: "check_original_history",
@@ -16,7 +17,7 @@ const actions = {
 } as const;
 
 const findings: Record<keyof typeof actions, string> = {
-  recoverable: "目录中有一处待核验的原店。如需找回，请返回 WorkBuddy 明确要求恢复原店。",
+  recoverable: "请使用开店时的 WorkBuddy 账号核对管理权限。",
   multiple: "目录中有多家店铺。请返回 WorkBuddy 选择要核对的原店。",
   pending: "目录中有正在办理的申请。请返回 WorkBuddy 查询原申请。",
   history: "目录中保留了原店历史。请返回 WorkBuddy 核对原店和授权。",
@@ -135,7 +136,9 @@ export async function findStore(
         response.writeHead(400).end("未匹配本次查店。");
         return;
       }
-      const finding = catalogFinding(await account.accept(callback));
+      const status = await account.accept(callback);
+      await recheckOwner(status.card?.origin, status.account?.merchant_id);
+      const finding = catalogFinding(status);
       response.once("finish", () => finish(finding));
       response.end(
         finding.status === "checked"

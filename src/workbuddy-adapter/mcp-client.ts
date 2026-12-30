@@ -1,3 +1,5 @@
+import { RECOVERY_GATEWAY } from "./oauth.js";
+import { operationHeaders, OwnerError, recheckOwner } from "./store-owner.js";
 /**
  * 本机适配器 MCP 客户端：固定实例 + WorkBuddy 专用头。
  *
@@ -18,6 +20,11 @@ export interface AdapterToolDefinition {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+}
+
+function parseOwnerDenial(buffer:Buffer) {
+  try {return JSON.parse(buffer.toString("utf8"))?.error==="workbuddy_owner_required";}
+  catch {return false;}
 }
 
 function parseMcpPayload(contentType: string, buffer: Buffer): unknown {
@@ -146,7 +153,16 @@ export class FixedInstanceMcpClient {
   }
 
   private async rpc(method: string, params: Record<string, unknown>, notification = false) {
+    if (method === "tools/call" && this.binding.instanceOrigin === RECOVERY_GATEWAY) await recheckOwner();
     assertFixedBindingUrl(this.binding, this.binding.mcpUrl);
+    const body=JSON.stringify({
+      jsonrpc: "2.0",
+      ...(notification ? {} : { id: this.nextId++ }),
+      method,
+      params,
+    });
+    const proof=this.binding.instanceOrigin===RECOVERY_GATEWAY ? {} :
+      await operationHeaders(this.binding.instanceOrigin,"/mcp",body,"Bearer "+this.token);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     try {
@@ -159,16 +175,12 @@ export class FixedInstanceMcpClient {
           headers: {
             "content-type": "application/json",
             accept: "application/json, text/event-stream",
+            ...proof,
             "x-kiwi-authorization": `Bearer ${this.token}`,
             ...(this.shareCode !== "" ? { "x-share-code": this.shareCode } : {}),
             ...(this.sessionId !== "" ? { "mcp-session-id": this.sessionId } : {}),
           },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            ...(notification ? {} : { id: this.nextId++ }),
-            method,
-            params,
-          }),
+          body,
         });
       } catch {
         throw new InstanceUnavailableError("MCP 实例不可达或超时");
@@ -177,6 +189,7 @@ export class FixedInstanceMcpClient {
         throw new Error("MCP 拒绝重定向");
       }
       const buffer = await readLimited(response);
+      if (response.status===403 && parseOwnerDenial(buffer)) throw new OwnerError();
       if (response.status === 401 || response.status === 403) {
         throw new InstanceAuthorizationError("MCP 认证失败或授权已撤销");
       }

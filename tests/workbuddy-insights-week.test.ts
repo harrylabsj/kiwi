@@ -130,7 +130,10 @@ async function merchant(
   });
   const addr = server.address();
   if (!addr || typeof addr === "string") throw Error("No loopback listener");
-  const origin = "http://127.0.0.1:" + addr.port;
+  const port = addr.port;
+  const origin = process.env.INSIGHTS_ADAPTER_BIN
+    ? "http://127.0.0.1:" + port
+    : "https://weekly-" + port + ".app.workbuddy.host";
   const token = oauth.issueTokenPair({
     client_id: "test-client",
     merchant_id: id,
@@ -144,6 +147,7 @@ async function merchant(
   };
   function bind(adapterDir: string) {
     mkdirSync(adapterDir, { recursive: true, mode: 0o700 });
+    if(!process.env.INSIGHTS_ADAPTER_BIN)writeFileSync(path.join(adapterDir,"fixture-port"),String(port));
     const keyFile = path.join(adapterDir, "adapter-key");
     if (!existsSync(keyFile))
       writeFileSync(keyFile, randomBytes(32).toString("base64url"), { mode: 0o600 });
@@ -241,11 +245,15 @@ beforeAll(async () => {
     const file = path.join(bin, "cli.mjs");
     await build({
       entryPoints: ["src/workbuddy-adapter/cli.ts"],
-      outfile: file,
+      outfile: path.join(bin,"adapter.mjs"),
       bundle: true,
       platform: "node",
       format: "esm",
       target: "node22.19",
+    });
+    await build({
+      entryPoints:["tests/workbuddy-week-host.mjs"],outfile:file,bundle:true,
+      platform:"node",format:"esm",target:"node22.19",banner:{js:"#!/usr/bin/env node"},
     });
     chmodSync(file, 0o755);
     symlinkSync(file, path.join(bin, "kiwi-workbuddy-adapter"));

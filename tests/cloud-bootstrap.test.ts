@@ -10,6 +10,7 @@
  *
  * 本文件是**本机故障注入验证**，不代替真实平台/真实制品的实机证据。
  */
+import {fixtureEnv,signedFixtureRequest} from "./workbuddy-owner-fixture.js";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -163,6 +164,8 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+const fixtureOrigin="https://m1-runtime.example.app.workbuddy.host";
+const signedLocalFetch:typeof fetch=(url,init)=>fetch(url,signedFixtureRequest(fixtureOrigin,new URL(String(url)).pathname,init));
 function cloudEnv(options: {
   port: number;
   dataDir: string;
@@ -171,8 +174,9 @@ function cloudEnv(options: {
   sku?: string;
 }): Record<string, string | undefined> {
   return {
+    ...fixtureEnv,
     PORT: String(options.port),
-    KIWI_CLOUD_PUBLIC_ORIGIN: "https://m1-runtime.example.app.workbuddy.host",
+    KIWI_CLOUD_PUBLIC_ORIGIN: fixtureOrigin,
     KIWI_CLOUD_DATA_DIR: options.dataDir,
     KIWI_CLOUD_PROFILE: options.profilePath,
     KIWI_CLOUD_A2A_AUTH: options.auth ?? "bearer:KIWI_TEST_A2A_TOKEN",
@@ -201,12 +205,12 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     });
     const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
     try {
-      const store=new MerchantOAuthStore({db});
+      const store=new MerchantOAuthStore({db,workBuddyOrigin:fixtureOrigin});
       const clientFor=async(scope:string,principal="merchant-agent:"+MERCHANT_ID)=>{
         const issued=store.issueTokenPair({client_id:"test-client",merchant_id:MERCHANT_ID,
           principal_id:principal,scope});
         const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
-        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:""});
+        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:"",fetchImpl:signedLocalFetch});
         await client.initialize();
         return client;
       };
@@ -476,7 +480,7 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     const original=globalThis.fetch;
     const request=vi.spyOn(globalThis,"fetch").mockImplementation(async(input,init)=>{
       const url=new URL(String(input));
-      if(url.origin===opening.origin)return original(local+url.pathname+url.search,init);
+      if(url.origin===opening.origin)return original(local+url.pathname+url.search,signedFixtureRequest(opening.origin,url.pathname,init));
       if(url.hostname!=="127.0.0.1")throw Error("external request blocked");
       return original(input,init);
     });
@@ -552,13 +556,13 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     let runtime=await start();
     const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
     try{
-      const issued=new MerchantOAuthStore({db}).issueTokenPair({client_id:"reception-test",merchant_id:MERCHANT_ID,
+      const issued=new MerchantOAuthStore({db,workBuddyOrigin:fixtureOrigin}).issueTokenPair({client_id:"reception-test",merchant_id:MERCHANT_ID,
         principal_id:"merchant-agent:"+MERCHANT_ID,scope:"merchant:read merchant:reception-control"});
       const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
       const connect=async()=>{
         // Keep the test process from pooling a socket from the previous Runtime.
         const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:"",
-          fetchImpl:(url,init)=>{const headers=new Headers(init?.headers);headers.set("connection","close");return fetch(url,{...init,headers});}});
+          fetchImpl:signedLocalFetch});
         await client.initialize();
         return async(args:Record<string,unknown>)=>(await client.callTool("kiwi_merchant_reception_control",args)).structuredContent;
       };
