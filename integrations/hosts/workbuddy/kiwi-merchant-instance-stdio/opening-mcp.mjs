@@ -96,6 +96,7 @@ export function createOpeningMcpServer(options) {
 // Separate registration: claiming an existing application never needs the
 // right to allocate a new one, nor a complete account inventory.
 import { createOriginalClaim } from "./original-claim.mjs";
+export { signedClaimTransport } from "./claim-transport.mjs";
 export function createClaimMcpServer(provider) {
   const claim = createOriginalClaim(provider);
   const definitions = [

@@ -9,7 +9,13 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-const { createClaimMcpServer } = await import(
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
+import { MerchantOAuthStore } from "../dist/auth/merchant-oauth.js";
+import { workBuddyGate } from "../dist/auth/workbuddy-owner.js";
+import { originalClaimHandler, CLAIM_PATH } from "../dist/cloud/original-claim.js";
+const { createClaimMcpServer, signedClaimTransport } = await import(
   process.env.KIWI_TEST_CLAIM_MODULE ??
     "../integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-mcp.mjs"
 );
@@ -141,6 +147,55 @@ const target = {
   storeName: card.name,
   description: card.description,
 };
+const db = new DatabaseSync(":memory:");
+new MerchantOAuthStore({ db, workBuddyOrigin: origin });
+const gate = workBuddyGate(db, {
+  origin,
+  merchantId,
+  appId: target.appId,
+  originalScope: target.accountScope,
+  publicKeyHex: authority.publicKey
+    .export({ type: "spki", format: "der" })
+    .subarray(-32)
+    .toString("hex"),
+});
+const listener = createServer((req, res) => {
+  assert.equal(req.url, CLAIM_PATH);
+  assert.equal(req.headers.cookie, undefined);
+  assert.equal(req.headers["x-share-code"], config.claimFixture.testAccess);
+  originalClaimHandler(gate, service, (nonce) => {
+    const expires = Date.now() + 60000,
+      version = "0.12.54";
+    const message = ["kiwi.original-instance.v1", origin, keyThumbprint, version, nonce, expires];
+    return {
+      origin,
+      thumbprint: keyThumbprint,
+      version,
+      expires,
+      publicKeyPem: raw.publicKeyPem,
+      signature: sign(null, Buffer.from(JSON.stringify(message)), raw.privateKeyPem).toString(
+        "hex",
+      ),
+    };
+  })(req, res);
+});
+listener.listen(0, "127.0.0.1");
+await once(listener, "listening");
+const transport = signedClaimTransport({
+  currentAccount: async () => target.accountScope,
+  signOperation: async (raw) => sign(null, raw, authority.privateKey).toString("hex"),
+  readAccess: async () => config.claimFixture.testAccess,
+  async fetchImpl(url, init) {
+    assert.equal(url, origin + CLAIM_PATH);
+    assert.equal(init.credentials, "omit");
+    if (JSON.parse(init.body).action === "begin") begins++;
+    const r = await fetch("http://127.0.0.1:" + listener.address().port + CLAIM_PATH, {
+      ...init,
+      headers: { ...init.headers, connection: "close" },
+    });
+    return new Response(await r.text(), { status: r.status, headers: r.headers });
+  },
+});
 const server = createClaimMcpServer({
   authorityKey: authority.publicKey,
   async currentOwner() {
@@ -183,30 +238,7 @@ const server = createClaimMcpServer({
     });
     assert.equal(decision.status, 200);
   },
-  async stageAccess() {
-    const access = await service.submitAccessShareLink(
-      origin + "/?sharecode=" + config.claimFixture.testAccess,
-      "workbuddy-share-v1-2026-10-27",
-    );
-    return access.consentGranted;
-  },
-  async runtime(_, path, body) {
-    if (path.endsWith("/connect")) return service.getSummary();
-    if (path.endsWith("/begin")) {
-      begins++;
-      await service.begin();
-      return { status: "succeeded" };
-    }
-    if (path.endsWith("/reference")) {
-      const pairing = service.getPairing();
-      return {
-        enrollment_id: pairing ? new URL(pairing.verificationUri).pathname.split("/").at(-1) : null,
-      };
-    }
-    if (path.endsWith("/owner-proof"))
-      return { proof: service.ownerProof(body.enrollment_id, body.challenge) };
-    throw Error("unsupported route");
-  },
+  runtime: transport,
   async catalog(_, path, body) {
     return account(path, body);
   },
@@ -265,5 +297,8 @@ try {
 } finally {
   await client.close();
   await server.close();
+  listener.close();
+  listener.closeAllConnections();
+  db.close();
   rmSync(root, { recursive: true, force: true });
 }
