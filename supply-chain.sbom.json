@@ -1,7 +1,7 @@
 {
   "sbom_version": 1,
   "package": "@harrylabsj/kiwi",
-  "package_version": "0.12.53",
+  "package_version": "0.12.54",
   "runtime_dependencies": [
     {
       "name": "@earendil-works/chord",
@@ -71,14 +71,14 @@
     }
   ],
   "artifact": {
-    "name": "harrylabsj-kiwi-0.12.53.tgz",
-    "sha256": "f64ddb5771316008889e8c1c265a3270124a05f12369666fdf572147904cfbec",
-    "bytes": 4155340
+    "name": "harrylabsj-kiwi-0.12.54.tgz",
+    "sha256": "82b83a4a3042892fa08a9ce2e37ae1c44ccc7ba7d94b1d1be87fecec1aa5944d",
+    "bytes": 4168282
   },
   "mcp_protocol_versions": [
     "2024-11-05",
     "2025-06-18",
     "2025-11-25"
   ],
-  "generated_at": "2026-12-30T05:19:07.289Z"
+  "generated_at": "2026-12-30T13:15:53.599Z"
 }
