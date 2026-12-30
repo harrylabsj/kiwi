@@ -73,7 +73,14 @@ export async function verifyStoreOwner({
     );
     if (record.accountScope !== scope) return { code: "WORKBUDDY_ACCOUNT_MISMATCH" };
     const apps = await accountApplications(readPage, scope);
-    const app = apps.find((row) => row.appId === record.appId);
+    const matches = apps.filter(
+      (row) =>
+        row.appId === record.appId ||
+        row.origin === record.origin ||
+        row.openingRef === record.openingRef,
+    );
+    check(matches.length === 1 && matches[0].appId === record.appId);
+    const app = matches[0];
     check(
       app?.kind === "merchant" &&
         app.canManage &&
@@ -136,6 +143,8 @@ export async function verifyStoreOwner({
       record?.openingRef === openingRef &&
         record.appId === installation.app_id &&
         record.origin === installation.runtime_origin &&
+        (!Object.hasOwn(record, "merchantId") || record.merchantId === identity.merchantId) &&
+        (!identity.historicalCard || record.bindingRef === identity.historicalCard.binding_ref) &&
         record.originalDeployment === true,
     );
     owner = record.accountScope;

@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createServer, type IncomingMessage } from "node:http";
 import { once } from "node:events";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { workBuddyGate } from "../src/auth/workbuddy-owner.js";
 import { OWNER_HEADER } from "../src/auth/workbuddy-request.js";
 import { MerchantOAuthStore, MerchantOAuthServer, pkceS256 } from "../src/auth/merchant-oauth.js";
@@ -10,6 +10,7 @@ import { MerchantOAuthVerifier } from "../src/auth/merchant-authorization.js";
 import { WorkBuddyHeaderAuthVerifier } from "../src/mcp/merchant-auth.js";
 import { createMerchantHttpHandler } from "../src/mcp/merchant-server.js";
 import { withStoreOwner, operationHeaders } from "../src/workbuddy-adapter/store-owner.js";
+import { refreshAdapterToken, RenewalRequired } from "../src/workbuddy-adapter/oauth.js";
 import { FixedInstanceMcpClient } from "../src/workbuddy-adapter/mcp-client.js";
 import { createFixedInstanceBinding } from "../src/workbuddy-adapter/binding.js";
 import { MerchantWorkbenchService } from "../src/merchant/workbench-service.js";
@@ -270,6 +271,82 @@ it("撤销旧授权失败时整笔回滚，不会留下半绑定或影响其他�
     workBuddyGate(db, policy);
     expect(store.getAccessToken(old.access_token)).toBeUndefined();
   } finally {
+    db.close();
+  }
+});
+
+it.each(["", "<html>proxy</html>", "null", "{broken"])(
+  "代理返回 400 时不误判授权过期 %s",
+  async (raw) => {
+    const refresh = (body: string) =>
+      refreshAdapterToken({
+        binding: createFixedInstanceBinding({ instanceUrl: origin + "/mcp" }),
+        metadata: {
+          issuer: origin,
+          registration_endpoint: origin + "/oauth/register",
+          authorization_endpoint: origin + "/oauth/authorize",
+          token_endpoint: origin + "/oauth/token",
+          scopes_supported: ["merchant:read"],
+        },
+        clientId: "fixture",
+        refreshToken: "fixture",
+        shareCode: "",
+        fetchImpl: async () => new Response(body, { status: 400 }),
+      });
+    await expect(refresh(raw)).rejects.toThrow("远端 HTTP 400");
+    await expect(refresh('{"error":"invalid_grant"}')).rejects.toBeInstanceOf(RenewalRequired);
+  },
+);
+
+it("正负 30 秒时钟偏差可用，过期、过远未来和重放仍拒绝", async () => {
+  const db = new DatabaseSync(":memory:");
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  try {
+    new MerchantOAuthStore({ db });
+    const gate = workBuddyGate(db, policy);
+    for (const delta of [-46000, -30000, 30000, 46000]) {
+      clock.mockReturnValue(now + delta);
+      const headers = await withStoreOwner(
+        async () => owner(),
+        () => operationHeaders(origin, "/oauth/token", "x"),
+      );
+      clock.mockReturnValue(now);
+      const request = { method: "POST", headers } as IncomingMessage;
+      expect(gate(request, "/oauth/token", "x")).toBe(Math.abs(delta) === 30000);
+      expect(gate(request, "/oauth/token", "x")).toBe(false);
+    }
+  } finally {
+    clock.mockRestore();
+    db.close();
+  }
+});
+
+it("原应用和部署配置冲突时告警，不泄露标识、不撤销原授权或改绑", () => {
+  const db = new DatabaseSync(":memory:");
+  const warnings = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const store = new MerchantOAuthStore({ db });
+    const grant = store.issueTokenPair(roles);
+    for (const invalid of [
+      { configuredAppId: "other" },
+      { publicKeyHex: "bad" },
+      { originalScope: undefined },
+    ]) {
+      const gate = workBuddyGate(db, { ...policy, ...invalid });
+      expect(gate({} as IncomingMessage, "/mcp", "")).toBe(false);
+      expect(store.getAccessToken(grant.access_token)).toBeDefined();
+    }
+    workBuddyGate(db, policy);
+    workBuddyGate(db, { ...policy, originalScope: b });
+    const log = warnings.mock.calls.flat().join("");
+    expect(log).toMatch(/APP_ID_CONFLICT/);
+    expect(log).toMatch(/OWNER_PIN_CONFLICT/);
+    expect(warnings).toHaveBeenCalledTimes(4);
+    for (const field of [appId, origin, a, b, policy.publicKeyHex, roles.merchant_id])
+      expect(log).not.toContain(field);
+  } finally {
+    warnings.mockRestore();
     db.close();
   }
 });

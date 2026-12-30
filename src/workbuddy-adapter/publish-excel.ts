@@ -1,3 +1,4 @@
+import { preserveOwnerFailure } from "./store-owner.js";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { extname, isAbsolute } from "node:path";
@@ -214,7 +215,8 @@ export async function lookupExcelReceipt(
             : {}),
         }
       : unknown;
-  } catch {
+  } catch (error) {
+    preserveOwnerFailure(error);
     return unknown;
   }
 }
@@ -291,6 +293,7 @@ export async function retryFailedRows(
       ? { ...verified, retried_rows: selected }
       : unknown;
   } catch (error) {
+    if (!sent) preserveOwnerFailure(error);
     if (!sent && error instanceof EndpointUnverified)
       return { status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" };
     return sent ? unknown : { status: "blocked", code: "REVIEW_CURRENT_BATCH" };
@@ -450,6 +453,7 @@ async function publishPreparedSheet(
     }
     return projectReceipt(body, sheet);
   } catch (error) {
+    if (!sent) preserveOwnerFailure(error);
     if (!sent && error instanceof EndpointUnverified)
       return { status: "blocked", code: "ORIGINAL_ENDPOINT_UNVERIFIED" };
     if (!sent && signal?.aborted) return { status: "cancelled", uploaded: false };

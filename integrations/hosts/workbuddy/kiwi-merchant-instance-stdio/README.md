@@ -8,6 +8,12 @@
 
 平台接入前需确认原账号跨设备的账号摘要稳定，原应用清单能返回开店引用，Catalog 可回读已发布原单，并验证切换账号时宿主关闭旧会话。单独升级客户端不能撤销云端令牌。
 
+#### 只读查店与配置故障
+
+商家同意只读查店后，受信宿主执行 `runStoreCommand(["find-store"])`。已经核实的连接器会话直接读取目录状态，尚未登记时可由本人完成临时只读授权。此入口不要求已有开店单，不提供经营权限，不读取本机店铺绑定。未经宿主核验的独立 CLI 对店铺操作统一返回 `WORKBUDDY_ACCOUNT_UNVERIFIED`。
+
+正式开店前需要 Ed25519 公钥和签名回调，实际部署前仍会验证签名。启动时若出现 `APP_ID_CONFLICT`，应核对开店单与部署配置。若出现 `OWNER_PIN_CONFLICT`，应核对原账号、应用、商家与原签名公钥。服务会拒绝经营请求，不覆盖已有绑定。现有实例不支持直接替换公钥做轮换，切勿删除已固定的归属记录。签名有效期仍为 45 秒，校验时允许签发端时钟快至 45 秒，过期或重复使用的证明仍被拒绝。
+
 #### 老店升级与验收
 
 1. 在受信宿主读取已认证原单和应用清单。无开店单的老店，只有目录明确返回 404 且已核实名片时，才检查历史档案。宿主提供 `readOriginalDeployments(query)` 和 `deploymentAuthorityKey`。仅接受唯一、匹配的原始部署档案。签名内容为 UTF-8 的 `JSON.stringify(["kiwi.original-deployment.v1", accountScope, merchantId, appId, origin, deploymentId, bindingRef, openingRef])`。无原单时 openingRef 为 null。档案由独立部署记录服务签发，禁止用当前管理员信息补造。缺记录或有冲突的店保留原状。
