@@ -79,7 +79,10 @@ export function originalClaimHandler(
         return deny();
       }
       if (
-        data.action === "begin" &&
+        // An expired grant requires a separately signed renewal. Never treat
+        // an in-flight or uncertain operation as an absent application.
+        ((data.action === "begin" && state.status === "idle") ||
+          (data.action === "renew" && state.status === "expired" && !service.getPairing())) &&
         only("storeName", "consent", "link", "idempotency_key") &&
         typeof data.storeName === "string" &&
         data.storeName.trim() &&
@@ -87,8 +90,7 @@ export function originalClaimHandler(
         data.consent === WORKBUDDY_CUSTODY_TERMS_VERSION &&
         typeof data.link === "string" &&
         typeof data.idempotency_key === "string" &&
-        /^claim-[a-f0-9]{64}$/.test(data.idempotency_key) &&
-        state.status === "idle"
+        /^claim-[a-f0-9]{64}$/.test(data.idempotency_key)
       ) {
         starting = true;
         try {

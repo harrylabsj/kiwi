@@ -21,13 +21,13 @@ export function signedClaimTransport({
     requireValid(
       typeof origin === "string" &&
         /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(origin) &&
-        ["instance", "status", "reference", "begin", "handoff"].includes(action) &&
+        ["instance", "status", "reference", "begin", "renew", "handoff"].includes(action) &&
         (await currentAccount()) === scope,
     );
     const access = await readAccess(target, signal);
     requireValid(typeof access === "string" && /^[A-Za-z0-9._~-]{1,4096}$/.test(access));
     const request = { ...fields, action };
-    if (action === "begin") {
+    if (action === "begin" || action === "renew") {
       request.storeName = target.storeName;
       request.consent = "workbuddy-share-v1-2026-10-27";
       request.link = origin + "/?sharecode=" + encodeURIComponent(access);

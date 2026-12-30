@@ -66,7 +66,7 @@ function reply(data) {
 
 export function createOpeningMcpServer(options) {
   const host = createWorkBuddyStoreHost(options);
-  const server = new Server({ name: "kiwi-workbuddy-opening", version: "0.2.110" },
+  const server = new Server({ name: "kiwi-workbuddy-opening", version: "0.2.111" },
     { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -100,17 +100,19 @@ export { signedClaimTransport } from "./claim-transport.mjs";
 export function createClaimMcpServer(provider) {
   const claim = createOriginalClaim(provider);
   const definitions = [
-    ["kiwi_claim_original_store", "仅店主明确要求认领当前未绑定原应用时使用，由本人在独立页确认。"],
+    ["kiwi_claim_original_store", "仅店主明确要求认领当前未绑定原应用时使用，由店主本人在 WorkBuddy 会话中选择是否认领并公开名片。"],
     ["kiwi_check_original_claim", "只核对原应用绑定和名片，结果未知时只查不重发。"],
   ].map(([name, description], i) => ({name, description,
     inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:i===1}}));
-  const server = new Server({ name:"kiwi-workbuddy-claim",version:"0.2.110" },{capabilities:{tools:{}}});
+  const server = new Server({ name:"kiwi-workbuddy-claim",version:"0.2.111" },{capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema, () => ({tools:definitions}));
   server.setRequestHandler(CallToolRequestSchema, async ({params}, extra) => {
     const index = definitions.findIndex(tool => tool.name === params.name);
     if (index < 0 || Object.keys(params.arguments ?? {}).length)
       return reply({status:"blocked",code:"INVALID_CLAIM_REQUEST"});
-    return reply(await claim(index === 1, extra.signal));
+    return reply(await claim(index === 1, extra.signal, {
+      server, requestId:extra.requestId, verifyOwner:provider.verifyConversationOwner,
+    }));
   });
   return server;
 }
