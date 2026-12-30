@@ -1,6 +1,6 @@
-// Trusted owner transports inject their own session + CSRF, prohibit redirects,
+// Original application commands use signed host requests. Catalog retains the owner session,
 // and stay scoped to the verified target. No private provider comes from MCP.
-import { randomBytes, verify, createHash } from "node:crypto";
+import { randomBytes, verify, createHash, createPublicKey } from "node:crypto";
 import { reviewClaim } from "./claim-review.mjs";
 
 const blocked = (code) => ({ status: "blocked", code });
@@ -84,6 +84,41 @@ async function original(p, signal) {
   return Object.freeze({ ...proof, fingerprint: hash(JSON.stringify(record.slice(2, -1))) });
 }
 
+// A signed host request also has to reach the independently pinned runtime.
+async function proveInstance(runtime, target) {
+  const nonce = randomBytes(32).toString("hex");
+  const result = await runtime("instance", { nonce }).catch(() => null);
+  requireClaim(
+    result && typeof result.publicKeyPem === "string" && result.publicKeyPem.length < 1024,
+    "CLAIM_RUNTIME_REQUIRED",
+  );
+  const key = createPublicKey(result.publicKeyPem);
+  const { crv, kty, x } = key.export({ format: "jwk" });
+  const message = [
+    "kiwi.original-instance.v1",
+    target.origin,
+    target.keyThumbprint,
+    result.version,
+    nonce,
+    result.expires,
+  ];
+  requireClaim(
+    key.asymmetricKeyType === "ed25519" &&
+      result.origin === target.origin &&
+      result.thumbprint === target.keyThumbprint &&
+      "sha256:" + hash(JSON.stringify({ crv, kty, x })) === target.keyThumbprint &&
+      typeof result.version === "string" &&
+      /^\d+\.\d+\.\d+$/.test(result.version) &&
+      Number.isSafeInteger(result.expires) &&
+      result.expires > Date.now() &&
+      result.expires <= Date.now() + 90000 &&
+      typeof result.signature === "string" &&
+      /^[a-f0-9]{128}$/.test(result.signature) &&
+      verify(null, Buffer.from(JSON.stringify(message)), key, Buffer.from(result.signature, "hex")),
+    "ORIGINAL_INSTANCE_MISMATCH",
+  );
+}
+
 export function createOriginalClaim(p) {
   for (const field of [
     "currentOwner",
@@ -92,7 +127,6 @@ export function createOriginalClaim(p) {
     "catalog",
     "openBrowser",
     "readBinding",
-    "stageAccess",
   ])
     if (typeof p?.[field] !== "function") throw Error("CLAIM_PROVIDER_REQUIRED");
   if (p.authorityKey?.asymmetricKeyType !== "ed25519" || p.authorityKey.type !== "public")
@@ -113,12 +147,11 @@ export function createOriginalClaim(p) {
           (await original(p, signal)).fingerprint === target.fingerprint,
           "ORIGINAL_APPLICATION_CHANGED",
         );
-      const runtime = (path, body) =>
-        p.runtime(target, "/merchant/api/v1/catalog/" + path, body, signal);
+      const runtime = (path, body) => p.runtime(target, path, body, signal);
       const status = async () => {
         // A cold runtime reports unknown until the live binding is revalidated.
         const remote = await p.readBinding(target, signal);
-        const local = await runtime("connect");
+        const local = await runtime("status");
         if (remote?.state === "absent" && !local.bindingId && local.published === false)
           return local.status;
         requireClaim(
@@ -139,12 +172,13 @@ export function createOriginalClaim(p) {
         await recheck();
         return state === "verified" ? { status: "bound", card_published: true } : pending;
       };
+      await proveInstance(runtime, target);
       const before = await status();
       if (before === "verified" || before === "binding_pending") return await finish(before);
       if (readOnly) return before === "idle" ? { status: "unbound" } : pending;
       requireClaim(["idle", "awaiting_confirmation"].includes(before), "CHECK_ORIGINAL_CLAIM");
       // Never stage a credential on an older runtime missing the code-free reference endpoint.
-      const initial = await runtime("connect/reference").catch(() => null);
+      const initial = await runtime("reference").catch(() => null);
       requireClaim(
         initial &&
           (before === "idle"
@@ -156,20 +190,16 @@ export function createOriginalClaim(p) {
         return blocked("AUTHORIZATION_DENIED");
       await recheck();
       if ((await status()) !== before) return pending;
-      if ((await runtime("connect/reference")).enrollment_id !== initial.enrollment_id)
-        return pending;
+      if ((await runtime("reference")).enrollment_id !== initial.enrollment_id) return pending;
       if (before === "idle") {
         await recheck();
         submitted = true;
-        // Private host stages only this application's protected sharing credential.
-        requireClaim((await p.stageAccess(target, signal)) === true, "ACCESS_NOT_VERIFIED");
-        await recheck();
-        const begun = await runtime("connect/begin", {
+        const begun = await runtime("begin", {
           idempotency_key: "claim-" + target.fingerprint,
         });
         if (begun?.status !== "succeeded") return pending;
       }
-      const { enrollment_id: id } = await runtime("connect/reference");
+      const { enrollment_id: id } = await runtime("reference");
       if (before !== "idle" && initial.enrollment_id !== id) return pending;
       if (typeof id !== "string" || !/^enr_[a-zA-Z0-9_-]{24}$/.test(id)) return pending;
       const path = "/v1/accounts/enrollments/" + id;
@@ -192,7 +222,7 @@ export function createOriginalClaim(p) {
         "TRUSTED_OWNER_PROOF_REQUIRED",
       );
       await recheck();
-      const { proof } = await runtime("connect/owner-proof", { enrollment_id: id, challenge });
+      const { proof } = await runtime("handoff", { enrollment_id: id, challenge });
       requireClaim(
         typeof proof === "string" && /^[0-9a-f]{64}$/.test(proof),
         "TRUSTED_OWNER_PROOF_REQUIRED",
@@ -200,7 +230,7 @@ export function createOriginalClaim(p) {
       await recheck();
       if (
         (await status()) !== "awaiting_confirmation" ||
-        (await runtime("connect/reference")).enrollment_id !== id
+        (await runtime("reference")).enrollment_id !== id
       )
         return pending;
       signal.throwIfAborted();

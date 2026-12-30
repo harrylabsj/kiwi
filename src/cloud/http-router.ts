@@ -54,6 +54,7 @@ export interface CloudRouterOptions {
   merchantHomePage?: CloudRequestListener;
   /** New installations use the automatic enrollment flow exclusively. */
   automaticOpening?:boolean;
+  originalClaim?: CloudRequestListener;
   /** Conversation-only entry for new installations or a verified per-store pilot. */
   chatPilotPage?: CloudRequestListener;
   /** 店主微信配对和授权静态壳，复用商家会话和管理 API。 */
@@ -158,6 +159,11 @@ export function createCloudRouter(options: CloudRouterOptions): CloudRequestList
       return;
     }
     const pathname = url.pathname;
+    if (pathname === "/control/original-claim") {
+      if (options.automaticOpening || !options.originalClaim) writeJson(res,404,{error:"not_found"},NO_STORE);
+      else options.originalClaim(req,res);
+      return;
+    }
 
     // 1) 平台数据面：业务 router 不接管（平台在更外层处理；到此即明确 404）。
     if (pathname === "/.cloud" || pathname.startsWith("/.cloud/")) {

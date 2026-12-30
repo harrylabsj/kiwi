@@ -10,7 +10,7 @@
  *
  * 本文件是**本机故障注入验证**，不代替真实平台/真实制品的实机证据。
  */
-import {fixtureEnv,signedFixtureRequest} from "./workbuddy-owner-fixture.js";
+import {fixtureEnv,signedFixtureRequest,signFixture} from "./workbuddy-owner-fixture.js";
 import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
@@ -716,10 +716,31 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       expect(existsSync(staged)).toBe(false);
       const bootstrapFetch = await fetch(`http://127.0.0.1:${port}/admin-bootstrap.json`);
       expect(bootstrapFetch.status).toBe(404);
+      // Native claim works before login. A cookie, replay or modified body cannot authorize it.
+      const {operationDigest,OWNER_HEADER}=await import("../src/auth/workbuddy-request.js");
+      const pathForClaim="/control/original-claim";
+      const claimUrl="http://127.0.0.1:"+port+pathForClaim;
+      const command=JSON.stringify({action:"instance",nonce:"e".repeat(64)});
+      const signature=signFixture(fixtureOrigin,operationDigest(pathForClaim,command));
+      const postClaim=(body:string,proof?:string,cookie?:string)=>fetch(claimUrl,{
+        method:"POST",body,headers:{"content-type":"application/json",
+          ...(proof?{[OWNER_HEADER]:proof}:{}),...(cookie?{cookie}:{})},
+      });
+      expect((await postClaim(command)).status).toBe(403);
+      expect((await postClaim(JSON.stringify({action:"status"}),signature)).status).toBe(403);
+      const claimResponse=await postClaim(command,signature);
+      expect(claimResponse.status).toBe(200);
+      const signed=await claimResponse.json() as {origin:string;thumbprint:string;version:string;expires:number;signature:string};
+      expect(signed.origin).toBe(fixtureOrigin);
+      expect((await postClaim(command,signature)).status).toBe(403);
+      const referenceBody=JSON.stringify({action:"reference"});
+      const reference=await postClaim(referenceBody,signFixture(fixtureOrigin,operationDigest(pathForClaim,referenceBody)));
+      expect(await reference.json()).toEqual({enrollment_id:null});
       const login = await fetch(`http://127.0.0.1:${port}/admin/login`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ password: importedPassword }).toString(), redirect: "manual" });
       expect(login.status).toBe(303);
       const cookie = login.headers.get("set-cookie")?.split(";")[0];
       expect(cookie).toBeDefined();
+      expect((await postClaim(command,undefined,cookie)).status).toBe(403);
       const connection = await fetch(`http://127.0.0.1:${port}/merchant/api/v1/catalog/connect`, { headers: { cookie: cookie! } });
       expect(connection.status).toBe(200);
       expect(await connection.json()).toMatchObject({ status: "idle", published: false });
@@ -740,6 +761,8 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       const { verify } = await import("node:crypto");
       const valid = (n:string) => verify(null,Buffer.from(JSON.stringify(["kiwi.original-instance.v1",
         record.origin,record.thumbprint,record.version,n,record.expires])),pem,Buffer.from(record.signature,"hex"));
+      expect(verify(null,Buffer.from(JSON.stringify(["kiwi.original-instance.v1",signed.origin,
+        signed.thumbprint,signed.version,"e".repeat(64),signed.expires])),pem,Buffer.from(signed.signature,"hex"))).toBe(true);
       expect(valid(nonce)).toBe(true);
       expect(valid("c".repeat(64))).toBe(false);
       expect(logLines.join(" ")).toContain("已导入一次性管理员引导凭据");

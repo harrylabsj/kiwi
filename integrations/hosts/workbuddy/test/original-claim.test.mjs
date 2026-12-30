@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign, createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createClaimMcpServer } from "../kiwi-merchant-instance-stdio/opening-mcp.mjs";
@@ -10,13 +10,16 @@ const claim = "kiwi_claim_original_store",
   read = "kiwi_check_original_claim";
 async function setup(t, opts = {}) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const instance = generateKeyPairSync("ed25519");
+  const { crv, kty, x } = instance.publicKey.export({ format: "jwk" });
   const target = {
     accountScope: "sha256:" + "3".repeat(64),
     merchantId: "merchant_test",
     appId: "wbapp_test",
     origin: "https://qa.app.workbuddy.host",
     deploymentId: "deploy_1",
-    keyThumbprint: "a".repeat(43),
+    keyThumbprint:
+      "sha256:" + createHash("sha256").update(JSON.stringify({ crv, kty, x })).digest("hex"),
     cardDigest: "sha256:" + "5".repeat(64),
     storeName: "验收店 <QA>",
     description: "仅验收，不销售",
@@ -90,26 +93,44 @@ async function setup(t, opts = {}) {
           }
         : { state: "absent" };
     },
-    async stageAccess() {
-      counts.stage++;
-      return true;
-    },
     async runtime(_, path, body) {
-      if (path.endsWith("/connect"))
+      if (path === "instance") {
+        const expires = Date.now() + 60000,
+          version = "0.12.54";
+        const message = [
+          "kiwi.original-instance.v1",
+          target.origin,
+          target.keyThumbprint,
+          version,
+          opts.replay ? "0".repeat(64) : body.nonce,
+          expires,
+        ];
+        return {
+          expires,
+          version,
+          origin: target.origin,
+          thumbprint: target.keyThumbprint,
+          publicKeyPem: instance.publicKey.export({ type: "spki", format: "pem" }),
+          signature: sign(null, Buffer.from(JSON.stringify(message)), instance.privateKey).toString(
+            "hex",
+          ),
+        };
+      }
+      if (path === "status")
         return {
           status: state,
           published: state === "published",
           bindingId: state === "published" ? "b" : null,
         };
-      if (path.endsWith("/begin")) {
+      if (path === "begin") {
+        counts.stage++;
         counts.begin++;
         state = "awaiting_confirmation";
         return { status: "succeeded" };
       }
-      if (path.endsWith("/reference"))
+      if (path === "reference")
         return opts.old ? {} : { enrollment_id: state === "idle" ? null : id };
-      if (path.endsWith("/owner-proof") && body.enrollment_id === id)
-        return { proof: "f".repeat(64) };
+      if (path === "handoff" && body.enrollment_id === id) return { proof: "f".repeat(64) };
       throw Error("Unexpected path");
     },
     async catalog(_, path, body) {
@@ -171,6 +192,7 @@ test("原应用经独立确认后绑定，查询与重复请求无写入", async
   assert.deepEqual(counts, { pages: 1, stage: 1, begin: 1, grant: 1 });
 });
 for (const [flag, code] of Object.entries({
+  replay: "ORIGINAL_INSTANCE_MISMATCH",
   old: "CLAIM_RUNTIME_REQUIRED",
   deny: "AUTHORIZATION_DENIED",
   invalid: "ORIGINAL_CONTROL_UNVERIFIED",

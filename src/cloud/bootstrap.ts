@@ -181,6 +181,7 @@ import {
 } from "./config.js";
 import { createChallengeResponder } from "./binding/runtime-challenge.js";
 import type { BindingChallengeStore } from "./binding/proofs.js";
+import { originalClaimHandler } from "./original-claim.js";
 import { createCloudRouter, type CloudRequestListener } from "./http-router.js";
 import {
   bindProductTableToCatalog,
@@ -796,6 +797,15 @@ export async function bootstrapCloudRuntime(
    */
   const marketplacePlatforms = (): Promise<readonly TradePlatformRule[]> =>
     tradePlatformRulesCache.refresh();
+  // Proves possession of this runtime key, never historical WorkBuddy ownership.
+  const instanceProof = (nonce: string) => {
+    const origin = config.publicOrigin;
+    const thumbprint = publicKeyThumbprint(signingIdentity.publicKeyPem);
+    const expires = Date.now() + 60_000;
+    const message = JSON.stringify(["kiwi.original-instance.v1", origin, thumbprint, PRODUCT_VERSION, nonce, expires]);
+    return { origin, thumbprint, version: PRODUCT_VERSION, expires,
+      signature: sign(null, Buffer.from(message), signingIdentity.privateKeyPem).toString("hex") };
+  };
   let directConnection: MerchantConnectionService | undefined;
   let catalogMerchantIdForProducts: () => string | undefined = () => undefined;
   const fileProductSource: CloudProductSourceHandle | undefined =
@@ -1865,15 +1875,7 @@ export async function bootstrapCloudRuntime(
               ...(summary.code !== null ? { errorCode: summary.code } : {}),
             };
           },
-          // Proves possession of this runtime key, never historical WorkBuddy ownership.
-          instanceProof: (nonce) => {
-            const origin = config.publicOrigin;
-            const thumbprint = publicKeyThumbprint(signingIdentity.publicKeyPem);
-            const expires = Date.now() + 60_000;
-            const message = JSON.stringify(["kiwi.original-instance.v1", origin, thumbprint, PRODUCT_VERSION, nonce, expires]);
-            return { origin, thumbprint, version: PRODUCT_VERSION, expires,
-              signature: sign(null, Buffer.from(message), signingIdentity.privateKeyPem).toString("hex") };
-          },
+          instanceProof,
           ownerProof: (id, challenge) => directConnection!.ownerProof?.(id, challenge) ?? null,
           getPairing: async () => {
             const pairing = directConnection!.getPairing();
@@ -2417,6 +2419,10 @@ export async function bootstrapCloudRuntime(
     }),
     ...(chatPilot ? {chatPilotPage} : legacyEntry(await import("../http/merchant-management/page.js"))),
     automaticOpening:!!installed,
+    ...(!installed && !config.workbuddyOpening && directConnection && assembly.serverOptions.checkWorkBuddyOwner
+      ? { originalClaim: originalClaimHandler(assembly.serverOptions.checkWorkBuddyOwner, directConnection,
+          nonce => ({...instanceProof(nonce), publicKeyPem: signingIdentity.publicKeyPem})) }
+      : {}),
     readiness,
     a2aPaths: [CLOUD_A2A_PATH],
     // I-01 回显探针：默认关闭；只有显式 KIWI_CLOUD_PROBE_ECHO=1 才挂载。
