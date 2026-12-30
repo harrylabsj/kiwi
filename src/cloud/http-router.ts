@@ -227,7 +227,7 @@ export function createCloudRouter(options: CloudRouterOptions): CloudRequestList
 
     // No legacy enrollment or manual pairing on a new conversation-only store.
     if(options.automaticOpening && (pathname==="/pairing/redeem"||
-      /^\/merchant\/api\/(?:v1\/)?(?:onboarding(?:\/.*)?|catalog\/connect\/(?:begin|pairing|owner-proof))$/.test(pathname))){
+      /^\/merchant\/api\/(?:v1\/)?(?:onboarding(?:\/.*)?|catalog\/connect\/(?:begin|pairing|reference|instance-proof|owner-proof))$/.test(pathname))){
       writeJson(res,404,{error:"not_found"},NO_STORE);
       return;
     }

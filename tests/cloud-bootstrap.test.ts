@@ -703,7 +703,7 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     const logLines: string[] = [];
     const port = await freePort();
     const instance = await bootstrapCloudRuntime({
-      env: cloudEnv({ port, dataDir, profilePath, sku: TEST_SKU }), artifactRoot,
+      env: cloudEnv({ port, dataDir, profilePath, sku: TEST_SKU, auth: "signature" }), artifactRoot,
       log: (line) => logLines.push(line),
     });
     try {
@@ -721,6 +721,23 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       expect(await connection.json()).toMatchObject({ status: "idle", published: false });
       const pairing = await fetch(`http://127.0.0.1:${port}/merchant/api/v1/catalog/connect/pairing`, { headers: { cookie: cookie! } });
       expect(await pairing.json()).toEqual({ pairing: null });
+      const base = "http://127.0.0.1:" + port;
+      const session = await fetch(base + "/merchant/api/session", { headers: { cookie: cookie! } });
+      const { csrf_token } = await session.json() as { csrf_token:string };
+      const nonce = "b".repeat(64);
+      const proof = await fetch(base + "/merchant/api/v1/catalog/connect/instance-proof", {
+        method: "POST", headers: { cookie:cookie!, "x-csrf-token":csrf_token, "content-type":"application/json" },
+        body: JSON.stringify({nonce}),
+      });
+      expect(proof.status).toBe(200);
+      const record = await proof.json() as {origin:string;thumbprint:string;version:string;expires:number;signature:string};
+      const card = await (await fetch(base+"/.well-known/agent-card.json")).json() as {securitySchemes:Record<string,{publicKeyPem:string}>};
+      const pem = card.securitySchemes["kiwi-signature"]!.publicKeyPem;
+      const { verify } = await import("node:crypto");
+      const valid = (n:string) => verify(null,Buffer.from(JSON.stringify(["kiwi.original-instance.v1",
+        record.origin,record.thumbprint,record.version,n,record.expires])),pem,Buffer.from(record.signature,"hex"));
+      expect(valid(nonce)).toBe(true);
+      expect(valid("c".repeat(64))).toBe(false);
       expect(logLines.join(" ")).toContain("已导入一次性管理员引导凭据");
     } finally { await instance.close(); }
   });

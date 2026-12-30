@@ -111,7 +111,7 @@ beforeAll(async () => {
         device_code: "MUST_NOT_LEAK", user_code: "SAMPLE-CODE",
         ...(summaryErrorCode !== undefined ? { errorCode: summaryErrorCode } : {}),
       }),
-      getPairing: async () => ({ user_code: "SAMPLE-CODE", verification_uri: "https://catalog.example/portal/connect/test", expires_at: "2030-01-01T00:00:00Z", grant: "MUST_NOT_LEAK" }),
+      getPairing: async () => ({ user_code: "SAMPLE-CODE", verification_uri: "https://catalog.example/portal/connect/enr_123456789012345678901234", expires_at: "2030-01-01T00:00:00Z", grant: "MUST_NOT_LEAK" }),
       begin: async () => { beginCalls += 1; if (missingShareLink) throw new MerchantConnectError("ACCESS_SHARE_LINK_REQUIRED", "safe"); if (failBegin) throw new Error("MUST_NOT_LEAK"); },
       getAccess: async () => currentAccess(),
       setAccessMode: async (mode: "auto" | "share_code" | "no_share_code") => {
@@ -191,10 +191,11 @@ describe("runtime Catalog connection API", () => {
       });
     const challenge = { enrollment_id: "enr_test", challenge: "challenge" };
     const test = { sku: "SKU1", confirm_test_inquiry: true };
-    for (const [path, body] of [[proof, challenge], [check, test]] as const) {
+    for (const [path, body] of [[proof, challenge], ["/catalog/connect/instance-proof", {nonce:"a".repeat(64)}], [check, test]] as const) {
       expect((await post(operator, path, body)).status).toBe(403);
       expect((await post(owner, path, body, false)).status).toBe(403);
     }
+    expect((await post(owner, "/catalog/connect/instance-proof", {nonce:"short"})).status).toBe(422);
     expect(await (await post(owner, proof, challenge)).json()).toEqual({ proof: "proof" });
     expect((await post(owner, proof, { ...challenge, enrollment_id: "enr_wrong" })).status).toBe(409);
     expect((await post(owner, check, { sku: "SKU1" })).status).toBe(200);
@@ -271,7 +272,7 @@ describe("runtime Catalog connection API", () => {
 
   it("requires an owner session for summary and pairing", async () => {
     const operator = await login("operator");
-    for (const path of ["/catalog/connect", "/catalog/connect/pairing"]) {
+    for (const path of ["/catalog/connect", "/catalog/connect/pairing", "/catalog/connect/reference"]) {
       expect((await fetch(base + "/merchant/api/v1" + path)).status).toBe(401);
       expect((await fetch(base + "/merchant/api/v1" + path, { headers: { cookie: operator.cookie } })).status).toBe(403);
     }
@@ -332,8 +333,11 @@ describe("runtime Catalog connection API", () => {
     const owner = await login();
     const summary = await (await fetch(base + "/merchant/api/v1/catalog/connect", { headers: { cookie: owner.cookie } })).json();
     expect(summary).toEqual({ status: "preparing", stage: "authorize", published: false, agentId: null, bindingId: null, bindingExpiresAt: null, errorCode: null });
+    const reference = await fetch(base + "/merchant/api/v1/catalog/connect/reference", { headers: { cookie: owner.cookie } });
+    expect(reference.headers.get("cache-control")).toContain("no-store");
+    expect(await reference.json()).toEqual({ enrollment_id: "enr_123456789012345678901234" });
     const pairing = await (await fetch(base + "/merchant/api/v1/catalog/connect/pairing", { headers: { cookie: owner.cookie } })).json();
-    expect(pairing).toEqual({ pairing: { user_code: "SAMPLE-CODE", verification_uri: "https://catalog.example/portal/connect/test", expires_at: "2030-01-01T00:00:00Z" } });
+    expect(pairing).toEqual({ pairing: { user_code: "SAMPLE-CODE", verification_uri: "https://catalog.example/portal/connect/enr_123456789012345678901234", expires_at: "2030-01-01T00:00:00Z" } });
     summaryErrorCode = "upstream body MUST_NOT_LEAK";
     try {
       const rejected = await (await fetch(base + "/merchant/api/v1/catalog/connect", { headers: { cookie: owner.cookie } })).json() as { errorCode: string };
