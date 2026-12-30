@@ -4810,7 +4810,7 @@
     },
     {
       "path": "scripts/build-npm-shipping.mjs",
-      "sha256": "sha256:4d18b57f7c042a0213d182434d750b8f626843315b5df82a0ec7b0ee5170c5f2"
+      "sha256": "sha256:6c3660f4b21c3a6e5f95dc2ff1bc5e2a33c2cc51eacd6da43e033d5445f7bb11"
     },
     {
       "path": "scripts/build-portfolio-release-index.mjs",
@@ -4826,7 +4826,7 @@
     },
     {
       "path": "scripts/check-install-toolchain.mjs",
-      "sha256": "sha256:ccb86a2707cb23f385f6428eb8c3f28df9ad0c0fe59b584e2b29ffe4eafd9c69"
+      "sha256": "sha256:19912ca1da7e0ed1f87c14576443b9f28cfabad1b048c27c300ea7acf80930cf"
     },
     {
       "path": "scripts/check-stopped-store-copy.mjs",

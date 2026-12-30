@@ -176,7 +176,7 @@ export function buildShipping({
   if (
     inventory(path.join(out, "node_modules"))
       .filter((r) => /(?:^|\/)brace-expansion\/package.json$/.test(r.path))
-      .some((r) => json(path.join(out, "node_modules", r.path)).version !== "5.0.12")
+      .some((r) => json(path.join(out, "node_modules", r.path)).version !== "5.1.6")
   )
     throw new Error("SHIPPING_OVERRIDE_FAILED");
   // `npm audit` 在有公告时退出码为 1；这里要拿到完整 JSON 再做**已复核豁免**判定，
