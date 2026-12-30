@@ -9,7 +9,7 @@
 // after the original store-opening request has been issued and reserved through
 // the ONE owner transport, so nothing beyond that point is simulated.
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync, sign } from "node:crypto";
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
@@ -109,6 +109,13 @@ function setup(options = {}) {
 
   // Authenticated service-status projection (service_status.py shapes).
   const serviceStatusView = () => {
+    if (state.opening?.status === "published" && state.opening.installation) return {
+      ok:true,catalog_store_state:"recoverable",account:{merchant_id:MERCHANT,email_verified:true},
+      onboarding:{status:"published",authorization_url:"",expires_at:""},
+      card:{published:true,origin:state.opening.installation.runtime_origin,agent_id:"cagt_test",
+        binding_ref:"bound_"+"b".repeat(64),card_revision:1},
+      presence:{state:"stale",last_seen_at:""},listings:{used:24,total:100,plan:null},
+    };
     if (state.opening) return {
       ok: true, catalog_store_state: "pending", opening_ref: state.opening.opening_ref,
       account: { merchant_id: MERCHANT, email_verified: true },
@@ -198,6 +205,7 @@ function setup(options = {}) {
       const intent_digest = hash(["intent", body.request_id, body.profile]);
       const opening = {
         opening_id, merchant_id: MERCHANT,
+        ...(body.workbuddy_identity ? {workbuddy_account_ref:body.workbuddy_identity.proof.account_scope} : {}),
         request_ref: hash(["kiwi.opening-request.v1", MERCHANT, body.request_id]),
         actions: ["runtime:bind", "card:publish", "heartbeat"],
         status: "awaiting_consent", profile: body.profile, batch: body.batch ?? null,
@@ -210,7 +218,7 @@ function setup(options = {}) {
     if (init.method === "GET" && path.startsWith(base)) {
       state.counts.openingGet++;
       const id = path === base + "/current" ? state.opening?.opening_id : path.slice(base.length + 1);
-      if (!state.opening || state.opening.opening_id !== id) return denied(404);
+      if (state.noLedger || !state.opening || state.opening.opening_id !== id) return denied(404);
       return ok({ ...state.opening });
     }
     return denied(404);
@@ -890,9 +898,22 @@ test("账号不匹配或 openingRef 变化时恢复停止；非法回调在构�
   }
 });
 
+const signedHost = async ({accountScope,merchantId,requestId,audience}) => {
+  const now = Math.floor(Date.now()/1000);
+  return {proof:{purpose:"kiwi.workbuddy-account.v1", account_scope:accountScope, merchant_id:merchantId,
+    request_id:requestId,audience,issued_at:now,expires_at:now+60}, signature:"ab".repeat(64)};
+};
+
+test("正式入口没有平台账号签名时不创建原单", async () => {
+  const f = setup();
+  const api = createWorkBuddyStoreHost({...f.hostOptions,...f.platform});
+  assert.deepEqual(await api.openStore({storeName:SHOP}),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  assert.equal(f.state.counts.openingCreate,0);
+});
+
 test("WorkBuddy 新店入口从真实身份协议进入开店中心，不依赖模型传入查店结论", async () => {
   const f = setup();
-  const api = createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform });
+  const api = createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost });
   assert.equal(api.submitOnce, undefined);
   const result = await api.openStore({ storeName: SHOP });
   // The fixture has no signed platform application evidence. No deployment.
@@ -905,7 +926,131 @@ test("WorkBuddy 新店入口从真实身份协议进入开店中心，不依赖�
 
 test("新店入口缺少账号全量查店能力时不允许用旧的本机查店结果代替", () => {
   const f = setup();
-  assert.throws(() => createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform, readPage: undefined }));
+  assert.throws(() => createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost, readPage: undefined }));
   assert.equal(f.state.counts.createRequest, 0);
   assert.equal(f.state.counts.reserve, 0);
+});
+
+test("WorkBuddy 会话只允许店名，原单只读，缺少应用证明时不部署", async (t) => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const { createOpeningMcpServer } = await import("../kiwi-merchant-instance-stdio/opening-mcp.mjs");
+  const f = setup();
+  const options = { ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost };
+  assert.throws(() => createOpeningMcpServer({ ...options, readPage: undefined }));
+  const server = createOpeningMcpServer(options);
+  const client = new Client({ name: "owner-test", version: "1.0.0" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(b);
+  await client.connect(a);
+  const open = "kiwi_open_store", check = "kiwi_check_store_opening";
+  assert.deepEqual((await client.listTools()).tools.map(x => x.name), [open, check, "kiwi_check_store_access", "kiwi_authorize_original_store"]);
+  const call = async (name, args) => {
+    const r = await client.callTool({ name, arguments: args });
+    return JSON.parse(r.content[0].text);
+  };
+  for (const name of ["kiwi_check_store_access","kiwi_authorize_original_store"]) {
+    assert.equal((await call(name,{accountScope:"injected"})).code,"INVALID_OPENING_REQUEST");
+    assert.deepEqual(await call(name,{}),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  }
+  for (const args of [{}, { storeName: " " }, { storeName: SHOP, workbook: "/tmp/a.csv" },
+    { storeName: SHOP, appId: "other" }, { storeName: SHOP, confirm: true }])
+    assert.equal((await call(open, args)).code, "INVALID_OPENING_REQUEST");
+  assert.equal((await call(check, { storeName: SHOP })).code, "INVALID_OPENING_REQUEST");
+  assert.equal((await call(check, {})).status, "blocked");
+  assert.equal(f.state.counts.reserve, 0);
+  assert.equal(f.state.counts.openingCreate, 0);
+  const result = await call(open, { storeName: SHOP });
+  assert.equal(result.status, "blocked");
+  assert.deepEqual(Object.keys(result), ["status", "code"]);
+  assert.equal(f.state.counts.exchange, 1);
+  assert.equal(f.state.counts.openingCreate, 1);
+  assert.equal(f.state.counts.review, 1);
+  assert.equal(f.state.counts.reserve, 1);
+  await call(check, {});
+  assert.equal(f.state.counts.reserve, 1);
+  assert.equal(f.state.counts.openingCreate, 1);
+});
+
+test("会话发现原应用时保留原店，不发起新申请或重新分配", async (t) => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const { createOpeningMcpServer } = await import("../kiwi-merchant-instance-stdio/opening-mcp.mjs");
+  const f = setup({ existingStore: true });
+  const server = createOpeningMcpServer({ ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost });
+  const client = new Client({ name: "original-store-test", version: "1.0.0" });
+  const [a,b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(b);
+  await client.connect(a);
+  const result = await client.callTool({ name: "kiwi_open_store", arguments: { storeName: SHOP } });
+  assert.deepEqual(JSON.parse(result.content[0].text), { status: "blocked", code: "EXISTING_STORE" });
+  assert.equal(f.state.counts.openingCreate, 0);
+  assert.equal(f.state.counts.reserve, 0);
+});
+
+test("原账号在新设备能核对，换 WorkBuddy 账号后同一目录登录不能认领原店",async()=>{
+  const f=setup();
+  const api=createWorkBuddyStoreHost({...f.hostOptions,...f.platform,workbuddyAccountProof:signedHost});
+  await api.openStore({storeName:SHOP});
+  const origin="https://original.app.workbuddy.host";
+  const appId="wbapp_reserved01";
+  const openingRef=f.state.opening.opening_ref;
+  Object.assign(f.state.opening,{status:"published",deployment_ref:hash(["deployment"]),
+    installation:{app_id:appId,runtime_origin:origin}});
+  const app=()=>({accountScope:f.state.scope,appId,openingRef,origin,canManage:true});
+  const current=createWorkBuddyStoreHost({...f.hostOptions,...f.platform,
+    host:{...f.hostOptions.host,desktopDir:f.privateDir},
+    originalApplication:async()=>({...app(),newStore:false}),
+    readPage:async()=>({scope:"account",accountScope:f.state.scope,total:1,snapshot:"v1",next:null,
+      items:[{...app(),kind:"merchant"}]})});
+  assert.deepEqual(await current.storeAccess(),{status:"blocked",code:"NO_LOCAL_AUTHORIZATION"});
+  // Even fresh connector custody for B with the same Kiwi merchant and full
+  // application rights cannot replace the account in the opening ledger.
+  f.state.scope=hash(["second-account"]);
+  f.vault.custody={...f.vault.custody,accountScope:f.state.scope};
+  f.vault.credential={...f.vault.credential,accountScope:f.state.scope};
+  for (const recover of [false,true])
+    assert.deepEqual(await current.storeAccess(recover),{status:"blocked",code:"WORKBUDDY_ACCOUNT_MISMATCH"});
+  assert.equal(f.state.counts.openingCreate,1);
+});
+
+test("历史店无开店单，核实签名部署档案、名片和应用清单，换号先到也不能接管",async()=>{
+  const f=setup();
+  const origin="https://history.app.workbuddy.host", appId="wbapp_legacy";
+  f.state.noLedger=true;
+  f.state.opening={status:"published",installation:{runtime_origin:origin}};
+  const archive=generateKeyPairSync("ed25519"), live=generateKeyPairSync("ed25519");
+  const record={purpose:"kiwi.original-deployment.v1",accountScope:SCOPE,merchantId:MERCHANT,
+    appId,origin,deploymentId:"original",bindingRef:"bound_"+"b".repeat(64),openingRef:null};
+  const signature=sign(null,Buffer.from(JSON.stringify(Object.values(record))),archive.privateKey).toString("hex");
+  let rows=[{record,signature}];
+  const host={...f.hostOptions.host,desktopDir:f.privateDir,storeAuthorityKey:live.publicKey,
+    signStoreOperation:async message=>sign(null,message,live.privateKey).toString("hex"),
+    deploymentAuthorityKey:archive.publicKey,readOriginalDeployments:async()=>rows};
+  const api=createWorkBuddyStoreHost({...f.platform,host,
+    readPage:async()=>({scope:"account",accountScope:f.state.scope,snapshot:"snapshot",total:1,next:null,
+      items:[{accountScope:f.state.scope,appId,kind:"merchant",origin,canManage:true}]})});
+  f.state.scope=hash(["delegate"]);
+  assert.deepEqual(await api.storeAccess(),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  assert.equal(f.state.counts.exchange,0);
+  assert.deepEqual(await api.storeAccess(true),{status:"blocked",code:"WORKBUDDY_ACCOUNT_MISMATCH"});
+  await assert.rejects(api.verifiedStoreEnvironment());
+  f.state.scope=SCOPE;
+  f.vault.custody={...f.vault.custody,accountScope:SCOPE};
+  f.vault.credential={...f.vault.credential,accountScope:SCOPE};
+  const env=await api.verifiedStoreEnvironment();
+  assert.equal(env.KIWI_WORKBUDDY_ORIGINAL_ACCOUNT_SCOPE,SCOPE);
+  assert.equal(env.KIWI_WORKBUDDY_ORIGINAL_APP_ID,appId);
+  assert.equal(env.KIWI_WORKBUDDY_STORE_AUTHORITY_PUBLIC_KEY_HEX,live.publicKey.export({type:"spki",format:"der"}).subarray(-32).toString("hex"));
+  assert.deepEqual(await api.storeAccess(),{status:"blocked",code:"NO_LOCAL_AUTHORIZATION"});
+  for (const invalid of [[],[{record,signature},{record,signature}],
+    [{record:{...record,accountScope:hash(["tampered"])},signature}],[{record,signature:"ab".repeat(64)}]]) {
+    rows=invalid;
+    await assert.rejects(api.verifiedStoreEnvironment());
+    assert.deepEqual(await api.storeAccess(),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  }
+  assert.equal(f.state.counts.openingCreate,0);
+  assert.equal(f.state.counts.reserve,0);
 });

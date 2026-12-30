@@ -1,18 +1,20 @@
 ## 一键上云开店
 
+仅咨询开店或费用不查店。已有店用 `kiwi_check_store_access` 核对原账号。账号不符时请切回开店账号，无法核实时停止。缺少本机授权不证明账号不符。正式会话提供 `kiwi_open_store` 且店主明确只开店时，按下方身份和原店检查要求只传已核对的 `storeName`。宿主负责展示费用、公开范围及本人授权。此工具不接收商品表、账号、分享链接或部署参数。已有申请或提交结果未知时只用无参数的 `kiwi_check_store_opening` 核对原单，不能重发。已有原应用但缺少原申请时保留应用，核实归属和接入条件，不重新创建。查不到受信工具时不得退回普通网站部署或要求商家手工接入。
+
 目录状态返回的 account.merchant_name 是当前商家的注册名称，仅供核对。账号或店名不符时先停止。由 WorkBuddy 可信宿主的开店入口办理（适配器 createWorkBuddyStoreHost 提供的 openStore，或平台已接入的 openCatalogStore）。只有目录连接器和本地 CLI 时，明确告知“当前会话缺少开店服务”，不要把无本地授权解释成已有店铺。不要让用户反复登录。
 
 商家目录身份由 WorkBuddy 官方连接器 kiwi-merchant 负责。核对目录状态与店主对原店、开店、上架的授权回执，分别判断。缺少平台连接或宿主能力时暂停。不可在聊天里指导鉴权、索取凭据或代替本人确认。单独检查本地商品表不访问目录。
 
 已获授权且提供 `kiwi_catalog_get_service_status` 时，以该工具读取的 `catalog_store_state` 补充核对当前目录账号。不要自行传商家编号。不要把目录结果、会话文本或截图作为平台归属证明。未提供该工具时，不声称已核对目录。
 
-没有本机授权、也没有可用的已授权目录状态工具时，商家明确同意只核对目录账号后，运行 `node scripts/merchant.mjs find-store`，不加参数。目录只读身份由 WorkBuddy 的 kiwi-merchant 连接器核验，未连接时停止并等待平台状态。不代点、不在会话传递授权链接或凭据。查表、试算或单纯询问开店流程时不用此命令。
+没有本机授权、也没有可用的已授权目录状态工具时，商家明确同意只核对目录账号后，由原账号可信宿主运行 `find-store`，不加参数。目录只读身份由 WorkBuddy 的 kiwi-merchant 连接器核验，未连接时停止并等待平台状态。不代点、不在会话传递授权链接或凭据。查表、试算或单纯询问开店流程时不用此命令。
 
 如果返回 LOCAL_BROWSER_REQUIRED、AUTHORIZATION_DENIED、RECOVERY_EXPIRED 或未核实，说明本次尚未查明原店并停止。temporary_access_revoked 为 false 时提醒本人临时目录授权的撤销结果未能核实。不得自动再授权。查店结果只说明目录记录，不能确认平台归属、管理权、部署版本或是否应新建。
 
 WorkBuddy「设置 → 数据管理 → 应用」可供本人核对已发布网站和关联任务。「设置 → 应用管理」里的 Buddy 应用授权只说明账号授权。若当前任务 inspect 返回零个应用，仍须保留原店线索。任务名中的版本号不能证明线上程序版本。不要请商家发送截图、应用链接或标识值。
 
-- recoverable 表示找到待核验的原店，只有本人明确要求才用 recover-store。multiple 需要本人选择原店。history 表示有旧记录，先核对原店与授权。不得选最新一条代替店主决定。
+- recoverable 表示找到待核验的原店，只有核实原账号且本人明确要求才用 kiwi_authorize_original_store。multiple 需要本人选择原店。history 表示有旧记录，先核对原店与授权。不得选最新一条代替店主决定。
 - pending 继续查原申请。intent_only 仅有开店意图，核对原应用和部署回执。unverified 或字段缺失时不推断没有店铺。no_catalog_record 仅表示当前目录账号未见相关记录。即使目录和当前任务均为空，也必须由可信宿主核对整个 WorkBuddy 账号和组织，不能直接创建或部署。
 
 1. 商家说“开店”“上云”或“继续开通”时，先用 `node scripts/merchant.mjs store` 核对原店。系统自动完成配对、绑定和名片公开，禁止向商家索取实例地址、口令或其他访问凭据。未找到本地授权也可能已有云店，须由宿主核对原账号与原应用。
@@ -96,4 +98,4 @@ CSV 不传 worksheet，直接沿用商家指定的文件。Excel 指定某张工
 
 - 店主明确说“取消首批上架，保留店铺”时，已提交部署的原单由可信宿主使用 cancelFirstWorkbook，无需重选文件或输入编号。仅在收到 cancelled 和 uploaded 为 false 后报告已撤回未发出的商品任务。只取消上架不撤销店铺、不撤销登录授权。若商家只是询问，禁止取消或再次请求授权。
 - 仅当店主明确要求继续原店且这次不上架时，由可信宿主使用 resumeStoreOnly。FIRST_WORKBOOK_PENDING 代表首批仍在等待，只有明确要求取消才撤回并继续。opening_in_progress 时沿用当前任务。若已拒绝过授权，须有新的明确意图才能再次展示原店授权页，此次不会自动发布商品。收到店铺回执再报告状态。手动持有旧选单的兼容流程可用 `node scripts/merchant.mjs cancel-opening-excel` 追加原 selection，禁止要求商家抄写。
-- ALREADY_DISPATCHED 表示已经进入发送阶段，只查原回执，不能说已撤回或未上架。SELECTION_NOT_ACTIVE 只说明本机未找到有效选单，不能证明有没有发出。OPENING_EXPIRED 时先用 store 查原店。若没有本机授权，店主明确要求找回后再走 recover-store 核验原账号和原店，不重提部署，不恢复过期文件。新表仅按新的明确发布要求办理。
+- ALREADY_DISPATCHED 表示已经进入发送阶段，只查原回执，不能说已撤回或未上架。SELECTION_NOT_ACTIVE 只说明本机未找到有效选单，不能证明有没有发出。OPENING_EXPIRED 时先用 store 查原店。若没有本机授权，先核实原账号，店主明确要求后再用 kiwi_authorize_original_store，不重提部署，不恢复过期文件。新表仅按新的明确发布要求办理。

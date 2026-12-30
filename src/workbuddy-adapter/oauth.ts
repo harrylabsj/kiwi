@@ -1,3 +1,4 @@
+import { operationHeaders } from "./store-owner.js";
 /**
  * WorkBuddy Kiwi 商家本机适配器：OAuth 客户端。
  *
@@ -17,6 +18,7 @@ import { verifySavedEndpoint } from "./recovery-proof.js";
 import type { StoredAdapterToken } from "./token-store.js";
 import type { AdapterTokenStore } from "./token-store.js";
 
+export class RenewalRequired extends Error {}
 export const RECOVERY_GATEWAY="https://merchant.kiwi.harrylabsj.com";
 const TIMEOUT_MS = 12_000;
 const MAX_BYTES = 512 * 1024;
@@ -106,6 +108,11 @@ async function remoteJson(
       throw new Error("远端不可达或超时");
     }
     if (response.status >= 300 && response.status < 400) throw new Error("拒绝跟随远端重定向");
+    if (response.status===400 && parsedUrl.pathname===PATHS.token &&
+        typeof init.body==="string" && new URLSearchParams(init.body).get("grant_type")==="refresh_token") {
+      const failure=JSON.parse((await readLimited(response)).toString("utf8"));
+      if(failure?.error==="invalid_grant")throw new RenewalRequired();
+    }
     if (!response.ok) throw new Error(`远端 HTTP ${response.status}`);
     const contentType = String(response.headers.get("content-type") ?? "").toLowerCase();
     if (!contentType.includes("application/json")) throw new Error("远端不是 JSON");
@@ -404,6 +411,8 @@ async function tokenRequest(
     {
       method: "POST",
       headers: {
+        ...(binding.instanceOrigin===RECOVERY_GATEWAY ? {} :
+          await operationHeaders(binding.instanceOrigin,"/oauth/token",form.toString())),
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
       },
@@ -475,6 +484,7 @@ export async function revokeAdapterToken(input: {
   fetchImpl?: typeof fetch;
 }): Promise<boolean> {
   if (input.metadata.revocation_endpoint === undefined) return false;
+  const body = new URLSearchParams({token:input.token}).toString();
   try {
     await remoteJson(
       input.metadata.revocation_endpoint,
@@ -483,10 +493,12 @@ export async function revokeAdapterToken(input: {
       {
         method: "POST",
         headers: {
+          ...(input.binding.instanceOrigin===RECOVERY_GATEWAY ? {} :
+            await operationHeaders(input.binding.instanceOrigin,"/oauth/revoke",body)),
           "content-type": "application/x-www-form-urlencoded",
           accept: "application/json",
         },
-        body: new URLSearchParams({ token: input.token }).toString(),
+        body,
       },
       input.fetchImpl ?? fetch,
     );

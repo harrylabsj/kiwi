@@ -76,6 +76,7 @@ function monitorChecks(child, verifyCurrent, stages, ready) {
     child.off("close", stop);
   };
   const check = async (event) => {
+    if (event?.kind==="kiwi.operation") return false;
     if (!active) return false;
     const stage = stages[0];
     if (

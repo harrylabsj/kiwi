@@ -119,7 +119,9 @@ export class MerchantAssemblyError extends Error {
   }
 }
 
+import { workBuddyGate, type WorkBuddyPolicy } from "../auth/workbuddy-owner.js";
 export interface MerchantRuntimeAssemblyOptions {
+  workBuddyOwner?:WorkBuddyPolicy;
   recoveryVerifier?: import("../merchant-core/learning/service.js").LearningServiceOptions["recoveryVerifier"];
   profile: AgentProfile;
   /** 商家数据根目录（显式传入；本函数不推导路径）。 */
@@ -226,7 +228,7 @@ export async function assembleMerchantRuntime(
   const port = options.port;
   const mcpPath = options.mcpPath;
   const authMode = options.authMode;
-  const workbuddyHeaderMode = profile.merchant_mcp?.workbuddy_header === true || options.excelPublish === true || options.storeRecords === true;
+  const workbuddyHeaderMode = !!options.workBuddyOwner || profile.merchant_mcp?.workbuddy_header === true || options.excelPublish === true || options.storeRecords === true;
   const conversationEnabled = profile.merchant_mcp?.conversation === true;
   if (
     (workbuddyHeaderMode || conversationEnabled) &&
@@ -264,7 +266,7 @@ export async function assembleMerchantRuntime(
     }
     oauthDb = new DatabaseSync(oauthDbPath);
     chmodSync(oauthDbPath, 0o600);
-    oauthStore = new MerchantOAuthStore({ db: oauthDb, onGrantRotation:options.onGrantRotation });
+    oauthStore = new MerchantOAuthStore({ db: oauthDb, workBuddyOrigin:options.workBuddyOwner?.origin, onGrantRotation:options.onGrantRotation });
   }
   if (authMode === "oauth") {
     // issuer：public_url（生产 https）优先；loopback 开发推导为 http://127.0.0.1:<port>。
@@ -756,6 +758,7 @@ export async function assembleMerchantRuntime(
     ...(verifier !== undefined ? { auth: verifier } : {}),
     ...(conversation !== undefined ? { conversation } : {}),
     ...(oauth !== undefined ? { oauth } : {}),
+    ...(options.workBuddyOwner ? {checkWorkBuddyOwner:workBuddyGate(oauthDb!,options.workBuddyOwner)} : {}),
     // 私有只读访问审计：与私密阈值审计同目录约定；写入失败时拒绝返回数据。
     readAudit: {
       log: createReadAuditLog({ dir: path.join(options.dataDir, "private-audit") }),

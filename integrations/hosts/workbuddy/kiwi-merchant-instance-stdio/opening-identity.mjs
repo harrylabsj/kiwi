@@ -1,3 +1,4 @@
+import { accountApplications } from "./opening-inventory.mjs";
 /** Private connector-identity bridge. Wires the real kiwi-catalog connector
  * identity protocol (POST /v1/connector-identity/requests + /exchange, schema
  * v31/v32; contract mirror of src/discovery/catalog-source/connector-identity.ts)
@@ -25,6 +26,7 @@
  * session re-verifies the live browser merchant and account scope immediately
  * before the original application POST. Errors carry stable codes only; no URL,
  * callback value, token or code ever enters a message or return value. */
+import { deploymentArchiveReader, ownerDirectory, ownerEnvironment, signedOperation, verifyStoreOwner } from "./store-owner.mjs";
 import { randomBytes } from "node:crypto";
 // Cycle is safe: both modules only reference each other inside functions.
 import { createOpeningHost, createPlatformInventory } from "./opening-host.mjs";
@@ -500,7 +502,7 @@ function createOpeningIdentityBridge(options) {
   // browser session that has switched to another merchant or account cannot
   // drive the application creation. The response must be ok on the exact
   // request URL. Raw transport errors never propagate.
-  function guardedOwnerFetch(accountScope, merchantId) {
+  function guardedOwnerFetch(accountScope, merchantId, allowAbsent=false) {
     return async (url, init = {}) => {
       const code = "ACCOUNT_STORES_UNVERIFIED";
       const openingReadPath =
@@ -529,6 +531,9 @@ function createOpeningIdentityBridge(options) {
       } catch {
         throw new BridgeError(code);
       }
+      if (allowAbsent && response?.status===404 && response.redirected!==true &&
+          (!response.url || response.url===url) && parsed.pathname==="/v1/accounts/store-openings/current" &&
+          init.method==="GET") return {status:404};
       requireBridge(
         response !== null && typeof response === "object" && response.ok === true &&
           response.status === 200 && response.redirected !== true &&
@@ -586,7 +591,7 @@ function createOpeningIdentityBridge(options) {
   // catalogIdentity() provider for createOpeningHost. null only certifies "no
   // verified identity yet" when nothing is in custody; a custody record that
   // cannot be verified throws instead of degrading to null.
-  async function catalogIdentity() {
+  async function catalogIdentity(forManagement=false) {
     const resolved = await resolveIdentity();
     if (!resolved) return null;
     return {
@@ -594,7 +599,9 @@ function createOpeningIdentityBridge(options) {
       requestId: resolved.custody.requestId,
       accountScope: resolved.accountScope,
       merchantId: resolved.custody.merchantId,
-      ownerFetch: guardedOwnerFetch(resolved.accountScope, resolved.custody.merchantId),
+      ownerFetch: guardedOwnerFetch(resolved.accountScope, resolved.custody.merchantId,forManagement===true),
+      ...(forManagement===true && resolved.view.catalog_store_state==="recoverable" ?
+        {historicalCard:resolved.view.card} : {}),
       presentReview,
       ...(workbuddyAccountProof ? { workbuddyAccountProof } : {}),
       ...(readOriginalOpeningId ? { readOriginalOpeningId } : {}),
@@ -939,13 +946,74 @@ export function createWorkBuddyStoreHost(options) {
   });
   const connected = createConnectedOpeningHost({
     ...identity, accountScopeOf: currentAccount,
-    host: { ...host, ...inventory },
+    host: { ...host, ...inventory, scopedDesktop: true, currentAccount },
   });
+  const bridge = createOpeningIdentityBridge({...identity, accountScopeOf:currentAccount});
+  const originalOwner=host.readOriginalDeployments!==undefined
+    ? deploymentArchiveReader(host) : host.originalDeploymentOwner;
+  const readOwner = async () => {
+    const owner=await verifyStoreOwner({
+      currentAccount, readPage, catalogIdentity:()=>bridge.catalogIdentity(true),
+      verifiedApplication:async expected=>{
+        if(await originalApplication()!==null)return inventory.verifiedApplication();
+        // No local reservation on a new device. Resolve only the exact published
+        // deployment from the full authenticated account inventory.
+        const apps=await accountApplications(readPage,expected.accountScope);
+        const match=apps.filter(row=>row.openingRef===expected.openingRef ||
+          (row.openingRef===undefined && row.appId===expected.appId));
+        requireBridge(match.length===1 && match[0].kind==="merchant" && match[0].canManage &&
+          match[0].origin===expected.origin && match[0].appId===expected.appId,"ACCOUNT_STORES_UNVERIFIED");
+        return {...expected,newStore:false};
+      }, originalOwner,
+    });
+    if (owner.code) return owner;
+    return {...owner, signOperation:op=>signedOperation(host.signStoreOperation,owner,op,currentAccount),
+      ...(typeof host.verifiedDeployment==="function" ? {recoveryAccess:async()=>{
+        const live=await host.verifiedDeployment();
+        requireBridge(live?.origin===owner.origin && live.appId===owner.appId &&
+          live.accountScope===owner.scope && await currentAccount()===owner.scope,
+          "WORKBUDDY_ACCOUNT_UNVERIFIED");
+        if(live.shareLink!==undefined)return {share_link:live.shareLink};
+      }} : {})};
+  };
+  // Private host entry. Never accept a directory, identity or provider from tool arguments.
+  async function runStoreCommand(argv) {
+    const {runOwnerCommand} = await import(new URL("./cli.mjs",import.meta.url).href);
+    return runOwnerCommand(argv, readOwner, scope => ownerDirectory(host.desktopDir, scope));
+  }
   // openCatalogStore checks inventory, validates the selected file and obtains
   // original owner confirmation before the provider may reserve any resources.
   return Object.freeze({
     checkAccount: connected.checkAccount,
-    openStore: connected.openCatalogStore,
+    runStoreCommand,
+    async verifiedStoreEnvironment() {
+      const owner=await readOwner();
+      requireBridge(!owner.code,"WORKBUDDY_ACCOUNT_MISMATCH");
+      const env=await ownerEnvironment(owner,host,currentAccount);
+      const fresh=await readOwner();
+      requireBridge(fresh.scope===owner.scope && fresh.appId===owner.appId &&
+        fresh.origin===owner.origin && fresh.merchantId===owner.merchantId &&
+        fresh.openingRef===owner.openingRef,"WORKBUDDY_ACCOUNT_UNVERIFIED");
+      return env;
+    },
+    async storeAccess(recover=false) {
+      // On a replacement device only explicit reauthorization may start the
+      // existing connector login. It never invokes the new-store flow.
+      if (recover===true && typeof host.signStoreOperation==="function") {
+        try {
+          const accountScope=await currentAccount();
+          if (await bridge.catalogIdentity(true)===null) {
+            await bridge.enroll({accountScope,enrollmentRef:randomBytes(32).toString("hex")});
+            requireBridge(await currentAccount()===accountScope,"ACCOUNT_STORES_UNVERIFIED");
+          }
+        } catch {return {status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"};}
+      }
+      const {ownerStoreAction} = await import(new URL("./cli.mjs",import.meta.url).href);
+      return ownerStoreAction(recover === true, readOwner, scope => ownerDirectory(host.desktopDir, scope));
+    },
+    openStore: (...args) => typeof identity.workbuddyAccountProof === "function"
+      ? connected.openCatalogStore(...args)
+      : Promise.resolve({status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"}),
     checkOriginalOpening: connected.checkOriginalOpening,
     resumeStore: connected.resumeStore,
     cancelFirstWorkbook: connected.cancelFirstWorkbook,

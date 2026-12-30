@@ -136,6 +136,7 @@ export const DEFAULT_MERCHANT_MCP_PATH = "/mcp";
 const MAX_BODY_BYTES = 1_048_576;
 
 export interface MerchantMcpServerOptions {
+  checkWorkBuddyOwner?:import("../auth/workbuddy-owner.js").WorkBuddyCheck;
   storeActivity?: import("./store-activity.js").StoreActivitySource;
   fileProducts?: import("./file-product-tools.js").FileProductTools;
   service: MerchantWorkbenchSurface;
@@ -294,7 +295,7 @@ const NO_STORE_HEADERS: Record<string, string> = {
 };
 
 /** 读 POST body（超上限直接拒绝，绝不流入解析）。 */
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readRawBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -304,8 +305,11 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
     }
     chunks.push(chunk as Buffer);
   }
-  if (chunks.length === 0) return undefined;
-  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  return Buffer.concat(chunks).toString("utf8");
+}
+async function readBody(req:IncomingMessage):Promise<unknown> {
+  const body=await readRawBody(req);
+  return body ? JSON.parse(body) : undefined;
 }
 
 /** 带 scope 的 MCP 工具束形状（merchant 工具与商家连接器目录工具共用）。 */
@@ -470,15 +474,8 @@ export function createMerchantHttpHandler(
   };
 
   /** 读表单/JSON body（/oauth/token 等用 application/x-www-form-urlencoded）。 */
-  const readForm = async (req: IncomingMessage): Promise<Record<string, string | undefined>> => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_BODY_BYTES) throw new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
-      chunks.push(chunk as Buffer);
-    }
-    const text = Buffer.concat(chunks).toString("utf8");
+  const readForm = async (req: IncomingMessage, raw?:string): Promise<Record<string, string | undefined>> => {
+    const text = raw ?? await readRawBody(req);
     if (text.trim() === "") return {};
     if ((req.headers["content-type"] ?? "").includes("application/json")) {
       return JSON.parse(text) as Record<string, string | undefined>;
@@ -572,7 +569,12 @@ export function createMerchantHttpHandler(
     ) {
       let form: Record<string, string | undefined>;
       try {
-        form = await readForm(req);
+        const raw=await readRawBody(req);
+        if (p!=="/oauth/authorize" && options.checkWorkBuddyOwner && !options.checkWorkBuddyOwner(req,p,raw)) {
+          writeJson(res,403,{error:"workbuddy_owner_required"});
+          return true;
+        }
+        form = await readForm(req,raw);
       } catch (err) {
         process.stderr.write(
           `[merchant oauth] ${p} body 解析失败：${err instanceof Error ? err.message : String(err)}\n`,
@@ -1134,7 +1136,12 @@ export function createMerchantHttpHandler(
       }
       let body: unknown;
       try {
-        body = req.method === "POST" ? await readBody(req) : undefined;
+        const raw=req.method==="POST" ? await readRawBody(req) : "";
+        if (options.checkWorkBuddyOwner && !options.checkWorkBuddyOwner(req,"/mcp",raw)) {
+          writeJson(res,403,{error:"workbuddy_owner_required"});
+          return;
+        }
+        body=raw ? JSON.parse(raw) : undefined;
       } catch (err) {
         // 超限 413；其余（JSON 解析失败等）属客户端错误 → 400（审查 P2）。
         const tooLarge = err instanceof Error && err.message.includes("exceeds");

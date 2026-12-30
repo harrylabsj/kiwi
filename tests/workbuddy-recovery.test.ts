@@ -23,7 +23,9 @@ import * as ownerBrowser from "../src/workbuddy-adapter/owner-browser.js";
 import * as trust from "../src/discovery/catalog-source/official-catalog-trust.js";
 import { catalogFinding, findStore } from "../src/workbuddy-adapter/find-store.js";
 import { createRecoveryFlow } from "../src/workbuddy-adapter/recovery.js";
-import { runWorkbuddyAdapterCli, startSetupServer } from "../src/workbuddy-adapter/cli.js";
+import { runWorkbuddyAdapterCli, runOwnerCommand, startSetupServer } from "../src/workbuddy-adapter/cli.js";
+import { withStoreOwner } from "../src/workbuddy-adapter/store-owner.js";
+import { FixedInstanceMcpClient } from "../src/workbuddy-adapter/mcp-client.js";
 import { AdapterTokenStore } from "../src/workbuddy-adapter/token-store.js";
 import { createFixedInstanceBinding } from "../src/workbuddy-adapter/binding.js";
 import { recoveryAccess } from "../src/workbuddy-adapter/opening-link.js";
@@ -32,6 +34,10 @@ import { storeBindingReference } from "../src/cloud/store-binding-reference.js";
 const shop = "https://shop-test.app.workbuddy.host",
   merchant = "mkt_shop",
   agent = "cagt_test";
+const platformOwner = {appId:"fixture",
+  signOperation:async()=>["sha256:"+"a".repeat(64),"fixture",Date.now()+30000,"b".repeat(64),"c".repeat(128)].join("."),
+  scope:"sha256:"+"a".repeat(64), origin:shop, merchantId:merchant, openingRef:"sha256:"+"b".repeat(64)};
+const asOwner = (args:string[]) => runOwnerCommand(args, async () => platformOwner, () => dir);
 const issuer = generateKeyPairSync("ed25519");
 const signer = { keyid: "test-only", algorithm: "ed25519" as const, privateKey: issuer.privateKey };
 const runtimeKey = generateKeyPairSync("ed25519");
@@ -518,7 +524,7 @@ it("到期授权不再可用，退出后仍保留原店定位，恢复不创建�
   expect(active).not.toBe(expired);
   const silence = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   try {
-    expect(await runWorkbuddyAdapterCli(["logout", "--data-dir", dir])).toBe(0);
+    expect(await asOwner(["logout"])).toBe(0);
   } finally {
     silence.mockRestore();
   }
@@ -635,7 +641,7 @@ it("原店组合入口在网络请求前拦截坏表、相对路径、跨店参�
     ["recover-store", "--publish-file", "relative.xlsx"],
     ["publish-excel", "--file", file, "--authorize-if-needed"],
   ]) {
-    expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+    expect(await asOwner(args)).toBe(2);
     expect(JSON.parse(String(out.mock.calls.at(-1)![0]))).toMatchObject({
       status: "invalid",
       uploaded: false,
@@ -657,7 +663,7 @@ it("原店组合入口在网络请求前拦截坏表、相对路径、跨店参�
       "--update-existing",
     ],
   ])
-    expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+    expect(await asOwner(args)).toBe(2);
   expect(fetch).not.toHaveBeenCalled();
   expect(JSON.stringify(out.mock.calls)).not.toMatch(/未通过|原店私有表|内部成本/);
 });
@@ -713,7 +719,7 @@ async function invoke(...args: string[]) {
   vi.stubEnv("KIWI_WORKBUDDY_ADAPTER_DIR", dir);
   const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   try {
-    const code = await runWorkbuddyAdapterCli(args);
+    const code = await asOwner(args);
     const value = String(output.mock.calls.at(-1)?.[0]);
     expect(value).not.toMatch(
       /PUBLIC KEY|binding_original|access_token|private-test|mkt_shop|cagt_test|keyThumbprint|runtime_identity/,
@@ -873,7 +879,7 @@ it.each(["allow","deny","revocation-failed"])("查店只在固定目录授权，
     expect(f.calls).not.toContain(gateway+"/mcp");
   }else{
     expect(run).toEqual({status:"checked",scope:"catalog",catalog_store_state:"recoverable",
-      next_action:"ask_owner_to_recover",can_create_store:false,temporary_access_revoked:mode==="allow"});
+      next_action:"verify_original_account",can_create_store:false,temporary_access_revoked:mode==="allow"});
     expect(!!f.account.store.getAccessToken(f.lookupToken())).toBe(mode==="revocation-failed");
   }
   expect(f.calls.every(call=>new URL(call).origin===gateway)).toBe(true);
@@ -889,11 +895,11 @@ it("查店不接收网址、目录、文件或业务参数，不能打开本机�
   const f=fixture();
   const output=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
   for(const args of [["--data-dir",dir],[shop],["--file","book.xlsx"],["--publish-file","book.xlsx"]]){
-    expect(await runWorkbuddyAdapterCli(["find-store",...args])).toBe(2);
+    expect(await asOwner(["find-store",...args])).toBe(2);
   }
   const result=await findStore(async()=>{throw Error("launcher unavailable");});
   expect(result).toEqual({status:"unverified",code:"LOCAL_BROWSER_REQUIRED",scope:"catalog",can_create_store:false});
-  expect(output).not.toHaveBeenCalled();
+  expect(output.mock.calls.flat().join("")).not.toMatch(/https?:|mkt_|cagt_/);
   expect(f.calls).toEqual([]);
 });
 
@@ -919,7 +925,7 @@ it.each(["recover", "publish", "bound-recover", "bound-publish"])("本机回调�
     return this;
   });
   const args = mode.endsWith("recover") ? ["recover-store"] : ["recover-store", "--publish-file", book.file];
-  expect(await runWorkbuddyAdapterCli(args)).toBe(2);
+  expect(await asOwner(args)).toBe(2);
   expect(output.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
     {status: "blocked", code: "LOCAL_BROWSER_REQUIRED"},
   ]);
@@ -970,7 +976,7 @@ it.each(["recover","publish","deny-account","deny-owner","changed","no-browser",
     const publish=mode!=="recover" && mode!=="no-browser";
     let exit;
     try {
-      exit=await runWorkbuddyAdapterCli(["recover-store",...(publish?["--publish-file",book.file]:[])]);
+      exit=await asOwner(["recover-store",...(publish?["--publish-file",book.file]:[])]);
     } finally {output.mockRestore();}
     expect(browser).toHaveBeenCalledOnce();
     expect(calls.join("")).not.toMatch(/https?:|127\.0\.0\.1|authorization_url|oauth|access_token|sharecode|原店私有表|内部成本|cagt_test|mkt_shop|bound_|binding_original/i);
@@ -1052,7 +1058,7 @@ it("本机浏览器已访问后启动器迟报失败，仍以目录的实际结�
   await new Promise(resolve=>setImmediate(resolve));
   const reply=await fetch(back!,{redirect:"manual"});
   expect(reply.status).toBe(200);
-  expect(await reply.text()).toContain("待核验");
+  expect(await reply.text()).toContain("开店时的 WorkBuddy 账号");
   expect(await result).toMatchObject({status:"checked",catalog_store_state:"recoverable",temporary_access_revoked:true});
 });
 
@@ -1080,4 +1086,45 @@ it.each(["history","multiple","pending","no_catalog_record"])("原店浏览器�
   expect(f.sends).toHaveLength(0);
   expect(f.storeToken()).toBe("");
   expect(existsSync(join(dir,"binding.json"))).toBe(false);
+});
+
+it("换号后不能复用已保存的授权，查店、发布、找回及退出均不触碰原账号",async()=>{
+  const f=fixture();
+  expect(await f.run()).toMatchObject({recovered:true});
+  const previous=readFileSync(join(dir,"token.enc"));
+  const count=f.calls.length;
+  const output=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  const directory=vi.fn(()=>dir);
+  for (const command of ["store","publish-excel","recover-store","authorize","logout","serve","device","setup"]) {
+    expect(await runOwnerCommand([command],async()=>({code:"WORKBUDDY_ACCOUNT_MISMATCH"}),directory)).toBe(2);
+    expect(await runWorkbuddyAdapterCli([command,"--data-dir",dir])).toBe(2);
+  }
+  expect(directory).not.toHaveBeenCalled();
+  expect(output.mock.calls.flat().join("")).not.toMatch(/https?:|mkt_|cagt_|token|shop-test/);
+  expect(readFileSync(join(dir,"token.enc"))).toEqual(previous);
+  expect(f.calls).toHaveLength(count);
+});
+it("原店授权页面打开后换 WorkBuddy 账号，阻止落盘与首批发布",async()=>{
+  const f=fixture();
+  let active=platformOwner;
+  await withStoreOwner(async()=>active,async()=>{
+    const result=await f.run({book:selectedBook(),afterLookup:()=>{
+      active={...platformOwner,scope:"sha256:"+"d".repeat(64)};
+    }});
+    expect(result?.recovered).not.toBe(true);
+  });
+  expect(f.sends).toHaveLength(0);
+  expect(existsSync(join(dir,"token.enc"))).toBe(false);
+  expect(existsSync(join(dir,"binding.json"))).toBe(false);
+});
+it("已建立的 MCP 客户端每次发起操作前重验开店账号",async()=>{
+  let active=platformOwner;
+  const send=vi.fn(async()=>{throw Error("unexpected network")});
+  await withStoreOwner(async()=>active,async()=>{
+    const client=new FixedInstanceMcpClient({binding:createFixedInstanceBinding({instanceUrl:shop+"/mcp"}),
+      accessToken:"fixture-only",shareCode:"",fetchImpl:send});
+    active={...platformOwner,scope:"sha256:"+"c".repeat(64)};
+    await expect(client.callTool("kiwi_merchant_store_status",{})).rejects.toThrow("WORKBUDDY_ACCOUNT_MISMATCH");
+    expect(send).not.toHaveBeenCalled();
+  });
 });
