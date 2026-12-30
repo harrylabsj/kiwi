@@ -27,7 +27,7 @@ import { accountApplications } from "./opening-inventory.mjs";
  * before the original application POST. Errors carry stable codes only; no URL,
  * callback value, token or code ever enters a message or return value. */
 import { deploymentArchiveReader, ownerDirectory, ownerEnvironment, signedOperation, verifyStoreOwner } from "./store-owner.mjs";
-import { randomBytes } from "node:crypto";
+import { KeyObject, randomBytes } from "node:crypto";
 // Cycle is safe: both modules only reference each other inside functions.
 import { createOpeningHost, createPlatformInventory } from "./opening-host.mjs";
 
@@ -785,7 +785,11 @@ function createOpeningIdentityBridge(options) {
     return run;
   }
 
-  return { catalogIdentity, lookupCatalog, enroll };
+  async function readDirectory() {
+    const resolved=await resolveIdentity();
+    return resolved ? {accountScope:resolved.accountScope, view:resolved.view} : null;
+  }
+  return { catalogIdentity, lookupCatalog, enroll, readDirectory };
 }
 
 /**
@@ -978,7 +982,11 @@ export function createWorkBuddyStoreHost(options) {
   };
   // Private host entry. Never accept a directory, identity or provider from tool arguments.
   async function runStoreCommand(argv) {
-    const {runOwnerCommand} = await import(new URL("./cli.mjs",import.meta.url).href);
+    const {runOwnerCommand,runCatalogCheck} = await import(new URL("./cli.mjs",import.meta.url).href);
+    if(argv[0]==="find-store") {
+      if(argv.length!==1)return 2;
+      return runCatalogCheck(currentAccount,bridge.readDirectory);
+    }
     return runOwnerCommand(argv, readOwner, scope => ownerDirectory(host.desktopDir, scope));
   }
   // openCatalogStore checks inventory, validates the selected file and obtains
@@ -1011,7 +1019,9 @@ export function createWorkBuddyStoreHost(options) {
       const {ownerStoreAction} = await import(new URL("./cli.mjs",import.meta.url).href);
       return ownerStoreAction(recover === true, readOwner, scope => ownerDirectory(host.desktopDir, scope));
     },
-    openStore: (...args) => typeof identity.workbuddyAccountProof === "function"
+    openStore: (...args) => typeof identity.workbuddyAccountProof === "function" &&
+      host.storeAuthorityKey instanceof KeyObject && host.storeAuthorityKey.type==="public" && host.storeAuthorityKey.asymmetricKeyType==="ed25519" &&
+      typeof host.signStoreOperation==="function"
       ? connected.openCatalogStore(...args)
       : Promise.resolve({status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"}),
     checkOriginalOpening: connected.checkOriginalOpening,

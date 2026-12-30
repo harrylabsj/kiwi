@@ -10,6 +10,7 @@ export interface WorkBuddyPolicy {
   publicKeyHex?: string;
   appId?: string;
   originalScope?: string;
+  configuredAppId?: string;
 }
 export type WorkBuddyCheck = (req: IncomingMessage, path: OwnerPath, body: string) => boolean;
 
@@ -17,14 +18,22 @@ export type WorkBuddyCheck = (req: IncomingMessage, path: OwnerPath, body: strin
 // the immutable pin. Neither a local OAuth session nor a first login can do so.
 export function workBuddyGate(db: DatabaseSync, policy: WorkBuddyPolicy): WorkBuddyCheck {
   const { origin, publicKeyHex, appId, originalScope } = policy;
+  const deny = (reason: string): WorkBuddyCheck => {
+    process.stderr.write(
+      "[kiwi-cloud] WorkBuddy 经营授权已停用 " + reason + "，请核对原始部署与签名配置。\n",
+    );
+    return () => false;
+  };
+  if (policy.configuredAppId !== undefined && policy.configuredAppId !== appId)
+    return deny("APP_ID_CONFLICT");
   if (
     !originalScope ||
     !/^sha256:[a-f0-9]{64}$/.test(originalScope) ||
     !appId ||
     !/^[a-zA-Z0-9_-]{1,128}$/.test(appId)
   )
-    return () => false;
-  if (!publicKeyHex || !/^[a-f0-9]{64}$/.test(publicKeyHex)) return () => false;
+    return deny("INVALID_OWNER_CONFIGURATION");
+  if (!publicKeyHex || !/^[a-f0-9]{64}$/.test(publicKeyHex)) return deny("INVALID_AUTHORITY_KEY");
   const key = createPublicKey({
     format: "der",
     type: "spki",
@@ -37,7 +46,7 @@ export function workBuddyGate(db: DatabaseSync, policy: WorkBuddyPolicy): WorkBu
     nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);`);
   // Pin from deployment evidence before accepting traffic, never from a request.
   const { merchantId } = policy;
-  if (!merchantId) return () => false;
+  if (!merchantId) return deny("MISSING_MERCHANT");
   inImmediateTransaction(db, () => {
     const first = db
       .prepare("INSERT OR IGNORE INTO workbuddy_original_owner VALUES(1,?,?,?,?,?)")
@@ -63,6 +72,11 @@ export function workBuddyGate(db: DatabaseSync, policy: WorkBuddyPolicy): WorkBu
       now,
     );
   });
+  const pin = db.prepare(
+    "SELECT 1 FROM workbuddy_original_owner WHERE singleton=1 AND origin=? AND app=? AND account=? AND authority=? AND merchant=?",
+  );
+  const matchesPin = () => !!pin.get(origin, appId, originalScope, publicKeyHex, merchantId);
+  if (!matchesPin()) return deny("OWNER_PIN_CONFLICT");
   return (req, path, body) => {
     try {
       const field = req.headers[OWNER_HEADER];
@@ -82,7 +96,9 @@ export function workBuddyGate(db: DatabaseSync, policy: WorkBuddyPolicy): WorkBu
       )
         return false;
       const now = Date.now();
-      if (+expires <= now || +expires > now + 60000) return false;
+      // Issuer adds 45s. Accept up to 45s of positive clock skew, without
+      // accepting expired proofs or discarding replay protection early.
+      if (+expires <= now || +expires > now + 90000) return false;
       const bearer = path === "/mcp" ? req.headers["x-kiwi-authorization"] : "";
       if (typeof bearer !== "string" || (path === "/mcp" && !/^Bearer \S+$/.test(bearer)))
         return false;
@@ -98,14 +114,7 @@ export function workBuddyGate(db: DatabaseSync, policy: WorkBuddyPolicy): WorkBu
       if (!verify(null, Buffer.from(JSON.stringify(record)), key, Buffer.from(signature, "hex")))
         return false;
       return inImmediateTransaction(db, () => {
-        if (
-          !db
-            .prepare(
-              "SELECT 1 FROM workbuddy_original_owner WHERE singleton=1 AND origin=? AND app=? AND account=? AND authority=? AND merchant=?",
-            )
-            .get(origin, app, account, publicKeyHex, merchantId)
-        )
-          return false;
+        if (!matchesPin()) return false;
         db.prepare("DELETE FROM workbuddy_request_nonces WHERE expires<=?").run(now);
         return (
           db

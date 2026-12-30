@@ -1,4 +1,4 @@
-import { recheckOwner } from "./store-owner.js";
+import { recheckOwner, ownerFailureCode } from "./store-owner.js";
 /** A directory check stops before store discovery, owner authorization or deployment. */
 import { openLocalPage, ownerOutcome } from "./owner-browser.js";
 import { randomBytes } from "node:crypto";
@@ -92,6 +92,7 @@ export function catalogFinding(value: Status) {
 
 export async function findStore(
   present: (url: string) => Promise<void> = (url) => openLocalPage(url, "find"),
+  checkAccount?: () => Promise<void>,
 ) {
   const account = createCatalogSession();
   const path = "/find/" + randomBytes(32).toString("base64url");
@@ -137,7 +138,8 @@ export async function findStore(
         return;
       }
       const status = await account.accept(callback);
-      await recheckOwner(status.card?.origin, status.account?.merchant_id);
+      await checkAccount?.();
+      await recheckOwner(status.card?.origin || undefined, status.account?.merchant_id);
       const finding = catalogFinding(status);
       response.once("finish", () => finish(finding));
       response.end(
@@ -146,7 +148,7 @@ export async function findStore(
           : "暂时无法核对原店，请返回 WorkBuddy。",
       );
     } catch (error) {
-      const code = error instanceof RecoveryError ? error.code : "ORIGINAL_STORE_UNVERIFIED";
+      const code = error instanceof RecoveryError ? error.code : ownerFailureCode(error) ?? "ORIGINAL_STORE_UNVERIFIED";
       response.once("finish", () => finish(blocked(code)));
       response.writeHead(400).end(ownerOutcome(code));
     }

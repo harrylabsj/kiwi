@@ -1,3 +1,4 @@
+import { preserveOwnerFailure } from "./store-owner.js";
 import { isAbsolute } from "node:path";
 import {
   inspectOpeningWorkbook,
@@ -88,7 +89,8 @@ export async function workbookForm(input: Result, ctx: Context): Promise<Result>
       undefined,
       ctx.signal,
     );
-  } catch {
+  } catch (error) {
+    preserveOwnerFailure(error);
     return { status: "blocked", code: "CHECK_FILE_OR_AUTHORIZATION" };
   }
 }

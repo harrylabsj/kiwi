@@ -1,4 +1,4 @@
-import { operationHeaders } from "./store-owner.js";
+import { operationHeaders, RenewalRequired, OwnerError } from "./store-owner.js";
 /**
  * WorkBuddy Kiwi 商家本机适配器：OAuth 客户端。
  *
@@ -18,7 +18,7 @@ import { verifySavedEndpoint } from "./recovery-proof.js";
 import type { StoredAdapterToken } from "./token-store.js";
 import type { AdapterTokenStore } from "./token-store.js";
 
-export class RenewalRequired extends Error {}
+export { RenewalRequired } from "./store-owner.js";
 export const RECOVERY_GATEWAY="https://merchant.kiwi.harrylabsj.com";
 const TIMEOUT_MS = 12_000;
 const MAX_BYTES = 512 * 1024;
@@ -108,10 +108,15 @@ async function remoteJson(
       throw new Error("远端不可达或超时");
     }
     if (response.status >= 300 && response.status < 400) throw new Error("拒绝跟随远端重定向");
-    if (response.status===400 && parsedUrl.pathname===PATHS.token &&
-        typeof init.body==="string" && new URLSearchParams(init.body).get("grant_type")==="refresh_token") {
-      const failure=JSON.parse((await readLimited(response)).toString("utf8"));
-      if(failure?.error==="invalid_grant")throw new RenewalRequired();
+    if (parsedUrl.pathname===PATHS.token && (response.status===400 || response.status===403)) {
+      const raw=await readLimited(response);
+      let failure;
+      try { failure=JSON.parse(raw.toString("utf8")); }
+      catch { /* A proxy error page has no OAuth error code. */ }
+      if(response.status===400 && failure?.error==="invalid_grant" &&
+          typeof init.body==="string" && new URLSearchParams(init.body).get("grant_type")==="refresh_token")
+        throw new RenewalRequired();
+      if(response.status===403 && failure?.error==="workbuddy_owner_required")throw new OwnerError();
     }
     if (!response.ok) throw new Error(`远端 HTTP ${response.status}`);
     const contentType = String(response.headers.get("content-type") ?? "").toLowerCase();
