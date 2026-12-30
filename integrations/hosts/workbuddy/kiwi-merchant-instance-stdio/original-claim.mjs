@@ -1,0 +1,226 @@
+// Trusted owner transports inject their own session + CSRF, prohibit redirects,
+// and stay scoped to the verified target. No private provider comes from MCP.
+import { randomBytes, verify, createHash } from "node:crypto";
+import { reviewClaim } from "./claim-review.mjs";
+
+const blocked = (code) => ({ status: "blocked", code });
+const pending = { status: "pending", code: "CHECK_ORIGINAL_CLAIM" };
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+const digest = (value) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+const validId = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+class Stop extends Error {}
+function requireClaim(ok, code = "ORIGINAL_CONTROL_UNVERIFIED") {
+  if (!ok) throw new Stop(code);
+}
+
+// Signed live read from the independent installation authority. An account
+// with a shared URL, or even a delegated administrator, is not the original owner.
+async function original(p, signal) {
+  const nonce = randomBytes(32).toString("hex");
+  const { proof, signature } = await p.attestOriginal(nonce, signal);
+  const record = [
+    proof.purpose,
+    nonce,
+    proof.accountScope,
+    proof.merchantId,
+    proof.appId,
+    proof.origin,
+    proof.deploymentId,
+    proof.keyThumbprint,
+    proof.cardDigest,
+    proof.storeName,
+    proof.description,
+    proof.originalOwner,
+    proof.canManage,
+    proof.free,
+    proof.expires,
+  ];
+  requireClaim(
+    proof.purpose === "kiwi.original-claim.v1" &&
+      proof.nonce === nonce &&
+      p.authorityKey.type === "public" &&
+      p.authorityKey.asymmetricKeyType === "ed25519" &&
+      typeof signature === "string" &&
+      /^[a-f0-9]{128}$/.test(signature) &&
+      verify(
+        null,
+        Buffer.from(JSON.stringify(record)),
+        p.authorityKey,
+        Buffer.from(signature, "hex"),
+      ) &&
+      Number.isSafeInteger(proof.expires) &&
+      proof.expires > Date.now() &&
+      proof.expires <= Date.now() + 60000 &&
+      proof.originalOwner === true &&
+      proof.canManage === true &&
+      proof.free === true &&
+      digest(proof.accountScope) &&
+      digest(proof.cardDigest) &&
+      validId(proof.merchantId) &&
+      validId(proof.appId) &&
+      validId(proof.deploymentId) &&
+      typeof proof.origin === "string" &&
+      /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(proof.origin) &&
+      typeof proof.keyThumbprint === "string" &&
+      /^[A-Za-z0-9_:-]{20,128}$/.test(proof.keyThumbprint) &&
+      typeof proof.storeName === "string" &&
+      proof.storeName.trim() &&
+      proof.storeName.length <= 80 &&
+      typeof proof.description === "string" &&
+      proof.description.length <= 2048 &&
+      !/[\p{Cc}\p{Cf}]/u.test(proof.storeName),
+  );
+  const owner = await p.currentOwner(signal);
+  requireClaim(
+    owner.accountScope === proof.accountScope &&
+      owner.merchantId === proof.merchantId &&
+      owner.storeName === proof.storeName &&
+      owner.pinnedOrigin === proof.origin &&
+      owner.pinnedThumbprint === proof.keyThumbprint &&
+      owner.appId === proof.appId,
+    "ORIGINAL_OWNER_MISMATCH",
+  );
+  signal.throwIfAborted();
+  return Object.freeze({ ...proof, fingerprint: hash(JSON.stringify(record.slice(2, -1))) });
+}
+
+export function createOriginalClaim(p) {
+  for (const field of [
+    "currentOwner",
+    "attestOriginal",
+    "runtime",
+    "catalog",
+    "openBrowser",
+    "readBinding",
+    "stageAccess",
+  ])
+    if (typeof p?.[field] !== "function") throw Error("CLAIM_PROVIDER_REQUIRED");
+  if (p.authorityKey?.asymmetricKeyType !== "ed25519" || p.authorityKey.type !== "public")
+    throw Error("CLAIM_AUTHORITY_REQUIRED");
+  let busy = false;
+  return async (readOnly, cancellation) => {
+    if (busy) return { status: "claim_in_progress" };
+    busy = true;
+    let submitted = false;
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(120000),
+      ...(cancellation ? [cancellation] : []),
+    ]);
+    try {
+      const target = await original(p, signal);
+      const recheck = async () =>
+        requireClaim(
+          (await original(p, signal)).fingerprint === target.fingerprint,
+          "ORIGINAL_APPLICATION_CHANGED",
+        );
+      const runtime = (path, body) =>
+        p.runtime(target, "/merchant/api/v1/catalog/" + path, body, signal);
+      const status = async () => {
+        // A cold runtime reports unknown until the live binding is revalidated.
+        const remote = await p.readBinding(target, signal);
+        const local = await runtime("connect");
+        if (remote?.state === "absent" && !local.bindingId && local.published === false)
+          return local.status;
+        requireClaim(
+          remote?.state === "active" &&
+            remote.merchantId === target.merchantId &&
+            remote.origin === target.origin &&
+            remote.keyThumbprint === target.keyThumbprint &&
+            remote.bindingId &&
+            local.bindingId === remote.bindingId &&
+            Date.parse(remote.expiresAt) > Date.now(),
+          "BINDING_CONFLICT",
+        );
+        return remote.published === true && local.published === true
+          ? "verified"
+          : "binding_pending";
+      };
+      const finish = async (state) => {
+        await recheck();
+        return state === "verified" ? { status: "bound", card_published: true } : pending;
+      };
+      const before = await status();
+      if (before === "verified" || before === "binding_pending") return await finish(before);
+      if (readOnly) return before === "idle" ? { status: "unbound" } : pending;
+      requireClaim(["idle", "awaiting_confirmation"].includes(before), "CHECK_ORIGINAL_CLAIM");
+      // Never stage a credential on an older runtime missing the code-free reference endpoint.
+      const initial = await runtime("connect/reference").catch(() => null);
+      requireClaim(
+        initial &&
+          (before === "idle"
+            ? initial.enrollment_id === null
+            : /^enr_[a-zA-Z0-9_-]{24}$/.test(initial.enrollment_id)),
+        "CLAIM_RUNTIME_REQUIRED",
+      );
+      if (!(await reviewClaim(target, p.openBrowser, signal)))
+        return blocked("AUTHORIZATION_DENIED");
+      await recheck();
+      if ((await status()) !== before) return pending;
+      if ((await runtime("connect/reference")).enrollment_id !== initial.enrollment_id)
+        return pending;
+      if (before === "idle") {
+        await recheck();
+        submitted = true;
+        // Private host stages only this application's protected sharing credential.
+        requireClaim((await p.stageAccess(target, signal)) === true, "ACCESS_NOT_VERIFIED");
+        await recheck();
+        const begun = await runtime("connect/begin", {
+          idempotency_key: "claim-" + target.fingerprint,
+        });
+        if (begun?.status !== "succeeded") return pending;
+      }
+      const { enrollment_id: id } = await runtime("connect/reference");
+      if (before !== "idle" && initial.enrollment_id !== id) return pending;
+      if (typeof id !== "string" || !/^enr_[a-zA-Z0-9_-]{24}$/.test(id)) return pending;
+      const path = "/v1/accounts/enrollments/" + id;
+      const view = await p.catalog(target, path, undefined, signal);
+      requireClaim(
+        view.enrollment_id === id &&
+          view.runtime_origin === target.origin &&
+          view.merchant_name === target.storeName &&
+          view.public_preview?.name === target.storeName &&
+          view.public_preview?.description === target.description,
+        "CLAIM_PREVIEW_CHANGED",
+      );
+      if (view.status !== "ready_for_authorization") return pending;
+      const challenge = view.owner_challenge;
+      const match =
+        typeof challenge === "string" &&
+        /^v1\.(\d{10})\.[0-9a-f]{32}\.([0-9a-f]{64})\.[0-9a-f]{64}$/.exec(challenge);
+      requireClaim(
+        match && Number(match[1]) * 1000 > Date.now() && "sha256:" + match[2] === target.cardDigest,
+        "TRUSTED_OWNER_PROOF_REQUIRED",
+      );
+      await recheck();
+      const { proof } = await runtime("connect/owner-proof", { enrollment_id: id, challenge });
+      requireClaim(
+        typeof proof === "string" && /^[0-9a-f]{64}$/.test(proof),
+        "TRUSTED_OWNER_PROOF_REQUIRED",
+      );
+      await recheck();
+      if (
+        (await status()) !== "awaiting_confirmation" ||
+        (await runtime("connect/reference")).enrollment_id !== id
+      )
+        return pending;
+      signal.throwIfAborted();
+      submitted = true;
+      const grant = await p.catalog(
+        target,
+        path + "/authorize",
+        { handoff: { challenge, proof } },
+        signal,
+      );
+      if (grant?.status !== "authorized" || grant.enrollment_id !== id) return pending;
+      return await finish(await status());
+    } catch (e) {
+      return e instanceof Stop
+        ? blocked(e.message)
+        : submitted
+          ? pending
+          : blocked("ORIGINAL_CONTROL_UNVERIFIED");
+    } finally {
+      busy = false;
+    }
+  };
+}
