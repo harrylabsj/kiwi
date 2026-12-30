@@ -27,6 +27,12 @@ os.environ.update({
     "KIWI_CATALOG_OPENING_RECEIPTS": config.get("openingDir", ""),
     "KIWI_CATALOG_OPENING_PUBLIC_KEY_HEX": config.get("openingPublicKey", ""),
 })
+if "claimFixture" in config:
+    os.environ.update({
+        "KIWI_CATALOG_OWNER_PINS": json.dumps(config["claimFixture"]["pins"]),
+        "KIWI_CATALOG_ACCESS_CONFIG_KEYS_JSON": json.dumps({"local": config["claimFixture"]["key"]}),
+        "KIWI_CATALOG_ACCESS_CONFIG_ACTIVE_KEY_ID": "local",
+    })
 from kiwi_catalog.api.app import create_catalog_app
 from kiwi_catalog.discovery.fetcher import FetchResult
 
@@ -57,8 +63,11 @@ def inquiry_post(self, url, raw, headers, **kwargs):
 
 
 def challenge_post(self, url, body, **kwargs):
-    origin = "https://kiwi-fixture.app.workbuddy.host" if "openingDir" in config else "https://runtime.example"
-    assert url == origin + "/.well-known/kiwi-binding-challenge", url
+    origin = "https://kiwi-fixture.app.workbuddy.host" if "openingDir" in config or "claimFixture" in config else "https://runtime.example"
+    expected = origin + "/.well-known/kiwi-binding-challenge"
+    if "claimFixture" in config:
+        expected += "?sharecode=" + config["claimFixture"]["testAccess"]
+    assert url == expected, "wrong binding challenge target"
     if "loopbackRuntimePort" in config:
         return loopback_post(url, "/.well-known/kiwi-binding-challenge",
                              json.dumps(body).encode(), {"Content-Type": "application/json"})

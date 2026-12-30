@@ -108,6 +108,34 @@ async function startFakeCommerce(sku: string): Promise<string> {
 
 const TEST_SKU = "test-sku-m1";
 /** 云端测试 profile 的商家身份（与 writeCloudProfile 写出的 owner_id 一致）。 */
+import { generateKeyPairSync, sign } from "node:crypto";
+import { operationDigest, OWNER_HEADER } from "../src/auth/workbuddy-request.js";
+
+// Only the local test transport owns the temporary WorkBuddy signing key.
+function fixtureOwner(origin = "https://m1-runtime.example.app.workbuddy.host", appId = "app-fixture") {
+  const keys = generateKeyPairSync("ed25519");
+  const scope = "sha256:" + "a".repeat(64);
+  const env = {
+    KIWI_WORKBUDDY_ORIGINAL_APP_ID: appId,
+    KIWI_WORKBUDDY_ORIGINAL_ACCOUNT_SCOPE: scope,
+    KIWI_WORKBUDDY_STORE_AUTHORITY_PUBLIC_KEY_HEX: keys.publicKey.export({type:"spki",format:"der"}).subarray(-32).toString("hex"),
+  };
+  async function signed(path: string, init?: RequestInit) {
+    if (init?.method !== "POST" || (path !== "/mcp" && path !== "/oauth/token" && path !== "/oauth/revoke")) return init;
+    const { signedOperation } = await import("../integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/" + "store-owner.mjs");
+    const headers = new Headers(init.headers);
+    const digest = operationDigest(path, String(init.body), path === "/mcp" ? headers.get("x-kiwi-authorization") ?? "" : "");
+    headers.set(OWNER_HEADER, await signedOperation(
+      (message: Buffer) => sign(null, message, keys.privateKey).toString("hex"),
+      { origin, appId, scope }, digest, async () => scope,
+    ));
+    headers.set("connection", "close");
+    return { ...init, headers };
+  }
+  const fetchImpl: typeof fetch = async (url, init) => fetch(url, await signed(new URL(String(url)).pathname, init));
+  return { env, fetchImpl, signed };
+}
+
 const MERCHANT_ID = "merchant-001";
 const ADMIN_PASSWORD = "cloud-admin-password-1";
 
@@ -194,19 +222,20 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
       products:["TEST-A","TEST-B"].map(sku=>({sku,title:sku,price:19.9,unit:"把",currency:"CNY",
         status:"active",updated_at:"2026-12-12T00:00:00Z",valid_until:"2099-01-01T00:00:00Z"})) };
     writeFileSync(file,JSON.stringify(table));
+    const authority = fixtureOwner();
     const instance=await bootstrapCloudRuntime({
-      env:{...cloudEnv({port,dataDir,profilePath,auth:"signature"}),KIWI_CLOUD_PRODUCTS_FILE:file,
+      env:{...cloudEnv({port,dataDir,profilePath,auth:"signature"}),...authority.env,KIWI_CLOUD_PRODUCTS_FILE:file,
         KIWI_WORKBUDDY_EXCEL_PUBLISH:"1",KIWI_WORKBUDDY_ACTIVITY_RECORD:"1",KIWI_BUYER_FOLLOWUPS:"1"},artifactRoot:"/workspace",log:()=>{},
       catalogFetchImpl:async()=>new Response(null,{status:503}),
     });
     const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
     try {
-      const store=new MerchantOAuthStore({db});
+      const store=new MerchantOAuthStore({db,workBuddyOrigin:"https://m1-runtime.example.app.workbuddy.host"});
       const clientFor=async(scope:string,principal="merchant-agent:"+MERCHANT_ID)=>{
         const issued=store.issueTokenPair({client_id:"test-client",merchant_id:MERCHANT_ID,
           principal_id:principal,scope});
         const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
-        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:""});
+        const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:"",fetchImpl:authority.fetchImpl});
         await client.initialize();
         return client;
       };
@@ -470,13 +499,15 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     env.KIWI_CLOUD_PRODUCTS_FILE=path.join(dataDir,"products.json");
     env.KIWI_CLOUD_CONFIG=path.join(dataDir,"cloud.config.json");
     const opening={origin:env.KIWI_CLOUD_PUBLIC_ORIGIN!,app_id:"app-fixture",runtime_owner:owner,store_name:name,created_at:new Date().toISOString()};
+    const authority = fixtureOwner(opening.origin, opening.app_id);
+    Object.assign(env, authority.env);
     writeFileSync(env.KIWI_CLOUD_CONFIG,JSON.stringify({workbuddy_opening:opening}));
     const runtime=await bootstrapCloudRuntime({env,artifactRoot:"/workspace",log:()=>{},catalogFetchImpl:async()=>new Response(null,{status:503})});
     const local="http://127.0.0.1:"+port;
     const original=globalThis.fetch;
     const request=vi.spyOn(globalThis,"fetch").mockImplementation(async(input,init)=>{
       const url=new URL(String(input));
-      if(url.origin===opening.origin)return original(local+url.pathname+url.search,init);
+      if(url.origin===opening.origin)return original(local+url.pathname+url.search,await authority.signed(url.pathname,init));
       if(url.hostname!=="127.0.0.1")throw Error("external request blocked");
       return original(input,init);
     });
@@ -539,7 +570,8 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     const buyer=generateA2aSigningIdentity("buyer-reception-test");
     writeFileSync(path.join(dataDir,"a2a-trusted-keys.json"),JSON.stringify([{
       keyid:buyer.keyid,algorithm:buyer.algorithm,publicKeyPem:buyer.publicKeyPem}]));
-    const env={...cloudEnv({port,dataDir,profilePath,auth:"signature"}),KIWI_CLOUD_PRODUCTS_FILE:file,KIWI_WORKBUDDY_EXCEL_PUBLISH:"1"};
+    const authority = fixtureOwner();
+    const env={...cloudEnv({port,dataDir,profilePath,auth:"signature"}),...authority.env,KIWI_CLOUD_PRODUCTS_FILE:file,KIWI_WORKBUDDY_EXCEL_PUBLISH:"1"};
     const start=()=>bootstrapCloudRuntime({env,artifactRoot:"/workspace",log:()=>{},catalogFetchImpl:async()=>new Response(null,{status:503})});
     const inquiry=async(n:string)=>{
       const body=JSON.stringify({jsonrpc:"2.0",id:n,method:"SendMessage",params:{message:{role:"ROLE_USER",parts:[{text:"咨询商品"}],messageId:"msg-reception-"+n}}});
@@ -552,13 +584,13 @@ describe("云端单实例启动（T013/T014/T015/T016）", () => {
     let runtime=await start();
     const db=new DatabaseSync(path.join(dataDir,"oauth.sqlite"));
     try{
-      const issued=new MerchantOAuthStore({db}).issueTokenPair({client_id:"reception-test",merchant_id:MERCHANT_ID,
+      const issued=new MerchantOAuthStore({db,workBuddyOrigin:"https://m1-runtime.example.app.workbuddy.host"}).issueTokenPair({client_id:"reception-test",merchant_id:MERCHANT_ID,
         principal_id:"merchant-agent:"+MERCHANT_ID,scope:"merchant:read merchant:reception-control"});
       const binding=createFixedInstanceBinding({instanceUrl:"http://127.0.0.1:"+port+"/mcp"});
       const connect=async()=>{
         // Keep the test process from pooling a socket from the previous Runtime.
         const client=new FixedInstanceMcpClient({binding,accessToken:issued.access_token,shareCode:"",
-          fetchImpl:(url,init)=>{const headers=new Headers(init?.headers);headers.set("connection","close");return fetch(url,{...init,headers});}});
+          fetchImpl:authority.fetchImpl});
         await client.initialize();
         return async(args:Record<string,unknown>)=>(await client.callTool("kiwi_merchant_reception_control",args)).structuredContent;
       };
