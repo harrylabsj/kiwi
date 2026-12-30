@@ -898,6 +898,13 @@ test("账号不匹配或 openingRef 变化时恢复停止；非法回调在构�
   }
 });
 
+function signedOptions(f) {
+  const keys=generateKeyPairSync("ed25519");
+  return {...f.hostOptions,...f.platform,workbuddyAccountProof:signedHost,
+    host:{...f.hostOptions.host,storeAuthorityKey:keys.publicKey,
+      signStoreOperation:async bytes=>sign(null,bytes,keys.privateKey).toString("hex")}};
+}
+
 const signedHost = async ({accountScope,merchantId,requestId,audience}) => {
   const now = Math.floor(Date.now()/1000);
   return {proof:{purpose:"kiwi.workbuddy-account.v1", account_scope:accountScope, merchant_id:merchantId,
@@ -913,7 +920,7 @@ test("正式入口没有平台账号签名时不创建原单", async () => {
 
 test("WorkBuddy 新店入口从真实身份协议进入开店中心，不依赖模型传入查店结论", async () => {
   const f = setup();
-  const api = createWorkBuddyStoreHost({ ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost });
+  const api = createWorkBuddyStoreHost(signedOptions(f));
   assert.equal(api.submitOnce, undefined);
   const result = await api.openStore({ storeName: SHOP });
   // The fixture has no signed platform application evidence. No deployment.
@@ -936,7 +943,7 @@ test("WorkBuddy 会话只允许店名，原单只读，缺少应用证明时不�
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
   const { createOpeningMcpServer } = await import("../kiwi-merchant-instance-stdio/opening-mcp.mjs");
   const f = setup();
-  const options = { ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost };
+  const options = signedOptions(f);
   assert.throws(() => createOpeningMcpServer({ ...options, readPage: undefined }));
   const server = createOpeningMcpServer(options);
   const client = new Client({ name: "owner-test", version: "1.0.0" });
@@ -978,7 +985,7 @@ test("会话发现原应用时保留原店，不发起新申请或重新分配",
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
   const { createOpeningMcpServer } = await import("../kiwi-merchant-instance-stdio/opening-mcp.mjs");
   const f = setup({ existingStore: true });
-  const server = createOpeningMcpServer({ ...f.hostOptions, ...f.platform, workbuddyAccountProof:signedHost });
+  const server = createOpeningMcpServer(signedOptions(f));
   const client = new Client({ name: "original-store-test", version: "1.0.0" });
   const [a,b] = InMemoryTransport.createLinkedPair();
   t.after(async () => { await client.close(); await server.close(); });
@@ -992,7 +999,7 @@ test("会话发现原应用时保留原店，不发起新申请或重新分配",
 
 test("原账号在新设备能核对，换 WorkBuddy 账号后同一目录登录不能认领原店",async()=>{
   const f=setup();
-  const api=createWorkBuddyStoreHost({...f.hostOptions,...f.platform,workbuddyAccountProof:signedHost});
+  const api=createWorkBuddyStoreHost(signedOptions(f));
   await api.openStore({storeName:SHOP});
   const origin="https://original.app.workbuddy.host";
   const appId="wbapp_reserved01";
@@ -1053,4 +1060,38 @@ test("历史店无开店单，核实签名部署档案、名片和应用清单�
   }
   assert.equal(f.state.counts.openingCreate,0);
   assert.equal(f.state.counts.reserve,0);
+});
+
+test("开店前缺少签名配置、错用私钥或算法时不登录、不创建申请、不预留",async()=>{
+  const f=setup();
+  const valid=signedOptions(f);
+  for(const missing of [{storeAuthorityKey:undefined},{signStoreOperation:null},
+    {storeAuthorityKey:generateKeyPairSync("ed25519").privateKey},
+    {storeAuthorityKey:generateKeyPairSync("x25519").publicKey}]) {
+    const api=createWorkBuddyStoreHost({...valid,host:{...valid.host,...missing}});
+    assert.deepEqual(await api.openStore({storeName:SHOP}),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  }
+  for(const key of ["createRequest","openingCreate","review","reserve"])assert.equal(f.state.counts[key],0);
+});
+
+test("受信宿主 find-store 允许未开店及办理中，只读目录且不访问店铺目录",async t=>{
+  const f=setup();
+  const api=createWorkBuddyStoreHost(signedOptions(f));
+  // Establish the connector credential through the same simulated browser as normal opening.
+  await api.openStore({storeName:SHOP});
+  const pending=f.state.opening;
+  const counts={...f.state.counts};
+  const writes=[];
+  t.mock.method(process.stdout,"write",chunk=>{writes.push(String(chunk));return true;});
+  for(const [opening,state] of [[null,"no_catalog_record"],[pending,"pending"]]){
+    f.state.opening=opening;
+    assert.equal(await api.runStoreCommand(["find-store"]),0);
+    const response=JSON.parse(writes.at(-1));
+    assert.equal(response.catalog_store_state,state);
+    assert.equal(response.can_create_store,false);
+    assert.doesNotMatch(writes.at(-1),/merchant_id|https:|app_id|access_token/);
+  }
+  assert.equal(await api.runStoreCommand(["find-store","--data-dir","unsafe"]),2);
+  for(const key of ["openingGet","openingCreate","review","reserve","exchange"])
+    assert.equal(f.state.counts[key],counts[key]);
 });

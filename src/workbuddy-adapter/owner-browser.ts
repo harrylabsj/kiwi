@@ -21,6 +21,12 @@ export function openLocalPage(url: string, purpose: "find" | "open"): Promise<vo
 // Never echo callback parameters, gateway descriptions or account identifiers.
 export function ownerOutcome(code: string): string {
   switch (code) {
+    case "WORKBUDDY_ACCOUNT_MISMATCH":
+      return "WorkBuddy 账号已切换，请切回开店时的账号。";
+    case "WORKBUDDY_ACCOUNT_UNVERIFIED":
+      return "暂时无法核实 WorkBuddy 账号，请返回原会话核对。";
+    case "OWNER_REAUTHORIZATION_REQUIRED":
+      return "原授权已失效，请用开店账号重新授权，无需重新开店。";
     case "AUTHORIZATION_DENIED":
       return "本次未授权。原店保持不变。请返回 WorkBuddy。";
     case "RECOVERY_EXPIRED":

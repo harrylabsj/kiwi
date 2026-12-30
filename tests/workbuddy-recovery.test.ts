@@ -23,7 +23,7 @@ import * as ownerBrowser from "../src/workbuddy-adapter/owner-browser.js";
 import * as trust from "../src/discovery/catalog-source/official-catalog-trust.js";
 import { catalogFinding, findStore } from "../src/workbuddy-adapter/find-store.js";
 import { createRecoveryFlow } from "../src/workbuddy-adapter/recovery.js";
-import { runWorkbuddyAdapterCli, runOwnerCommand, startSetupServer } from "../src/workbuddy-adapter/cli.js";
+import { ownerStoreAction, runWorkbuddyAdapterCli, runOwnerCommand, startSetupServer } from "../src/workbuddy-adapter/cli.js";
 import { withStoreOwner } from "../src/workbuddy-adapter/store-owner.js";
 import { FixedInstanceMcpClient } from "../src/workbuddy-adapter/mcp-client.js";
 import { AdapterTokenStore } from "../src/workbuddy-adapter/token-store.js";
@@ -269,17 +269,18 @@ function fixture() {
         expect(grant.scope).toEqual(["catalog:read"]);
         expect(req.params.name).toBe("kiwi_catalog_get_service_status");
         lookupToken = bearer;
+        const noTarget=flags.state!==undefined && flags.state!=="recoverable";
         return Response.json({
           result: {
             content: [
               {
                 type: "text",
                 text: JSON.stringify({
-                  listings: { used: 2 },
+                  listings: { used: noTarget ? 0 : 2 },
                   account: { merchant_id: flags.merchant, email_verified: flags.verified },
-                  onboarding: { status: "published" },
+                  onboarding: { status: noTarget ? "not_started" : "published" },
                   catalog_store_state: flags.state,
-                  card: { agent_id: flags.agent, origin: flags.origin, published: true,
+                  card: noTarget ? {origin:"",published:false} : { agent_id: flags.agent, origin: flags.origin, published: true,
                     ...(flags.state===undefined?{}:{binding_ref:flags.lookupRef,card_revision:flags.lookupRevision}) },
                 }),
               },
@@ -1081,6 +1082,9 @@ it.each(["history","multiple","pending","no_catalog_record"])("原店浏览器�
     pending:["CHECK_ORIGINAL_OPENING","原申请"],no_catalog_record:["STORE_NOT_ACTIVE","未核实"],
   };
   expect(body.code).toBe(reasons[state]![0]);
+  expect(await ownerStoreAction(true,async()=>platformOwner,()=>dir)).toMatchObject({
+    status:"blocked",code:reasons[state]![0],
+  });
   expect(text).toContain(reasons[state]![1]);
   expect(text).not.toMatch(/mkt_|cagt_|https?:|binding|token|secret/);
   expect(f.sends).toHaveLength(0);
@@ -1111,7 +1115,7 @@ it("原店授权页面打开后换 WorkBuddy 账号，阻止落盘与首批发�
     const result=await f.run({book:selectedBook(),afterLookup:()=>{
       active={...platformOwner,scope:"sha256:"+"d".repeat(64)};
     }});
-    expect(result?.recovered).not.toBe(true);
+    expect(result).toMatchObject({status:"blocked",code:"WORKBUDDY_ACCOUNT_MISMATCH"});
   });
   expect(f.sends).toHaveLength(0);
   expect(existsSync(join(dir,"token.enc"))).toBe(false);
@@ -1127,4 +1131,43 @@ it("已建立的 MCP 客户端每次发起操作前重验开店账号",async()=>
     await expect(client.callTool("kiwi_merchant_store_status",{})).rejects.toThrow("WORKBUDDY_ACCOUNT_MISMATCH");
     expect(send).not.toHaveBeenCalled();
   });
+});
+
+it.each(["store","publish-excel","runtime","device","authorize"])("命令 %s 中途换号时返回明确错误且不发经营请求",async command=>{
+  const f=fixture();
+  await f.run();
+  const before=f.calls.length;
+  const output=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
+  let reads=0;
+  const args=command==="publish-excel"?[command,"--file",selectedBook().file]:
+    command==="authorize"?[command,"name"]:[command];
+  const exit=await runOwnerCommand(args,async()=>++reads===1?platformOwner:{code:"WORKBUDDY_ACCOUNT_MISMATCH"},()=>dir);
+  expect(exit).toBe(2);
+  expect(JSON.parse(output.mock.calls.flat().join(""))).toEqual({status:"blocked",code:"WORKBUDDY_ACCOUNT_MISMATCH"});
+  expect(f.calls).toHaveLength(before);
+  expect(f.sends).toHaveLength(0);
+});
+it("旧刷新令牌作废只提示原账号重新授权",async()=>{
+  const f=fixture();
+  await f.run();
+  const vault=savedGrant(), previous=vault.load()!;
+  f.runtime.store.revokeToken(previous.refresh_token!);
+  vault.save({...previous,expires_at:"2020-01-01T00:00:00Z"});
+  for(const cmd of [["store"],["publish-excel","--file",selectedBook().file]]){
+    expect((await invoke(...cmd)).body).toEqual({status:"blocked",code:"OWNER_REAUTHORIZATION_REQUIRED"});
+  }
+  expect(f.sends).toHaveLength(0);
+});
+
+it.each(["multiple","history","pending","intent_only","no_catalog_record"])("查目录时允许 %s 的空店铺地址，仅使用临时只读权限",async state=>{
+  const f=fixture();
+  f.flags.state=state;
+  const result=await withStoreOwner(async()=>platformOwner,()=>findStore(async link=>{
+    const first=await fetch(link,{redirect:"manual"});
+    const back=await f.consent(new URL(first.headers.get("location")!));
+    await fetch(back,{redirect:"manual"});
+  }));
+  expect(result).toMatchObject({status:"checked",catalog_store_state:state,can_create_store:false,temporary_access_revoked:true});
+  expect(f.calls.every(url=>new URL(url).origin===gateway)).toBe(true);
+  expect(existsSync(join(dir,"binding.json"))).toBe(false);
 });

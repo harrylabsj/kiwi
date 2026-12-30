@@ -264,7 +264,7 @@ export function createRecoveryFlow(
     ensureLive();
     if (originalRevision!==undefined && status.card?.card_revision!==originalRevision)
       throw new RecoveryError("ORIGINAL_STORE_UNVERIFIED");
-    await recheckOwner(status.card?.origin, status.account?.merchant_id);
+    await recheckOwner(status.card?.origin || undefined, status.account?.merchant_id);
     const link = await resolveOriginalStore(status, source, Date.now, fetch, expectedId, (pin) => {
       endpoint = pin;
       verifiedAt = Date.now();

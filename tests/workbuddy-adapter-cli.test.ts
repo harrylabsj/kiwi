@@ -1,16 +1,15 @@
-/**
- * stdio 适配器 CLI 的 fail-closed/状态面（不启动 WorkBuddy，不访问网络）：
- *   - 未绑定 serve 退出 2，不回退共享网关；
- *   - status 只输出绑定状态，不含 token/sharecode；
- *   - logout 无绑定时安全返回。
- */
-import { mkdtempSync, rmSync } from "node:fs";
+/** 非受信 CLI 不得识别指定目录内的绑定状态。 */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { runWorkbuddyAdapterCli, startSetupServer, parseListNegotiationArgs } from "../src/workbuddy-adapter/cli.js";
+import {
+  runWorkbuddyAdapterCli,
+  startSetupServer,
+  parseListNegotiationArgs,
+} from "../src/workbuddy-adapter/cli.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -25,34 +24,33 @@ function tempDir(): string {
 }
 
 describe("workbuddy adapter cli", () => {
-  it("未绑定 serve 失败退出，不回退任意地址", async () => {
-    const dir = tempDir();
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const code = await runWorkbuddyAdapterCli(["serve", "--data-dir", dir]);
-    expect(code).toBe(2);
-    expect(String(stderr.mock.calls.flat().join(""))).toContain("未绑定实例");
-  });
-
-  it("status 只输出脱敏绑定状态；logout 无绑定安全返回", async () => {
-    const dir = tempDir();
-    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    const code = await runWorkbuddyAdapterCli(["status", "--data-dir", dir]);
-    expect(code).toBe(1);
-    const text = String(stdout.mock.calls.flat().join(""));
-    expect(JSON.parse(text.trim())).toEqual({ bound: false });
-    expect(text.toLowerCase()).not.toContain("token");
-    expect(text.toLowerCase()).not.toContain("share");
-
-    stdout.mockClear();
-    const loggedOut = await runWorkbuddyAdapterCli(["logout", "--data-dir", dir]);
-    expect(loggedOut).toBe(0);
-  });
+  it.each(["store", "status", "serve", "publish-excel", "logout"])(
+    "未核验的 %s 不区分有无绑定",
+    async (command) => {
+      const empty = tempDir(),
+        bound = tempDir();
+      writeFileSync(path.join(bound, "binding.json"), "unreadable fixture");
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      for (const dir of [empty, bound]) {
+        stdout.mockClear();
+        expect(await runWorkbuddyAdapterCli([command, "--data-dir", dir])).toBe(2);
+        expect(JSON.parse(stdout.mock.calls.flat().join(""))).toEqual({
+          status: "blocked",
+          code: "WORKBUDDY_ACCOUNT_UNVERIFIED",
+        });
+        expect(stderr).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("列表参数严格校验 cursor/status/limit，拒绝额外字段", () => {
     expect(parseListNegotiationArgs({})).toEqual({});
-    expect(
-      parseListNegotiationArgs({ cursor: "20", status: "agreement", limit: 50 }),
-    ).toEqual({ cursor: "20", status: "agreement", limit: 50 });
+    expect(parseListNegotiationArgs({ cursor: "20", status: "agreement", limit: 50 })).toEqual({
+      cursor: "20",
+      status: "agreement",
+      limit: 50,
+    });
     for (const invalid of [
       { cursor: "-1" },
       { cursor: "1.5" },
@@ -74,13 +72,16 @@ describe("workbuddy adapter cli", () => {
       expect(page.status).toBe(200);
       const text = await page.text();
       expect(text).toContain("绑定唯一商家实例");
-      expect(text).toContain("type=\"password\"");
+      expect(text).toContain('type="password"');
       const csrf = /name="csrf" value="([^"]+)"/.exec(text)?.[1] ?? "";
       expect(csrf).not.toBe("");
 
       const wrongOrigin = await fetch(`${handle.origin}/bind`, {
         method: "POST",
-        headers: { origin: "https://evil.example", "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          origin: "https://evil.example",
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: new URLSearchParams({ csrf, instance: "https://shop.example/mcp", share: "x" }),
       });
       expect(wrongOrigin.status).toBe(403);

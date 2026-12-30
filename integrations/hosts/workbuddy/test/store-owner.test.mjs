@@ -99,3 +99,25 @@ test("同机账号目录独立，不借用旧目录或跟随软链接", (t) => {
   assert.throws(() => ownerDirectory(dir, "sha256:" + "c".repeat(64)));
   assert.throws(() => ownerDirectory(dir, "../other"));
 });
+
+test("历史回调的商家或名片绑定不匹配时拒绝", async () => {
+  const { providers, view, app } = fixture();
+  delete view.workbuddy_account_ref;
+  const identity = await providers.catalogIdentity();
+  const bindingRef = "bound_" + "a".repeat(64);
+  providers.catalogIdentity = async () => ({
+    ...identity,
+    historicalCard: { binding_ref: bindingRef, origin },
+  });
+  const record = { ...app, originalDeployment: true, merchantId: "shop", bindingRef };
+  for (const patch of [
+    { merchantId: "other" },
+    { bindingRef: undefined },
+    { bindingRef: "bound_" + "b".repeat(64) },
+  ]) {
+    providers.originalOwner = async () => ({ ...record, ...patch });
+    await assert.rejects(verifyStoreOwner(providers));
+  }
+  providers.originalOwner = async () => record;
+  assert.equal((await verifyStoreOwner(providers)).scope, a);
+});

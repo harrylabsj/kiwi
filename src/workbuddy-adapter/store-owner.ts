@@ -20,8 +20,23 @@ export class OwnerError extends Error {
     super(mismatch ? "WORKBUDDY_ACCOUNT_MISMATCH" : "WORKBUDDY_ACCOUNT_UNVERIFIED");
   }
 }
+export class RenewalRequired extends Error {}
+export function ownerFailureCode(error: unknown) {
+  if (error instanceof RenewalRequired) return "OWNER_REAUTHORIZATION_REQUIRED";
+  if (error instanceof OwnerError)
+    return error.message === "WORKBUDDY_ACCOUNT_MISMATCH"
+      ? "WORKBUDDY_ACCOUNT_MISMATCH"
+      : "WORKBUDDY_ACCOUNT_UNVERIFIED";
+  return undefined;
+}
+export function preserveOwnerFailure(error: unknown) {
+  if (ownerFailureCode(error)) throw error;
+}
 async function readOwner(read: OwnerReader) {
-  const value = await read().catch(() => undefined);
+  const value = await read().catch((error) => {
+    preserveOwnerFailure(error);
+    return undefined;
+  });
   if (value && "code" in value) throw new OwnerError(value.code === "WORKBUDDY_ACCOUNT_MISMATCH");
   if (
     !value ||
@@ -104,7 +119,14 @@ export async function operationHeaders(
   if ((owner?.origin ?? opening) !== origin) throw new OwnerError();
   const op = operationDigest(path, body, bearer);
   if (owner) await recheckOwner(origin);
-  const proof = owner ? await owner.signOperation?.(op) : await openingSignature(op);
+  let proof;
+  try {
+    proof = owner ? await owner.signOperation?.(op) : await openingSignature(op);
+  } catch (error) {
+    preserveOwnerFailure(error);
+    if (owner) await recheckOwner(origin);
+    throw new OwnerError();
+  }
 
   if (
     typeof proof !== "string" ||
