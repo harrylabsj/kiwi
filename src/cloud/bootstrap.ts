@@ -57,7 +57,7 @@ import { openingArtifact } from "./opening-artifact.js";
 import {conversationInstall} from "./conversation-install.js";
 import {desktopReadback} from "./desktop-readback.js";
 import { createStoreOpening } from "./store-opening.js";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, sign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1863,6 +1863,15 @@ export async function bootstrapCloudRuntime(
               ...(summary.bindingExpiresAt !== null ? { bindingExpiresAt: summary.bindingExpiresAt } : {}),
               ...(summary.code !== null ? { errorCode: summary.code } : {}),
             };
+          },
+          // Proves possession of this runtime key, never historical WorkBuddy ownership.
+          instanceProof: (nonce) => {
+            const origin = config.publicOrigin;
+            const thumbprint = publicKeyThumbprint(signingIdentity.publicKeyPem);
+            const expires = Date.now() + 60_000;
+            const message = JSON.stringify(["kiwi.original-instance.v1", origin, thumbprint, PRODUCT_VERSION, nonce, expires]);
+            return { origin, thumbprint, version: PRODUCT_VERSION, expires,
+              signature: sign(null, Buffer.from(message), signingIdentity.privateKeyPem).toString("hex") };
           },
           ownerProof: (id, challenge) => directConnection!.ownerProof?.(id, challenge) ?? null,
           getPairing: async () => {
