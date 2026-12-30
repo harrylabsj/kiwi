@@ -1426,7 +1426,8 @@ function renderCatalogSetup(s, a) {
         ? '首次发布后将尝试开启开放询价；商品发布后，请在买家端实测。可在高级设置暂停。'
         : '发布后，采购方可在Kiwi网关发现本店。') + '</p>') +
     (waiting ? '<div id="catalog-pairing" aria-live="polite">正在读取配对信息…</div>' : '') +
-    (WORKBUDDY_ACCESS && canBegin ? shareForm : '') +
+    (WORKBUDDY_ACCESS && canBegin ? shareForm +
+      '<p class="muted">点击「发布名片」开店，即授权 Kiwi 网关代管本店提交的分享码，用于转发询价，并按需分发给已登录且正在关注本店的采购方。可随时撤销代管。</p>' : '') +
     '<div class="row">' +
     (canBegin ? '<button id="catalog-begin" class="act primary" onclick="connectCatalog()">发布名片</button>' : '') +
     '<button class="act" onclick="refreshCatalogSetup()">刷新状态</button></div>' +
@@ -1499,8 +1500,9 @@ function renderShareSettings(a, connectUsesLink) {
     '<p id="access-status" class="muted">' + esc(accessStatusText(a)) + '</p>' +
     (a.custodyEnabled === false ? '<p class="warn">分享码代管暂不可用。</p>' : '') +
     '<input id="access-link" type="text" oninput="updateAccessButton()" autocomplete="off" spellcheck="false" aria-label="WorkBuddy 分享链接" placeholder="粘贴本应用的 WorkBuddy 分享链接">' +
-    '<p><label class="consent-label"><input id="access-consent" type="checkbox" aria-label="同意分享码代管授权">' +
-    '<span>我同意Kiwi网关代管分享码，用于通过平台门禁转发询价，并按需向已接受的采购方出示。</span></label></p>' +
+    '<p class="muted" id="access-consent-notice"><strong>分享码代管与分发</strong><br>填写本店分享链接并点击「' +
+    (connectUsesLink ? '发布名片' : '保存分享链接') + '」即表示：我同意Kiwi网关代管分享码，用于通过平台门禁转发询价，并按需向已接受的采购方出示。</p>' +
+    '<p class="muted">网关会加密保存分享码，并可按需分发给已登录且正在关注本店的采购方，无需店主逐一批准。持码人可访问本应用。撤销代管会清除网关保存的分享码，停止后续分发，但无法收回已发出的副本。</p>' +
     '<details class="catalog-settings"><summary>查看代管授权与使用说明</summary>' +
     '<p class="muted">WorkBuddy 要求分享码时，请填写本应用的分享链接。链接失效或换码后，请在此更新。撤销代管会清除已保存的分享码。</p></details>' +
     '<div class="row">' +
@@ -1587,19 +1589,17 @@ function updateAccessButton() {
   if (button) button.disabled = accessSubmitPending || !input || !input.value.trim();
 }
 function saveShareLink(link) {
-  var input = $("access-link"), consent = $("access-consent");
+  var input = $("access-link");
   return call("POST", "/catalog/access/share-link", { link: link, consent_terms_version: ACCESS_CONSENT_TERMS }).then(function (result) {
     if (input) input.value = "";
-    if (consent) consent.checked = false;
     return result.access;
   });
 }
 function submitAccessLink() {
   if (accessSubmitPending) return;
-  var input = $("access-link"), consent = $("access-consent");
+  var input = $("access-link");
   var link = input ? input.value.trim() : "";
   if (!link) return;
-  if (!consent || !consent.checked) { bar("请先勾选并同意分享码代管。", true); return; }
   accessSubmitPending = true;
   updateAccessButton();
   return saveShareLink(link).then(function (a) {
@@ -1628,9 +1628,8 @@ function revokeAccess() {
 }
 function connectCatalog() {
   if (catalogBeginPending) return;
-  var input = $("access-link"), consent = $("access-consent"), button = $("catalog-begin");
+  var input = $("access-link"), button = $("catalog-begin");
   var link = WORKBUDDY_ACCESS && input ? input.value.trim() : "";
-  if (link && (!consent || !consent.checked)) { bar("请先勾选并同意分享码代管。", true); return; }
   catalogBeginPending = true;
   if (button) button.disabled = true;
   var stage = link ? saveShareLink(link).then(function (a) { accessSummaryBar(a, "已保存"); }) : Promise.resolve();

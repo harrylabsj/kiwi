@@ -1720,7 +1720,7 @@ class ConnectionServiceImpl implements MerchantConnectionService {
     if (consentTermsVersion !== WORKBUDDY_CUSTODY_TERMS_VERSION) {
       throw new MerchantConnectError(
         "ACCESS_CONSENT_REQUIRED",
-        "需要先勾选并同意《分享码代管授权》后才能提交分享链接",
+        "未收到有效的分享码代管与分发授权，请刷新页面并核对授权说明后重新提交",
       );
     }
     // 解析先于任何网络动作：非法链接不会产生请求，也不会把链接内容带进日志。

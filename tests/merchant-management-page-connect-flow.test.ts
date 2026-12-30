@@ -15,7 +15,7 @@
  *
  * 页面脚本在 node:vm 里以假 DOM + 可脚本化 fetch 真实执行，断言落在编排顺序
  * 与安全边界：
- *   - 暂存成功才推进绑定；未同意、暂存失败都不产生绑定请求；
+ *   - 暂存成功才推进绑定；仅填链接不会保存，暂存失败不产生绑定请求；
  *   - begin 幂等键持久化在 sessionStorage：结果未知或本地校验类失败都保留原键
  *     （API 侧对 pre-effect 码释放占位，见 api.ts CONNECT_BEGIN_PRE_EFFECT_CODES），
  *     同键重试/重放不会重复创建；只有 succeeded 才清键；
@@ -228,7 +228,7 @@ describe("merchant workbench one-click connect flow (stageAccessAndBegin)", () =
       },
       beginResponses: [() => Response.json({ status: "succeeded" })],
     });
-    page.set(`$("access-link").value = ${JSON.stringify(LINK)}; $("access-consent").checked = true;`);
+    page.set(`$("access-link").value = ${JSON.stringify(LINK)};`);
     await page.run("connectCatalog()");
     await page.eventually(() => page.posts.some((p) => p.path === "/merchant/api/v1/catalog/connect/begin"));
 
@@ -243,30 +243,48 @@ describe("merchant workbench one-click connect flow (stageAccessAndBegin)", () =
     expect(page.elements["bar"]?.textContent).toContain("请在确认页核对店铺和公开资料");
     expect(page.storageKey()).toBeUndefined();
     expect(page.elements["access-link"]?.value).toBe("");
-    expect(page.elements["access-consent"]?.checked).toBe(false);
+    expect(page.elements["view"]!.innerHTML).not.toContain('id="access-consent"');
   });
 
-  it("未同意：不暂存、不发起绑定，提示先勾选代管授权", async () => {
+  it("开店授权说明在发布按钮前，输入链接不等于提交", async () => {
     const page = await loadConnectPage({
       connect: { status: "idle", bindingId: null, published: false },
       access: { status: "none" },
     });
-    page.set(`$("access-link").value = ${JSON.stringify(LINK)};`);
-    await page.run("connectCatalog()");
-    await page.eventually(() => (page.elements["bar"]?.textContent ?? "").includes("请先勾选并同意"));
+    const html = page.elements["view"]!.innerHTML;
+    expect(html).toContain("点击「发布名片」开店，即授权");
+    expect(html).toContain("已登录且正在关注本店的采购方");
+    expect(html).toContain("无法收回已发出的副本");
+    expect(html.indexOf("点击「发布名片」开店")).toBeLessThan(html.indexOf('id="catalog-begin"'));
+    expect(html).not.toContain('id="access-consent"');
+    page.set(`$("access-link").value = ${JSON.stringify(LINK)}; updateAccessButton();`);
     expect(page.posts).toHaveLength(0);
     expect(page.storageKey()).toBeUndefined();
+  });
+
+  it("原店仅在点击保存时更新分享链接，并提交条款版本", async () => {
+    const page = await loadConnectPage({
+      connect: { status: "published", bindingId: "b1", published: true },
+      access: { status: "active" },
+      shareLinkResponse: () => Response.json({access:{status:"active",consentGranted:true}}),
+    });
+    expect(page.elements["view"]!.innerHTML).toContain("点击「保存分享链接」即表示");
+    page.set(`$("access-link").value = ${JSON.stringify(LINK)};`);
+    await page.run("submitAccessLink()");
+    expect(page.posts.filter(p => !p.path.endsWith("/public-inquiry/status"))).toEqual([{method:"POST",path:"/merchant/api/v1/catalog/access/share-link",
+      body:{link: LINK,consent_terms_version:TERMS}}]);
+    expect(page.elements["access-link"]?.value).toBe("");
   });
 
   it("暂存失败：停在暂存错误，绝不推进到绑定", async () => {
     const page = await loadConnectPage({
       connect: { status: "idle", bindingId: null, published: false },
       access: { status: "none" },
-      shareLinkResponse: () => problem(422, "需要先勾选并同意《分享码代管授权》后才能提交分享链接"),
+      shareLinkResponse: () => problem(422, "未收到有效的分享码代管与分发授权"),
     });
-    page.set(`$("access-link").value = ${JSON.stringify(LINK)}; $("access-consent").checked = true;`);
+    page.set(`$("access-link").value = ${JSON.stringify(LINK)};`);
     await page.run("connectCatalog()");
-    await page.eventually(() => (page.elements["bar"]?.textContent ?? "").includes("需要先勾选并同意"));
+    await page.eventually(() => (page.elements["bar"]?.textContent ?? "").includes("未收到有效的分享码代管与分发授权"));
     expect(page.posts.map((p) => p.path)).toEqual(["/merchant/api/v1/catalog/access/share-link"]);
     expect(page.storageKey()).toBeUndefined();
   });
@@ -496,7 +514,7 @@ describe("bound workbench: update code and revoke (UI)", () => {
       },
     });
     // 捕获 share-link 请求体。
-    page.set(`$("access-link").value = ${JSON.stringify(LINK)}; $("access-consent").checked = true;`);
+    page.set(`$("access-link").value = ${JSON.stringify(LINK)};`);
     // loadConnectPage 的 fetch 桩固定返回 options.shareLinkResponse；请求体在 posts 里断言。
     await page.run("submitAccessLink()");
     await page.eventually(() => (page.elements["bar"]?.textContent ?? "").includes("已保存"));
