@@ -575,6 +575,8 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 
 仅当原应用独立证明和会话可用时注册。宿主提供的 authorityKey 必须是预置的独立安装核验方 Ed25519 公钥。attestOriginal 接收一次性随机数，返回 proof 和小写十六进制签名，签名原文为 original-claim.mjs 中 record 数组的 UTF-8 JSON，expires 为毫秒时间戳，最多 60 秒。原始所有者、当前管理权、免费条件、公开资料、部署代次及应用密钥须由核验方核实。currentOwner 从已认证会话及独立信任记录读取账号、商家、应用和指纹。Catalog 也必须事先独立核准相同的原应用指纹。禁止从回执、分享地址或运行时自报值自动登记信任。
 
-openBrowser 仅在店主设备打开独立确认页。runtime 使用私有包导出的 signedClaimTransport，提供 currentAccount、signOperation 和 readAccess，访问原应用 /control/original-claim。每次请求都绑定当前账号、应用、原域名、操作正文、有效期和一次性随机数。实例还须通过预先固定的原公钥挑战。普通网页 Cookie 不授予该权限。不得要求店主登录旧经营页，缺少签名身份时停止。Catalog 使用店主已认证的独立会话并核对当前商家。readBinding 读取已核验的绑定及名片状态。分享凭据只通过私有传输处理，确认后才允许代管。
+认领与续办仅在当前 WorkBuddy 会话中通过 MCP elicitation/create 的 form 模式确认。宿主须在独立验证客户端能展示原生交互并且只返回本人选择后，才注入 verifyConversationOwner(target, requestId, signal)，在选择前后核实当前连接、会话和店主的绑定。单凭客户端声明表单能力不能证明身份。缺少支持时停止，不接受模型转述、网页链接或工具参数作为确认。runtime 使用私有包导出的 signedClaimTransport，提供 currentAccount、signOperation 和 readAccess，访问原应用 /control/original-claim。每次请求都绑定当前账号、应用、原域名、操作正文、有效期和一次性随机数。实例还须通过预先固定的原公钥挑战。普通网页 Cookie 不授予该权限。不得要求店主登录旧经营页，缺少签名身份时停止。Catalog 使用店主已认证的独立会话并核对当前商家。readBinding 读取已核验的绑定及名片状态。分享凭据只通过私有传输处理，确认后才允许代管。
 
 本地验证使用 `npm run build` 后的 `node scripts/verify-original-claim.mjs`。该脚本使用临时账号、本地 Catalog 和运行时，模拟平台证明与本人确认。正式环境须单独接入可信来源，不可复用测试签发方。
+
+会话内确认独立等待 5 分钟。调用方需为整个操作预留前置核验和确认后复核时间，支持取消。取消、超时、主动拒绝分别返回 CLAIM_CANCELLED、CLAIM_REVIEW_EXPIRED、AUTHORIZATION_DENIED。确认时重新验证账号、应用、公钥和申请。不同阶段不延长已有签名的有效期。返回 expired 时只读查询不写入。须经店主重新确认、核实原实例及目录未绑定后才签发 renew 操作。运行 node scripts/verify-original-claim.mjs --expired 可验证过期续办。

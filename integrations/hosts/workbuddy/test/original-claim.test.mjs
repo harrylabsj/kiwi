@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, createHash } from "node:crypto";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createClaimMcpServer } from "../kiwi-merchant-instance-stdio/opening-mcp.mjs";
@@ -24,10 +25,10 @@ async function setup(t, opts = {}) {
     storeName: "验收店 <QA>",
     description: "仅验收，不销售",
   };
-  const counts = { pages: 0, stage: 0, begin: 0, grant: 0 };
-  let state = "idle",
+  const counts = { prompts: 0, stage: 0, begin: 0, grant: 0 };
+  let state = opts.state ?? "idle",
     switched = false,
-    pageError;
+    promptError;
   const provider = {
     authorityKey: publicKey,
     async currentOwner() {
@@ -56,31 +57,10 @@ async function setup(t, opts = {}) {
       if (opts.invalid) proof.appId = "different";
       return { proof, signature };
     },
-    async openBrowser(url) {
-      counts.pages++;
-      try {
-        const page = await fetch(url);
-        assert.equal(page.status, 200);
-        const html = await page.text();
-        assert.match(html, /验收店 &lt;QA&gt;/);
-        assert.doesNotMatch(html, /sharecode|user_code|<QA>/);
-        const csrf = html.match(/name="csrf" value="([a-f0-9]+)"/)[1];
-        const post = (origin, token) =>
-          fetch(url, {
-            method: "POST",
-            headers: { origin, "content-type": "application/x-www-form-urlencoded" },
-            body: "csrf=" + token + "&decision=" + (opts.deny ? "no" : "yes"),
-          });
-        assert.equal((await post("https://unrelated.example", csrf)).status, 403);
-        assert.equal((await post(new URL(url).origin, "invalid")).status, 403);
-        assert.equal(counts.stage, 0);
-        if (opts.switch) switched = true;
-        if (opts.pause) await opts.pause.promise;
-        assert.equal((await post(new URL(url).origin, csrf)).status, 200);
-      } catch (e) {
-        pageError = e;
-        throw e;
-      }
+    async verifyConversationOwner(binding, requestId) {
+      return (
+        !opts.untrusted && binding.accountScope === target.accountScope && requestId !== undefined
+      );
     },
     async readBinding() {
       return state === "published"
@@ -96,7 +76,7 @@ async function setup(t, opts = {}) {
     async runtime(_, path, body) {
       if (path === "instance") {
         const expires = Date.now() + 60000,
-          version = "0.12.54";
+          version = "0.12.55";
         const message = [
           "kiwi.original-instance.v1",
           target.origin,
@@ -122,14 +102,15 @@ async function setup(t, opts = {}) {
           published: state === "published",
           bindingId: state === "published" ? "b" : null,
         };
-      if (path === "begin") {
+      if (path === "begin" || path === "renew") {
+        assert.equal(path, state === "expired" ? "renew" : "begin");
         counts.stage++;
         counts.begin++;
         state = "awaiting_confirmation";
         return { status: "succeeded" };
       }
       if (path === "reference")
-        return opts.old ? {} : { enrollment_id: state === "idle" ? null : id };
+        return opts.old ? {} : { enrollment_id: ["idle", "expired"].includes(state) ? null : id };
       if (path === "handoff" && body.enrollment_id === id) return { proof: "f".repeat(64) };
       throw Error("Unexpected path");
     },
@@ -164,12 +145,49 @@ async function setup(t, opts = {}) {
     },
   };
   const server = createClaimMcpServer(provider);
-  const client = new Client({ name: "qa", version: "1.0.0" });
+  const client = new Client(
+    { name: "qa", version: "1.0.0" },
+    {
+      capabilities: opts.unsupported
+        ? {}
+        : { elicitation: opts.urlOnly ? { url: {} } : { form: {} } },
+    },
+  );
+  if (!opts.unsupported && !opts.urlOnly)
+    client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+      counts.prompts++;
+      try {
+        assert.equal(params.mode, "form");
+        assert.equal(params.url, undefined);
+        assert.match(params.message, /验收店 <QA>/);
+        if (opts.state === "expired") assert.match(params.message, /上次申请已过期/);
+        assert.match(params.message, /分享码/);
+        assert.doesNotMatch(params.message, /sharecode=|user_code|127\.0\.0\.1|https?:/);
+        assert.deepEqual(params.requestedSchema.required, ["decision"]);
+        assert.equal(params.requestedSchema.properties.decision.default, undefined);
+        assert.equal(counts.stage, 0);
+        if (opts.switch) switched = true;
+        if (opts.pause) await opts.pause.promise;
+        if (opts.cancel) return { action: "cancel" };
+        if (opts.deny) return { action: "decline" };
+        if (opts.empty) return { action: "accept" };
+        return {
+          action: "accept",
+          content: {
+            decision: opts.no ? "暂不认领" : "确认认领并发布名片",
+            ...(opts.extra ? { other: true } : {}),
+          },
+        };
+      } catch (e) {
+        promptError = e;
+        throw e;
+      }
+    });
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(async () => {
     await client.close();
     await server.close();
-    if (pageError) throw pageError;
+    if (promptError) throw promptError;
   });
   await server.connect(b);
   await client.connect(a);
@@ -178,7 +196,7 @@ async function setup(t, opts = {}) {
   return { counts, call, client };
 }
 
-test("原应用经独立确认后绑定，查询与重复请求无写入", async (t) => {
+test("原应用经会话内确认后绑定，查询与重复请求无写入", async (t) => {
   const { counts, call, client } = await setup(t);
   assert.deepEqual(
     (await client.listTools()).tools.map((x) => x.name),
@@ -189,9 +207,16 @@ test("原应用经独立确认后绑定，查询与重复请求无写入", async
   assert.deepEqual(await call(claim), { status: "bound", card_published: true });
   assert.equal((await call(read)).status, "bound");
   assert.equal((await call(claim)).status, "bound");
-  assert.deepEqual(counts, { pages: 1, stage: 1, begin: 1, grant: 1 });
+  assert.deepEqual(counts, { prompts: 1, stage: 1, begin: 1, grant: 1 });
 });
 for (const [flag, code] of Object.entries({
+  unsupported: "CLAIM_CHAT_REQUIRED",
+  urlOnly: "CLAIM_CHAT_REQUIRED",
+  untrusted: "OWNER_CONTEXT_UNVERIFIED",
+  empty: "AUTHORIZATION_DENIED",
+  no: "AUTHORIZATION_DENIED",
+  cancel: "CLAIM_CANCELLED",
+  extra: "AUTHORIZATION_DENIED",
   replay: "ORIGINAL_INSTANCE_MISMATCH",
   old: "CLAIM_RUNTIME_REQUIRED",
   deny: "AUTHORIZATION_DENIED",
@@ -223,4 +248,22 @@ test("并发认领只显示一次确认", async (t) => {
   }
   assert.equal((await first).status, "bound");
   assert.equal(counts.grant, 1);
+});
+
+test("过期原申请只读不写，重新确认才允许续办", async (t) => {
+  const { counts, call } = await setup(t, { state: "expired" });
+  assert.deepEqual(await call(read), { status: "expired", code: "OWNER_REVIEW_REQUIRED" });
+  assert.equal(counts.prompts, 0);
+  assert.equal((await call(claim)).status, "bound");
+  assert.deepEqual(counts, { prompts: 1, stage: 1, begin: 1, grant: 1 });
+});
+test("有效待绑定申请不能当成已过期重办", async (t) => {
+  const { counts, call } = await setup(t, { state: "authorized" });
+  assert.equal((await call(claim)).code, "CHECK_ORIGINAL_CLAIM");
+  assert.equal(counts.prompts + counts.begin + counts.grant, 0);
+});
+test("拒绝过期续办不提交", async (t) => {
+  const { counts, call } = await setup(t, { state: "expired", deny: true });
+  assert.equal((await call(claim)).code, "AUTHORIZATION_DENIED");
+  assert.equal(counts.begin + counts.grant, 0);
 });

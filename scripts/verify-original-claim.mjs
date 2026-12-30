@@ -1,5 +1,5 @@
 // Local integration only. Real Catalog, runtime, signatures and MCP over
-// disposable state. Platform attestation and browser approval are simulated.
+// disposable state. Platform attestation and in-conversation approval are simulated.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "node:http";
@@ -124,9 +125,11 @@ config.claimFixture.pins[merchantId] = { [origin]: keyThumbprint };
 const products = join(root, "products.json");
 const retained = JSON.stringify({ products: [{ sku: "QA1230", title: "仅验收，不销售" }] });
 writeFileSync(products, retained, { mode: 0o600 });
-const create = () =>
+const renewal = process.argv.includes("--expired");
+const create = (now = () => new Date()) =>
   createMerchantConnectionService({
     dataDir: root,
+    now,
     catalogUrl: catalog,
     publicOrigin: origin,
     fetchImpl,
@@ -165,7 +168,7 @@ const listener = createServer((req, res) => {
   assert.equal(req.headers["x-share-code"], config.claimFixture.testAccess);
   originalClaimHandler(gate, service, (nonce) => {
     const expires = Date.now() + 60000,
-      version = "0.12.54";
+      version = "0.12.55";
     const message = ["kiwi.original-instance.v1", origin, keyThumbprint, version, nonce, expires];
     return {
       origin,
@@ -188,7 +191,11 @@ const transport = signedClaimTransport({
   async fetchImpl(url, init) {
     assert.equal(url, origin + CLAIM_PATH);
     assert.equal(init.credentials, "omit");
-    if (JSON.parse(init.body).action === "begin") begins++;
+    const action = JSON.parse(init.body).action;
+    if (action === "begin" || action === "renew") {
+      assert.equal(action, renewal ? "renew" : "begin");
+      begins++;
+    }
     const r = await fetch("http://127.0.0.1:" + listener.address().port + CLAIM_PATH, {
       ...init,
       headers: { ...init.headers, connection: "close" },
@@ -225,18 +232,12 @@ const server = createClaimMcpServer({
       ).toString("hex"),
     };
   },
-  async openBrowser(url) {
-    assert.equal(new URL(url).hostname, "127.0.0.1");
-    const text = await (await fetch(url)).text();
-    assert.ok(text.includes(card.name));
-    const csrf = text.match(/name="csrf" value="([a-f0-9]+)"/)[1];
-    approvalCount++;
-    const decision = await fetch(url, {
-      method: "POST",
-      headers: { origin: new URL(url).origin, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ csrf, decision: "yes" }),
-    });
-    assert.equal(decision.status, 200);
+  async verifyConversationOwner(binding, requestId) {
+    return (
+      binding.accountScope === target.accountScope &&
+      requestId !== undefined &&
+      binding.merchantId === merchantId
+    );
   },
   runtime: transport,
   async catalog(_, path, body) {
@@ -257,7 +258,18 @@ const server = createClaimMcpServer({
       : { state: "absent" };
   },
 });
-const client = new Client({ name: "claim-local", version: "1.0.0" });
+const client = new Client(
+  { name: "claim-local", version: "1.0.0" },
+  { capabilities: { elicitation: { form: {} } } },
+);
+client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+  assert.equal(params.mode, "form");
+  assert.equal(params.url, undefined);
+  assert.ok(params.message.includes(card.name));
+  assert.equal(begins, 0);
+  approvalCount++;
+  return { action: "accept", content: { decision: "确认认领并发布名片" } };
+});
 const [a, b] = InMemoryTransport.createLinkedPair();
 const call = async (name) =>
   JSON.parse((await client.callTool({ name, arguments: {} })).content[0].text);
@@ -267,6 +279,21 @@ try {
   const read = "kiwi_check_original_claim",
     claim = "kiwi_claim_original_store";
   assert.equal((await call(read)).status, "unbound");
+  if (renewal) {
+    // Exercise the real expiry transition in isolated state. No private
+    // operation or grant is edited to release an outstanding request.
+    await service.submitAccessShareLink(
+      origin + "/?sharecode=" + config.claimFixture.testAccess,
+      "workbuddy-share-v1-2026-10-27",
+    );
+    assert.equal((await service.begin()).status, "awaiting_confirmation");
+    const expired = create(() => new Date(Date.now() + 3600000));
+    assert.equal((await expired.reconcile()).status, "expired");
+    service = create();
+    assert.deepEqual(await call(read), { status: "expired", code: "OWNER_REVIEW_REQUIRED" });
+    assert.equal(approvalCount, 0);
+    assert.equal(begins, 0);
+  }
   const receipt = await call(claim);
   console.log("Owner review", approvalCount, "starts", begins, "receipt", receipt);
   assert.equal(receipt.status, "pending");

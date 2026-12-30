@@ -120,26 +120,18 @@ async function proveInstance(runtime, target) {
 }
 
 export function createOriginalClaim(p) {
-  for (const field of [
-    "currentOwner",
-    "attestOriginal",
-    "runtime",
-    "catalog",
-    "openBrowser",
-    "readBinding",
-  ])
+  for (const field of ["currentOwner", "attestOriginal", "runtime", "catalog", "readBinding"])
     if (typeof p?.[field] !== "function") throw Error("CLAIM_PROVIDER_REQUIRED");
   if (p.authorityKey?.asymmetricKeyType !== "ed25519" || p.authorityKey.type !== "public")
     throw Error("CLAIM_AUTHORITY_REQUIRED");
   let busy = false;
-  return async (readOnly, cancellation) => {
+  return async (readOnly, cancellation, conversation) => {
     if (busy) return { status: "claim_in_progress" };
     busy = true;
     let submitted = false;
-    const signal = AbortSignal.any([
-      AbortSignal.timeout(120000),
-      ...(cancellation ? [cancellation] : []),
-    ]);
+    const deadline = (ms) =>
+      AbortSignal.any([AbortSignal.timeout(ms), ...(cancellation ? [cancellation] : [])]);
+    let signal = deadline(120000);
     try {
       const target = await original(p, signal);
       const recheck = async () =>
@@ -175,32 +167,46 @@ export function createOriginalClaim(p) {
       await proveInstance(runtime, target);
       const before = await status();
       if (before === "verified" || before === "binding_pending") return await finish(before);
+      if (readOnly && before === "expired")
+        return { status: "expired", code: "OWNER_REVIEW_REQUIRED" };
       if (readOnly) return before === "idle" ? { status: "unbound" } : pending;
-      requireClaim(["idle", "awaiting_confirmation"].includes(before), "CHECK_ORIGINAL_CLAIM");
+      const freshRequest = before === "idle" || before === "expired";
+      requireClaim(
+        ["idle", "expired", "awaiting_confirmation"].includes(before),
+        "CHECK_ORIGINAL_CLAIM",
+      );
       // Never stage a credential on an older runtime missing the code-free reference endpoint.
       const initial = await runtime("reference").catch(() => null);
       requireClaim(
         initial &&
-          (before === "idle"
+          (freshRequest
             ? initial.enrollment_id === null
             : /^enr_[a-zA-Z0-9_-]{24}$/.test(initial.enrollment_id)),
         "CLAIM_RUNTIME_REQUIRED",
       );
-      if (!(await reviewClaim(target, p.openBrowser, signal)))
-        return blocked("AUTHORIZATION_DENIED");
+      signal.throwIfAborted();
+      // The review is not an authorization. Never reuse the pre-review
+      // evidence: after a click, authenticate the owner and instance again.
+      signal = deadline(300000);
+      const decision = await reviewClaim(target, conversation, signal, before === "expired");
+      if (cancellation?.aborted) return blocked("CLAIM_CANCELLED");
+      if (signal.aborted) return blocked("CLAIM_REVIEW_EXPIRED");
+      if (decision !== "approved") return blocked(decision);
+      signal = deadline(120000);
       await recheck();
+      await proveInstance(runtime, target);
       if ((await status()) !== before) return pending;
       if ((await runtime("reference")).enrollment_id !== initial.enrollment_id) return pending;
-      if (before === "idle") {
+      if (freshRequest) {
         await recheck();
         submitted = true;
-        const begun = await runtime("begin", {
+        const begun = await runtime(before === "expired" ? "renew" : "begin", {
           idempotency_key: "claim-" + target.fingerprint,
         });
         if (begun?.status !== "succeeded") return pending;
       }
       const { enrollment_id: id } = await runtime("reference");
-      if (before !== "idle" && initial.enrollment_id !== id) return pending;
+      if (!freshRequest && initial.enrollment_id !== id) return pending;
       if (typeof id !== "string" || !/^enr_[a-zA-Z0-9_-]{24}$/.test(id)) return pending;
       const path = "/v1/accounts/enrollments/" + id;
       const view = await p.catalog(target, path, undefined, signal);
