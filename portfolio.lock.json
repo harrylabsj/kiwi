@@ -5,7 +5,7 @@
   "repositories": {
     "kiwi": {
       "repository": "harrylabsj/kiwi",
-      "commit": "c417f897ae96a12abf2c9b477c11b320f4ad37fb"
+      "commit": "c4e4c4977e2cfd3c8e69a6a931f71cf9d4761685"
     },
     "kiwi-catalog": {
       "repository": "harrylabsj/kiwi-catalog",
