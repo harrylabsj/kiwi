@@ -99,7 +99,7 @@
   },
   "stage": {
     "package_sha256": "sha256:9ed840c6649c8e9fac4a988789d8b773589813285849c6c1322df71777832f4d",
-    "lock_sha256": "sha256:3ea7004cd6a82ee2fd7d2b79d756cc1c519d0862a57a792534c22fd71c1fa460"
+    "lock_sha256": "sha256:686489df30806bbc387398c1ac8cd589c2ad1a37b3faa8e2c3aed9f2cda6c69d"
   },
   "budgets": {
     "plain_bytes": 268435456,
@@ -258,7 +258,7 @@
     },
     {
       "path": "build-inputs/release0124-stage/package-lock.json",
-      "sha256": "sha256:3ea7004cd6a82ee2fd7d2b79d756cc1c519d0862a57a792534c22fd71c1fa460"
+      "sha256": "sha256:686489df30806bbc387398c1ac8cd589c2ad1a37b3faa8e2c3aed9f2cda6c69d"
     },
     {
       "path": "build-inputs/release0124-stage/package.json",
@@ -4770,7 +4770,7 @@
     },
     {
       "path": "package-lock.json",
-      "sha256": "sha256:fb31f0bfaa86b5523a2e0a3a562e298a7a36f41a07ff6277482d34a70e55d07c"
+      "sha256": "sha256:740c280cb032d02bf5e5c8df2925b9d103cb07d0a69404181ad6f29747ff86e5"
     },
     {
       "path": "package.json",
@@ -8700,7 +8700,7 @@
       "path": "supply-chain.sbom.json",
       "sha256": "sha256:3a373a1a71a290c29861ce0dd899b4db7df2d94cd44dc6a491d8ebb174226073",
       "digest_policy": "generated-SBOM-only-generated_at-excluded",
-      "raw_sha256": "sha256:5da6898d36e8c1272659da2bc59ba3a7a04bee0e2c11eff78a69196bd5bf4afd"
+      "raw_sha256": "sha256:cc2b992baec52ef4417766e0ee058909e94be8091107b9b6a8ca5e93eca5cfa6"
     },
     {
       "path": "tests/a-handoff-intent-binding.test.ts",
