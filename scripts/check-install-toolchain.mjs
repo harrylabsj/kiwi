@@ -23,7 +23,7 @@
  *   曾钉嵌套 brace-expansion 5.0.9（GHSA-q2hr-2g5m-vwhr / GHSA-qhr7-859c-m2p7 /
  *   GHSA-6j4f-fj2g-mc7p），旧 npm 无法用 override 穿透，故 0.12.4 曾按
  *   npm >=12.0.2 <13 fail-closed。上游 1.2.0 已移除 shrinkwrap、原始树即干净
- *   （实测 brace-expansion 仅 5.0.12），本守卫转为直接校验树内容，任何
+ *   （实测 brace-expansion 仅 5.1.6），本守卫转为直接校验树内容，任何
  *   安装器版本均可安装；若脆弱副本再次出现，无论 npm 版本一律拒绝。
  */
 
