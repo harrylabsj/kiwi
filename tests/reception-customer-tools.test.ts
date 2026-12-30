@@ -42,7 +42,8 @@ import {
 import { InMemoryFactRegistry } from "../src/a2a/reception/publish.js";
 import { createScriptedFakeStreamFn } from "../src/runtime/fake-model.js";
 
-const NOW = "2026-11-17T00:00:00.000Z";
+// The standalone workbench checks grant expiry against the wall clock.
+const NOW = new Date().toISOString();
 const MERCHANT = "m-1";
 const IDENTITY = "buyer-1";
 

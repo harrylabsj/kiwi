@@ -2,6 +2,14 @@
 
 最近一次发布与生产部署均为 2026-12-16（北京时间）。各平台状态以对应条目的核验日期为准。本表记录**已观察到的版本与当时状态**，不是实时查询；候选代码、注册表版本、平台审核和实际云端运行分开记录。部署、上线或发布新版本后，应补充平台链接、版本、状态、核验时间与回执；不得以代码提交或审核提交代替上线证据。
 
+## 2026-12-30 商家云 0.12.52 候选
+
+仅选择 `merchant-cloud` 发布渠道。根包与商家云共用构建版本，本次不发布根包、插件、Catalog 或购物客户端。WorkBuddy 技能和专家需独立审核。
+
+- 在开店和保存分享链接前说明代管、采购方获取条件与撤销范围，保留店主确认及目录条款校验。修复共享浏览器中新连接沿用旧商家授权的问题。
+- 更新 Hono 依赖，修正接待测试中已过期的授权时间及 WorkBuddy 经营技能预览版本。
+- 发行、验签、同应用升级和买家侧验收分别核对。原地更新须保留商家身份、原始配置、状态和商品，失败时停止并按原应用核对回滚。
+
 ## 2026-12-16 kiwi 0.12.51 / Catalog 0.5.37 发布与生产部署
 
 - 发布：受保护 portfolio run [49767636934](https://github.com/harrylabsj/kiwi/actions/runs/49767636934)（`workflow_dispatch`，ref `fee41ffda7124f0a39fde7c2e0e92990291a0ba1`）成功；发布 npm `@harrylabsj/kiwi` 0.12.51、`@harrylabsj/kiwi-merchant-cloud` 0.12.51 和 PyPI `kiwi-catalog` 0.5.37。`@harrylabsj/kiwi-dsh-plugin` 0.1.6 与 `shopping-cli` 3.2.13 未重发。此前签名 dry-run [49762863503](https://github.com/harrylabsj/kiwi/actions/runs/49762863503) 成功。首次 dry-run 因 GHSA-RFGR-CJWV-66J6（semver）被 `SHIPPING_AUDIT_BLOCKED` 拦截，PR #366 将 semver 锁定到 7.8.6 并刷新 source contract 后重跑；首次 publish run 49764891633 因 `test_opening_accounts` 时间边界偶发失败、未发布，重跑成功。
