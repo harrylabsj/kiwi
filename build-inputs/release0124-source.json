@@ -3938,7 +3938,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/README.md",
-      "sha256": "sha256:d14feef5ad6350660163b7a7a94b8eb746435ff7d8067f80bd5be001039a0672"
+      "sha256": "sha256:033eb39c1bb9dc85be16ce78e01f6f70bd5e32bfe810f1dfa2b3874349a94e7a"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/claim-review.mjs",
@@ -3946,7 +3946,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/cli.mjs",
-      "sha256": "sha256:e4e232b6ef39aed3cd6d8d3b8b722fe18312a1bc0178e969e21fb322ed88d383"
+      "sha256": "sha256:5bdddc83ae40316abee07dc9ae76af20b02dd2e9e389ab0fd6e9ea2ac68bfd86"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/connector-meta.json",
@@ -3970,7 +3970,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-identity.mjs",
-      "sha256": "sha256:aaa9daceac3519658e1fa294616f73ad7ba7a5a135fc28dc3c1d1d781c58a666"
+      "sha256": "sha256:028df5004d315f176e839af4c0e20d8704f67ef60b340ff2043b138294e44c7c"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/opening-inventory.mjs",
@@ -4034,7 +4034,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-merchant-instance-stdio/store-owner.mjs",
-      "sha256": "sha256:5ba64d6b2ca86cdf7d03117e6d3a69fc013aa05f3271e8943626d69b8126c0ee"
+      "sha256": "sha256:5cca88033694bf89f7dee783e6f29f0180af61d993ec7a427934a5ae49bc7edd"
     },
     {
       "path": "integrations/hosts/workbuddy/kiwi-procurement-expert/.codebuddy-plugin/plugin.json",
@@ -4546,7 +4546,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/test/chat-experts.test.mjs",
-      "sha256": "sha256:32fa619909259b05ef40eae95377beadfd00d7b9fc3b1f89598df70a07f11d41"
+      "sha256": "sha256:c4761223455146f4ec1770c4442f64ed96339cb0c6f2b3d1a6b4fc839152affe"
     },
     {
       "path": "integrations/hosts/workbuddy/test/chat-pilot.test.mjs",
@@ -4618,7 +4618,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/test/opening-identity.test.mjs",
-      "sha256": "sha256:354c4cad751f04ea39450f7bbd027b9b4bdb8e7d1d4e8ec457de592e7f7f51e1"
+      "sha256": "sha256:98d99e52ec18e6c61e3b4266cdd9bd25e91d4396a2da0d2b117d6cc024099ee4"
     },
     {
       "path": "integrations/hosts/workbuddy/test/opening-inventory.test.mjs",
@@ -4726,7 +4726,7 @@
     },
     {
       "path": "integrations/hosts/workbuddy/test/store-owner.test.mjs",
-      "sha256": "sha256:3f277ddbb1adad00f0ecf0951856fa4f561a20aa8179726d1c63395e4d7dc8ea"
+      "sha256": "sha256:5b8f28bc3a6987196129f5f080432e426a18972aeeca00b424bda7c1083a7e3b"
     },
     {
       "path": "integrations/hosts/workbuddy/test/verify-expert-audit.mjs",
@@ -6122,7 +6122,7 @@
     },
     {
       "path": "src/auth/workbuddy-owner.ts",
-      "sha256": "sha256:6d65dec32179210ec38de588f053d9cfe879aa9feae28b5ed757bbd8f9213810"
+      "sha256": "sha256:bdf50895655919dd75682e491f57683d581d2bf1e3262e10da9aa151c60619ee"
     },
     {
       "path": "src/auth/workbuddy-request.ts",
@@ -6314,7 +6314,7 @@
     },
     {
       "path": "src/cloud/bootstrap.ts",
-      "sha256": "sha256:2a715feb9c5d7505cd8f6c32dce9a8f4f80d8a28ab0336d6bf506a31d3c6ca49"
+      "sha256": "sha256:dbe410bebe0e72bd69436846c1a70582f7031d2aa67f8303522b685417e0cddf"
     },
     {
       "path": "src/cloud/buyer-trial.ts",
@@ -8538,7 +8538,7 @@
     },
     {
       "path": "src/workbuddy-adapter/cli.ts",
-      "sha256": "sha256:3e98bf7b475ad801a40c67e1042b2931f24919239deeb5015ff52f59434e4d84"
+      "sha256": "sha256:09a54ddb088ab1f90547fe6ee2a6c6d9ba50ec72b8798e02de1ebc7924c5e40d"
     },
     {
       "path": "src/workbuddy-adapter/client-cache.ts",
@@ -8546,7 +8546,7 @@
     },
     {
       "path": "src/workbuddy-adapter/find-store.ts",
-      "sha256": "sha256:40cdac9aa3810a3967286984ed9fd5f40a4f3bb0643d89523ce16fdaec679847"
+      "sha256": "sha256:cfaf47af93a323c7bf3f406c86e71fb38a2443924a26ab5abd371996a953e9e2"
     },
     {
       "path": "src/workbuddy-adapter/index.ts",
@@ -8566,7 +8566,7 @@
     },
     {
       "path": "src/workbuddy-adapter/oauth.ts",
-      "sha256": "sha256:aadeb48a558c479b7b794ff7eab19c449d0c43b7173d7b8e684a9c1fa3babec1"
+      "sha256": "sha256:b996d3c31821fc6c8fa79a2dc4a8cd4ec34836c5a96bda2f0db292e71bc7d3a6"
     },
     {
       "path": "src/workbuddy-adapter/observe.ts",
@@ -8586,7 +8586,7 @@
     },
     {
       "path": "src/workbuddy-adapter/owner-browser.ts",
-      "sha256": "sha256:dc1876f2dc64c73ee535894aa64604ed8c72dfcaedd0e363d6768b9161eea85b"
+      "sha256": "sha256:a1d28f64aaafab4f92a55625e37a0693b0f49d4b8d012c7f0347d0f6cec86f49"
     },
     {
       "path": "src/workbuddy-adapter/plan-batch.ts",
@@ -8622,7 +8622,7 @@
     },
     {
       "path": "src/workbuddy-adapter/publish-excel.ts",
-      "sha256": "sha256:9cc12621fae88612c3190818214ffd8cfc246aeca0c94dc4962f3654115b1354"
+      "sha256": "sha256:823902216e5c958cb26b6bea3bee28a4f2da475153fe3d4f5c24e09874e52334"
     },
     {
       "path": "src/workbuddy-adapter/questions.ts",
@@ -8650,7 +8650,7 @@
     },
     {
       "path": "src/workbuddy-adapter/recovery.ts",
-      "sha256": "sha256:c8016a9f29ba02a2eec4d9ccbbbcae297919726acf75ee750757bcb040d59b8d"
+      "sha256": "sha256:08b1e53e4ef1030125362ec479fd47e3ac697bf09e60bda8fcf3f0e3545f2e5c"
     },
     {
       "path": "src/workbuddy-adapter/saved-products.ts",
@@ -8670,7 +8670,7 @@
     },
     {
       "path": "src/workbuddy-adapter/store-owner.ts",
-      "sha256": "sha256:e9320434285d86ce17cf6db6f491fdde24459338cf346afdce0e7e8573773b9c"
+      "sha256": "sha256:4ebbe64513ac5d4c22f9380dfb0dac906a2e754459bc539839da1b52caadbc27"
     },
     {
       "path": "src/workbuddy-adapter/token-store.ts",
@@ -8682,7 +8682,7 @@
     },
     {
       "path": "src/workbuddy-adapter/workbook-form.ts",
-      "sha256": "sha256:7180568b658a24c7be80a46bdbdfb60c8bd20ce94b99f55ec863eb3035dc71c2"
+      "sha256": "sha256:531603c244513774736e0c3d16f5e59ab6a1569b4e882b4d14c775afbadb2802"
     },
     {
       "path": "src/workbuddy-adapter/write-lock.ts",
@@ -11208,7 +11208,7 @@
     },
     {
       "path": "tests/workbuddy-adapter-cli.test.ts",
-      "sha256": "sha256:eefe92074cfc03201f10e31c1c9f0cbd3cc5ac7b05867ba89c12b20ae8526aae"
+      "sha256": "sha256:0b7aec44f64c48b434d2228803604e9b2ca62cdf43fb597fcd2d893a11bce0d4"
     },
     {
       "path": "tests/workbuddy-adapter-setup.test.ts",
@@ -11340,7 +11340,7 @@
     },
     {
       "path": "tests/workbuddy-owner-gate.test.ts",
-      "sha256": "sha256:1998b4d2b02edb0b71dca26c11aac0fb85f5e45df83dd28e881f40a3d7f829c1"
+      "sha256": "sha256:d5f3b31222a1da9f3bcdb80b448debd3063df39c713e9c8808b7aa111c3a600c"
     },
     {
       "path": "tests/workbuddy-platform-pack.test.ts",
@@ -11364,7 +11364,7 @@
     },
     {
       "path": "tests/workbuddy-recovery.test.ts",
-      "sha256": "sha256:7562220af595f92767bd6473ecca3c6617705d75359f646b2de79b8c8d0e0196"
+      "sha256": "sha256:e11f9965ad3a0f8ebf1efad13f693a8580dfaa553ae23aa3674fd85d8fb9af29"
     },
     {
       "path": "tests/workbuddy-rfq-connector.test.ts",
