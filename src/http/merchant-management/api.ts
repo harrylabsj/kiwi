@@ -374,6 +374,9 @@ export interface MerchantManagementApiOptions {
       bindingExpiresAt?: string;
       errorCode?: string;
     }>;
+    instanceProof?: (nonce: string) => {
+      origin: string; thumbprint: string; version: string; expires: number; signature: string;
+    };
     ownerProof?: (enrollmentId: string, challenge: string) => string | null;
     getPairing: () => Promise<{
       user_code: string;
@@ -1206,13 +1209,17 @@ export function createMerchantManagementApiHandler(
       writeJson(res, 200, { email: await read() }, { "x-request-id": requestId, "cache-control": "no-store" });
       return;
     }
-    if (rest === "/catalog/connect" || rest === "/catalog/connect/pairing") {
+    if (rest === "/catalog/connect" || rest === "/catalog/connect/pairing" || rest === "/catalog/connect/reference") {
       const auth = requireActor(req);
       authorizeOrThrow(auth.ctx, "onboarding:manage");
       if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can manage Catalog connection");
       const channel = options.catalogConnection;
       if (channel === undefined) throw new ManagementError("unavailable", "Catalog connection is not configured");
-      if (rest.endsWith("/pairing")) {
+      if (rest.endsWith("/reference")) {
+        const pairing = await channel.getPairing();
+        const match = pairing && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/portal\/connect\/(enr_[A-Za-z0-9_-]{24})$/.exec(pairing.verification_uri);
+        writeJson(res, 200, { enrollment_id: match?.[1] ?? null }, { "cache-control": "no-store" });
+      } else if (rest.endsWith("/pairing")) {
         const pairing = await channel.getPairing();
         writeJson(res, 200, { pairing: pairing === null ? null : {
           user_code: pairing.user_code,
@@ -2765,6 +2772,19 @@ export function createMerchantManagementApiHandler(
       await runAccessRoute(res, requestId, () =>
         channel.submitAccessShareLink!(link, consentTermsVersion),
       );
+      return;
+    }
+    if (rest === "/catalog/connect/instance-proof") {
+      const auth = requireActor(req);
+      assertWriteGuards(req, auth.sessionId);
+      authorizeOrThrow(auth.ctx, "onboarding:manage");
+      if (auth.ctx.role !== "owner") throw new ManagementError("forbidden", "only owner can verify this store");
+      const fields = objectFields(await readJsonBody(req), ["nonce"]);
+      const nonce = requireString(fields["nonce"], "nonce");
+      if (!/^[0-9a-f]{64}$/.test(nonce)) throw new ManagementError("invalid_input", "invalid instance nonce");
+      const prove = options.catalogConnection?.instanceProof;
+      if (!prove) throw new ManagementError("unavailable", "instance confirmation unavailable");
+      writeJson(res, 200, prove(nonce), { "cache-control": "no-store" });
       return;
     }
     if (rest === "/catalog/connect/owner-proof") {
