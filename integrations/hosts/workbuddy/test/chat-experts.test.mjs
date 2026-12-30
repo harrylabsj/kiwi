@@ -128,6 +128,9 @@ function offlineCheck(cli,dir) {
   assert.equal(existsSync(adapterDir),false);
   assert.deepEqual(run(["store"],2),{status:"unverified",code:"NO_LOCAL_AUTHORIZATION"});
   assert.deepEqual(run(["publish-excel","--file",file],2),{status:"blocked",code:"STORE_NOT_CONNECTED"});
+  assert.deepEqual(run(["recover-store"],2),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  assert.deepEqual(run(["authorize","owner"],2),{status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+  assert.equal(existsSync(adapterDir),false);
   assert.deepEqual(readFileSync(file),Buffer.from(data));
 }
 

@@ -1,16 +1,25 @@
 /**
  * 本机 setup 全流程（临时实例 + 模拟 OAuth 网关，无外网）：
  *   setup 页面 → 表单绑定 → discovery/register → 303 authorize → loopback callback
- *   → token exchange → 加密落盘 → status 显示已授权。
+ *   → token exchange → 加密落盘 → 未核验账号不能读取 status。
  * 同时证明分享码走 X-Share-Code 服务端请求，而不是模型/URL。
  */
 import { createServer, request as httpRequest, type Server } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runWorkbuddyAdapterCli, startSetupServer } from "../src/workbuddy-adapter/cli.js";
+
+import { AdapterTokenStore } from "../src/workbuddy-adapter/token-store.js";
+import { createFixedInstanceBinding } from "../src/workbuddy-adapter/binding.js";
+
+function grant(dir:string, origin:string) {
+  return new AdapterTokenStore({file:path.join(dir,"token.enc"),
+    binding:createFixedInstanceBinding({instanceUrl:origin+"/mcp"}),
+    secret:readFileSync(path.join(dir,"adapter-key"),"utf8").trim()}).load();
+}
 
 const dirs: string[] = [];
 const servers: Server[] = [];
@@ -199,15 +208,10 @@ describe("workbuddy adapter setup", () => {
 
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       const status = await runWorkbuddyAdapterCli(["status", "--data-dir", dir]);
-      expect(status).toBe(0);
+      expect(status).toBe(2);
       const statusText = String(stdout.mock.calls.flat().join(""));
-      const parsed = JSON.parse(statusText.trim()) as Record<string, unknown>;
-      expect(parsed).toMatchObject({
-        bound: true,
-        authorized: true,
-        instance: mock.origin,
-        scope: ["merchant:read"],
-      });
+      expect(JSON.parse(statusText)).toEqual({status:"blocked",code:"WORKBUDDY_ACCOUNT_UNVERIFIED"});
+      expect(grant(dir,mock.origin)?.scope).toEqual(["merchant:read"]);
       expect(statusText).not.toContain("setup-share-secret");
       expect(statusText).not.toContain("setup-access-token");
       expect(mock.seenShare.every((value) => value === "setup-share-secret")).toBe(true);
@@ -254,11 +258,9 @@ describe("workbuddy adapter setup", () => {
 
       const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
       const status = await runWorkbuddyAdapterCli(["status", "--data-dir", dir]);
-      expect(status).toBe(0);
-      const parsed = JSON.parse(String(stdout.mock.calls.flat().join("")).trim()) as {
-        scope?: string[];
-      };
-      expect(parsed.scope).toEqual(["merchant:read", "merchant:owner"]);
+      expect(status).toBe(2);
+      expect(String(stdout.mock.calls.flat().join(""))).not.toContain(mock.origin);
+      expect(grant(dir,mock.origin)?.scope).toEqual(["merchant:read","merchant:owner"]);
     } finally {
       await setup.close();
     }

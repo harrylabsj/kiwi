@@ -5,6 +5,7 @@
  * the merchant has none, only the trusted host's own enrollment callback may
  * run the browser registration/login round trip, and the identical opening
  * request resumes afterwards through the same verification chain. */
+import { ownerDirectory, ownerEnvironment, signedOperation } from "./store-owner.mjs";
 import { reservedApplicationDigest } from "./opening-inventory.mjs";
 export { createPlatformInventory } from "./opening-inventory.mjs";
 // Direct-callable factories wiring the real Catalog connector identity protocol
@@ -864,6 +865,9 @@ export function createOpeningHost(host) {
         appId: app.app_id,
         origin: app.origin,
         accountScope: app.accountScope,
+        ...(host.scopedDesktop ? {storeEnvironment:await ownerEnvironment({
+          scope:app.accountScope,origin:app.origin,appId:app.app_id,
+        },host,host.currentAccount)} : {}),
         targetDirectory: app.local_dir,
         directory,
         digest: record.digest,
@@ -1094,6 +1098,7 @@ export function createOpeningHost(host) {
           opening,
           ...(session ? { expected_runtime: record.version, expected_artifact: artifact } : {}),
           ...(privateOwner ? { private_owner: true, owner_checks: "v1" } : {}),
+          ...(privateOwner && host.scopedDesktop ? {operation_proof:"v1"} : {}),
           ...(share ? { share_link: share } : {}),
           ...(excelSelection ? { excel_selection: excelSelection } : {}),
         }),
@@ -1130,6 +1135,20 @@ export function createOpeningHost(host) {
           preparedConfig(latest.app.local_dir, latest.app, record.storeName, catalogOrigin());
           if (stage === "bind" || stage === "resume") ownerChecked = true;
         };
+        if (host.scopedDesktop) {
+          const onOperation=async event=>{
+            if(event?.kind!=="kiwi.operation" || !/^[0-9a-f]{48}$/.test(event.nonce))return;
+            let proof;
+            try {
+              await verifyCurrent();
+              proof=await signedOperation(host.signStoreOperation,
+                {scope:app.accountScope,origin:app.origin,appId:app.app_id},event.digest,host.currentAccount);
+            } catch { /* A failed continuity check never grants a request. */ }
+            if(child.connected) child.send({kind:"kiwi.operation-proof",nonce:event.nonce,proof},()=>{});
+          };
+          child.on("message",onOperation);
+          child.once("disconnect",()=>child.off("message",onOperation));
+        }
         const ready = await ownerReady({
           target: ownerTarget(app, opening, record.digest),
           firstBatch: !!excelSelection,
@@ -1185,7 +1204,7 @@ export function createOpeningHost(host) {
         ),
       "PRIVATE_DIRECTORY_REQUIRED",
     );
-    return desktop;
+    return host.scopedDesktop ? ownerDirectory(desktop, app.accountScope) : desktop;
   }
   // An unsubmitted opening can be changed only while holding the same
   // cross-process lease as drive(). Submitted records are always immutable.

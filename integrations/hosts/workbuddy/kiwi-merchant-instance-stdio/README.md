@@ -1,5 +1,26 @@
 # Kiwi 商家实例 stdio 适配器（WorkBuddy 构建候选）
 
+### 原 WorkBuddy 账号独占管理
+
+正式入口创建新店必须传入受信的 `workbuddyAccountProof`，由 Catalog 核验签名并保存 `workbuddy_account_ref`。当前账号、目录商家、已发布原单和平台原应用必须一致。历史单缺少账号字段时，优先核实独立签名的原始部署档案。兼容已具备可信原始记录的宿主回调 `host.originalDeploymentOwner({openingRef, appId})` 从不可变的原始部署记录读取 `{originalDeployment:true, accountScope, openingRef, appId, origin}`。没有证据就停止，不能传入当前管理员或以首次登录补绑。
+
+使用 `kiwi_check_store_access({})` 只读核对。仅原账号明确要求重新授权时用 `kiwi_authorize_original_store({})`。两者不接受账号或店铺参数。经营脚本由可信宿主在专属进程调用 `createWorkBuddyStoreHost(options).runStoreCommand(argv)`，沿用标准输入和输出协议，不能与 MCP 共用标准输出。目录由宿主从私有 desktopDir 和账号摘要派生。旧共享目录保留，不自动读取或迁移。无宿主的技能脚本仅可检查本地资料。下文旧版独立启动和手动 setup 说明不再适用于正式经营。
+
+平台接入前需确认原账号跨设备的账号摘要稳定，原应用清单能返回开店引用，Catalog 可回读已发布原单，并验证切换账号时宿主关闭旧会话。单独升级客户端不能撤销云端令牌。
+
+#### 老店升级与验收
+
+1. 在受信宿主读取已认证原单和应用清单。无开店单的老店，只有目录明确返回 404 且已核实名片时，才检查历史档案。宿主提供 `readOriginalDeployments(query)` 和 `deploymentAuthorityKey`。仅接受唯一、匹配的原始部署档案。签名内容为 UTF-8 的 `JSON.stringify(["kiwi.original-deployment.v1", accountScope, merchantId, appId, origin, deploymentId, bindingRef, openingRef])`。无原单时 openingRef 为 null。档案由独立部署记录服务签发，禁止用当前管理员信息补造。缺记录或有冲突的店保留原状。
+2. 宿主提供独立 Ed25519 公钥 `storeAuthorityKey`，私有签名回调 `signStoreOperation(bytes)` 返回小写十六进制签名。限制签名服务仅接受校验通过的宿主请求。新店使用 `publishOriginal` 收到的 `storeEnvironment`。老店用 `await host.verifiedStoreEnvironment()` 只读核对并生成同样配置。不要把这些值发给模型。
+3. 先在隔离副本验证再切换。原应用私有运行环境需同时注入 `KIWI_WORKBUDDY_ORIGINAL_ACCOUNT_SCOPE`、`KIWI_WORKBUDDY_ORIGINAL_APP_ID`、`KIWI_WORKBUDDY_STORE_AUTHORITY_PUBLIC_KEY_HEX`。确保平台透传 `X-Kiwi-Owner-Proof` 和 `X-Kiwi-Authorization`，不记录头值。旧应用不得与新服务并行写入。配置缺失会拒绝经营，不能先升级再补证明。
+4. 首次启用在 oauth.sqlite 同一事务固定原账号，并撤销对应商家的旧令牌、未用授权码、挂起授权与记住的同意。重启不重复撤销。原账号本人需重新同意授权一次。新令牌不沿用旧权限。核对原商品、历史记录和权限，使用另一账号确认不能查店、续期或操作。回退也不要还原旧 OAuth 库，否则会使旧令牌重新有效。
+
+### 0.2.110 会话开店工具
+
+在受信宿主内从私有包的 `./opening-mcp` 导入 `createOpeningMcpServer`，传入与 `createWorkBuddyStoreHost` 相同的提供方。每个已认证店主会话单独创建实例并执行 `await server.connect(transport)`，退出或切换身份时执行 `await server.close()`。传输和账号隔离由宿主负责。禁止共享跨账号单例。缺少平台提供方时不得注册工具。仅安装技能 ZIP 不会启动此服务。
+
+`kiwi_open_store({storeName})` 仅开店，商品另行授权。只读工具 `kiwi_check_store_opening({})` 查询已提交原单。未知结果保留原单。工具不接受账号、应用、文件或部署凭据，不提供通用部署接口。部署、绑定、名片公开和实际商品可搜索须分别验收。
+
 0.2.109 提供原生宿主入口 `createWorkBuddyStoreHost`，从私有适配器包的 `./opening-host` 导入。仅在可信进程内构造一次，传入同一账号的 `currentAccount`、`readPage`、`originalApplication`、可选 `readApplication`、下文的连接器身份配置及 `host` 部署提供方。提供方必须验证费用、当前应用管理权和店主同意。禁止从模型参数或工作簿构造这些能力。
 
 宿主把开店操作绑定到返回对象的 `openStore({storeName, workbook})`，内部进入 `openCatalogStore`，不直接调用旧版已分配应用路径。只读查店用 `checkAccount()`。没有可信宿主时停止，不得将目录名额视为免费部署凭据。仅安装经营技能 ZIP 不会安装或启动此宿主。

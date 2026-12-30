@@ -582,6 +582,12 @@ export async function bootstrapCloudRuntime(
     (() => Promise<{ ready: boolean; checks: Record<string, { ok: boolean }> }>) | undefined;
   try {
     assembly = await assembleMerchantRuntime({
+      ...(!config.sample && isWorkbuddyAppOrigin(new URL(config.publicOrigin)) ? {
+        workBuddyOwner:{origin:config.publicOrigin,merchantId:profile.owner_id,
+          appId:config.workbuddyOpening?.app_id ?? (options.env??process.env).KIWI_WORKBUDDY_ORIGINAL_APP_ID,
+          originalScope:(options.env??process.env).KIWI_WORKBUDDY_ORIGINAL_ACCOUNT_SCOPE,
+          publicKeyHex:(options.env??process.env).KIWI_WORKBUDDY_STORE_AUTHORITY_PUBLIC_KEY_HEX},
+      } : {}),
       ...(requestedPilot===profile.owner_id&&!installed?{
         onGrantRotation:(previous:string,current:string)=>desktop.rotate(previous,current),
       }:{}),

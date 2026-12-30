@@ -13,6 +13,8 @@
  * 固定实例，不接受工具参数指定 URL。
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { withOpeningSigner, currentOwner, recheckOwner, OwnerError, withStoreOwner, type OwnerReader } from "./store-owner.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -76,6 +78,7 @@ import {
   revokeAdapterToken,
   type AdapterOAuthMetadata,
   type AdapterAuthorizationRequest,
+  RenewalRequired,
 } from "./oauth.js";
 import { withAdapterStateLock } from "./write-lock.js";
 import { FixedInstanceMcpClient, InstanceAuthorizationError } from "./mcp-client.js";
@@ -159,6 +162,9 @@ function loadOrCreateSecret(file: string): string {
 function loadBinding(paths: AdapterPaths): StoredBinding | undefined {
   if (!existsSync(paths.binding)) return undefined;
   const value = JSON.parse(readFileSync(paths.binding, "utf8")) as StoredBinding;
+  const owner = currentOwner();
+  if (owner && (value.instanceUrl !== owner.origin + "/mcp" || value.mcpUrl !== value.instanceUrl ||
+      value.issuer !== owner.origin)) throw new OwnerError();
   if (value.version !== 1) throw new Error("绑定文件版本不支持");
   if(value.openingId!==undefined&&(typeof value.openingId!=="string"||!/^(?:install|bound)_[a-f0-9]{64}$/.test(value.openingId)))
     throw Error("Invalid installed store");
@@ -217,7 +223,14 @@ function tool(
   inputSchema: Record<string, unknown>,
   handle: (args: Record<string, unknown>) => Promise<McpCallToolResult>,
 ): KiwiToolDefinition {
-  return { name, description, inputSchema, handle };
+  return { name, description, inputSchema, handle:AsyncLocalStorage.bind(async (args:Record<string,unknown>)=>{
+    try {
+      await recheckOwner();
+      const result = await handle(args);
+      await recheckOwner();
+      return result;
+    } catch { return failure(); }
+  }) };
 }
 
 function parseArgs(argv: string[]): { command: string; dataDir: string } {
@@ -287,6 +300,7 @@ class BoundInstance {
   }
 
   async ensureToken(): Promise<StoredAdapterToken> {
+    await recheckOwner(this.binding.issuer);
     if (this.tokenInFlight !== undefined) return this.tokenInFlight;
     const run = this.doEnsureToken();
     this.tokenInFlight = run;
@@ -334,7 +348,7 @@ class BoundInstance {
           store.load()?.access_token!==current.access_token)) throw new EndpointUnverified();
       if (!store.isExpired(current)) return current;
       if (current.refresh_token === undefined) {
-        throw new Error("access token 已过期且无 refresh token，需要重新授权");
+        throw new RenewalRequired("access token 已过期且无 refresh token，需要重新授权");
       }
 
       // 锁覆盖“读取/判断过期/一次有界网络刷新/保存”：其他 serve 不会重复
@@ -373,6 +387,7 @@ class BoundInstance {
         ...(current.share_code !== undefined ? { share_code: current.share_code } : {}),
       };
       this.validateStoredToken(merged);
+      await recheckOwner(fixed.instanceOrigin);
       store.save(merged);
       return merged;
     });
@@ -655,7 +670,8 @@ async function serveExcel(dataDir:string):Promise<number>{
       get inputSchema(){
         return server.supportsForm?workbookSchema:{...workbookSchema,properties:{action:{type:"string",enum:["last_receipt"]}}};
       },
-      async handle(args){
+      handle:AsyncLocalStorage.bind(async (args:Record<string,unknown>)=>{
+      await recheckOwner();
       if(!server.supportsForm&&args.action!=="last_receipt")
         return jsonResult({status:"blocked",code:"FORM_UNAVAILABLE"});
 
@@ -670,8 +686,9 @@ async function serveExcel(dataDir:string):Promise<number>{
           return {origin:fixed.instanceOrigin,store,last:()=>store.lastExcel()};
         }
       });
+      await recheckOwner();
       return jsonResult(result);
-    }}],
+    })}],
   });
   await server.serve();
   return 0;
@@ -1262,6 +1279,7 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
           await verifySavedEndpoint(extension.token.endpoint,original?.openingId,item.binding.instanceOrigin);
           if(!sameStore()||!currentOpening())throw new EndpointUnverified();
         }
+        await recheckOwner(item.binding.instanceOrigin);
         const token = await exchangeAdapterCode({
           binding: item.binding,
           metadata: item.metadata,
@@ -1316,7 +1334,8 @@ ${metadata.scopes_supported.includes("merchant:reception-control")?'<label><inpu
           response.end(html("绑定失败", "<p class='err'>该授权流程已被新的绑定取代，请重新开始。</p>"));
           return;
         }
-        await withAdapterStateLock(paths.dir, () => {
+        await withAdapterStateLock(paths.dir, async () => {
+          await recheckOwner(item.binding.instanceOrigin);
           if (item.generation !== generation) {
             throw new Error("binding flow superseded");
           }
@@ -1689,6 +1708,12 @@ async function resumeFirstBatch(paths:AdapterPaths,id:string,privateOwner=false,
 }
 async function finishOpening(paths:AdapterPaths):Promise<Record<string,unknown>>{
   const opening=await readOpeningPipe();
+  const run=()=>finishVerifiedOpening(paths,opening);
+  return opening.operationProof ? withOpeningSigner(opening.binding.instanceOrigin,run) : run();
+}
+async function finishVerifiedOpening(paths:AdapterPaths,opening:OpeningLink):Promise<Record<string,unknown>>{
+  if (!opening.privateOwner || !process.connected)
+    return {status:"blocked",code:"OWNER_CONTEXT_UNVERIFIED"};
   const id=opening.excelSelection;
   const original=loadBinding(paths);
   if(original&&original.openingId!==opening.id)return {status:"blocked",code:"EXISTING_STORE"};
@@ -1696,9 +1721,8 @@ async function finishOpening(paths:AdapterPaths):Promise<Record<string,unknown>>
   if(id&&((original&&original.excelSelection!==id)||!await firstBatch(paths).attach(id,opening.id,opening.privateOwner))){
     return {status:"blocked",code:"SELECTION_NOT_ACTIVE"};
   }
-  if (opening.privateOwner && !process.connected) return {status:"blocked",code:"PRIVATE_OWNER_REQUIRED"};
-  if(original && opening.privateOwner && !await checkOpeningOwner("resume"))
-    return {status:"blocked",code:"OWNER_CONTEXT_UNVERIFIED"};
+  if (original && !await checkOpeningOwner("resume")) return {status:"blocked",code:"OWNER_CONTEXT_UNVERIFIED"};
+
   const initial=original?await checkStore(paths,opening.id,opening.privateOwner,opening.expectedRuntime,opening.expectedArtifact):await completeInBrowser(paths,opening);
   const pinned=loadBinding(paths);
   const result=await waitForActivation(initial,async()=>{
@@ -1777,8 +1801,10 @@ async function sendOpeningEvent(message: {kind:"kiwi.authorize"; link:string}) {
     process.send(message,(error:Error|null)=>error?reject(error):resolve());
   });
 }
-async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extension?:ScopeExtension,workbook?:ExistingWorkbook):Promise<Record<string,unknown>>{
-  const recovery = opening ? undefined : createRecoveryFlow(undefined, await readRecoveryPipe());
+async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extension?:ScopeExtension,workbook?:ExistingWorkbook, reportProgress=true):Promise<Record<string,unknown>>{
+  const owner=currentOwner();
+  const recovery = opening ? undefined : createRecoveryFlow(undefined,
+    owner ? await owner.recoveryAccess?.() : await readRecoveryPipe());
   let session;
   try {
     session = await startSetupServer(paths.dir, opening, extension, recovery, workbook);
@@ -1796,7 +1822,8 @@ async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extensi
       // Continuity replies are consumed only by a matching one-time
       // challenge. No inbound event selects a store or supplies consent.
       const cancel=(event:unknown)=>{
-        if((event as {kind?:unknown}|null)?.kind!=="kiwi.checked")abort();
+        const kind=(event as {kind?:unknown}|null)?.kind;
+        if(kind!=="kiwi.checked" && kind!=="kiwi.operation-proof")abort();
       };
       process.once("disconnect",abort);
       process.on("message",cancel);
@@ -1815,12 +1842,71 @@ async function completeInBrowser(paths:AdapterPaths,opening?:OpeningLink,extensi
     } catch {
       if (!session.entryVisited?.()) return {status:"blocked",code:"LOCAL_BROWSER_REQUIRED"};
     }
-    process.stdout.write(JSON.stringify({status:"awaiting_owner",browser_opened:true})+"\n");
+    if(reportProgress) process.stdout.write(JSON.stringify({status:"awaiting_owner",browser_opened:true})+"\n");
     return await session.completion;
   }finally{await session.close();}
 }
 
+// The MCP host owns stdout. Return a minimal receipt and never emit CLI progress.
+export async function ownerStoreAction(recover:boolean, read:OwnerReader, directory:(scope:string)=>string) {
+  try {
+    return await withStoreOwner(read, async owner => {
+      const paths = pathsFor(directory(owner.scope));
+      const result = recover ? await completeInBrowser(paths,undefined,undefined,undefined,false)
+        : await checkStore(paths).catch((error):Record<string,unknown>=>{
+          if(error instanceof OwnerError)throw error;
+          return {status:"blocked",code:error instanceof InstanceAuthorizationError || error instanceof RenewalRequired ?
+            "OWNER_REAUTHORIZATION_REQUIRED":"CHECK_ORIGINAL_STORE"};
+        });
+      await recheckOwner();
+      if (result.status === "connected" || result.status === "ready_for_excel")
+        return {status:result.status, recovered:result.recovered === true,
+          excel_authorized:result.excel_authorized === true, card_verified:result.card_verified === true};
+      const allowed = ["NO_LOCAL_AUTHORIZATION","OWNER_REAUTHORIZATION_REQUIRED","AUTHORIZATION_DENIED","LOCAL_BROWSER_REQUIRED",
+        "RECOVERY_EXPIRED","ORIGINAL_ENDPOINT_UNVERIFIED","EXISTING_STORE"];
+      return {status:"blocked",code:allowed.includes(String(result.code)) ? result.code : "CHECK_ORIGINAL_STORE"};
+    });
+  } catch (error) {
+    return {status:"blocked",code:error instanceof OwnerError ? error.message : "WORKBUDDY_ACCOUNT_UNVERIFIED"};
+  }
+}
+
+function ownerBlocked(error?:unknown) {
+  process.stdout.write(JSON.stringify({status:"blocked",code:error instanceof OwnerError ?
+    error.message : "WORKBUDDY_ACCOUNT_UNVERIFIED"})+"\n");
+  return 2;
+}
+
+// Only the trusted host imports this function. No account flag, environment
+// variable, local binding or browser login is accepted as platform identity.
+export async function runOwnerCommand(argv:string[], read:OwnerReader, directory:(scope:string)=>string) {
+  const args = [...argv];
+  if (!args.length || args.includes("--data-dir") || ["setup","finish-opening"].includes(args[0]!))
+    return ownerBlocked();
+  try {
+    return await withStoreOwner(read, owner => executeCommand(args,directory(owner.scope)));
+  } catch (error) { return ownerBlocked(error); }
+}
+
 export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
+  const {command,dataDir} = parseArgs(argv);
+  if (["check-product","check-json","check-excel","finish-opening"].includes(command))
+    return executeCommand(argv, dataDir);
+  if (!existsSync(pathsFor(dataDir).binding)) {
+    if (command === "store" || command === "publish-excel") {
+      const result = command === "store" ? {status:"unverified", code:"NO_LOCAL_AUTHORIZATION"} :
+        {status:"blocked", code:"STORE_NOT_CONNECTED"};
+      process.stdout.write(JSON.stringify(result)+"\n");
+      return 2;
+    }
+    if (command === "status") { process.stdout.write('{"bound":false}\n'); return 1; }
+    if (command === "logout") return 0;
+    if (command === "serve") { process.stderr.write("未绑定实例，请通过原账号核验。\n"); return 2; }
+  }
+  return ownerBlocked();
+}
+
+async function executeCommand(argv:string[], dataDir:string):Promise<number> {
   // Extract only the selector immediately following the workbook. A sheet name
   // is local data and must never be parsed as a flag or an adapter directory.
   let worksheet:string|undefined;
@@ -1831,7 +1917,7 @@ export async function runWorkbuddyAdapterCli(argv: string[]): Promise<number> {
     if(!worksheet?.trim() || worksheet.length>128 || worksheet.startsWith("--") || /[\p{Cc}]/u.test(worksheet))return 2;
     argv=[...argv.slice(0,3),...argv.slice(5)];
   }
-  const { command, dataDir } = parseArgs(argv);
+  const command = argv[0] ?? "serve";
   try {
     if(command==="find-store"){
       if(argv.length!==1)return 2;

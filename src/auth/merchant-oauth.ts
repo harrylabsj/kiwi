@@ -302,7 +302,12 @@ export class MerchantOAuthStore {
   private readonly now: () => string;
 
   private readonly onGrantRotation?: (previous:string,current:string)=>void;
-  constructor(options: { db: DatabaseSync; now?: () => string; onGrantRotation?:(previous:string,current:string)=>void }) {
+  // Version the lookup keys instead of rewriting, copying or reactivating
+  // pre-owner grants. Both access and refresh (and pending codes) are isolated.
+  private readonly grantDigest:(value:string)=>string;
+  constructor(options: { db: DatabaseSync; workBuddyOrigin?:string; now?: () => string; onGrantRotation?:(previous:string,current:string)=>void }) {
+    const origin=options.workBuddyOrigin;
+    this.grantDigest=origin ? value=>digestOf(JSON.stringify(["kiwi.workbuddy-grant.v1",origin,value])) : digestOf;
     this.onGrantRotation=options.onGrantRotation;
     this.db = options.db;
     this.now = options.now ?? (() => new Date().toISOString());
@@ -483,7 +488,7 @@ export class MerchantOAuthStore {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        digestOf(code),
+        this.grantDigest(code),
         input.client_id,
         input.redirect_uri,
         input.scope,
@@ -509,7 +514,7 @@ export class MerchantOAuthStore {
         code_challenge: string;
       }
     | undefined {
-    const digest = digestOf(code);
+    const digest = this.grantDigest(code);
     return inImmediateTransaction(this.db, () => {
       const row = this.db.prepare("SELECT * FROM oauth_codes WHERE code_digest = ?").get(digest) as
         | {
@@ -555,8 +560,8 @@ export class MerchantOAuthStore {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        digestOf(accessToken),
-        digestOf(refreshToken),
+        this.grantDigest(accessToken),
+        this.grantDigest(refreshToken),
         input.client_id,
         input.principal_id,
         input.merchant_id,
@@ -582,7 +587,7 @@ export class MerchantOAuthStore {
   getAccessGrant(accessToken: string): { token: OAuthTokenRow; reference: string } | undefined {
     const row = this.db
       .prepare("SELECT * FROM oauth_tokens WHERE access_digest = ?")
-      .get(digestOf(accessToken)) as
+      .get(this.grantDigest(accessToken)) as
       | {
           access_digest: string;
           client_id: string;
@@ -617,7 +622,7 @@ export class MerchantOAuthStore {
     refreshToken: string,
     expectedClientId?: string,
   ): { access_token: string; refresh_token: string; expires_in: number } | undefined {
-    const digest = digestOf(refreshToken);
+    const digest = this.grantDigest(refreshToken);
     const now = this.now();
     let prior:string|undefined;
     const issued=inImmediateTransaction(this.db, () => {
@@ -667,7 +672,7 @@ export class MerchantOAuthStore {
     // Only a committed rotation carries desktop continuity forward. Never
     // expose token bytes or let a local checkpoint failure lose the new pair.
     if(prior&&issued&&this.onGrantRotation){
-      try{this.onGrantRotation(grantReference(prior),grantReference(digestOf(issued.access_token)));}
+      try{this.onGrantRotation(grantReference(prior),grantReference(this.grantDigest(issued.access_token)));}
       catch{ /* Old evidence will no longer match. The owner can recheck. */ }
     }
     return issued;
@@ -675,7 +680,7 @@ export class MerchantOAuthStore {
 
   /** RFC 7009 撤销（access 或 refresh；幂等，未知 token 也视为成功）。 */
   revokeToken(token: string): void {
-    const digest = digestOf(token);
+    const digest = this.grantDigest(token);
     this.db
       .prepare(
         "UPDATE oauth_tokens SET revoked_at = ? WHERE revoked_at IS NULL AND (access_digest = ? OR refresh_digest = ?)",
@@ -685,7 +690,7 @@ export class MerchantOAuthStore {
 
   /** 该 token 属于哪个 client/merchant（撤销时同步忘掉记住的授权）。 */
   tokenOwner(token: string): { client_id: string; merchant_id: string } | undefined {
-    const digest = digestOf(token);
+    const digest = this.grantDigest(token);
     const row = this.db
       .prepare(
         "SELECT client_id, merchant_id FROM oauth_tokens WHERE access_digest = ? OR refresh_digest = ?",

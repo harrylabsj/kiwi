@@ -32,14 +32,14 @@ try {
   for (const file of inspectors) copyFileSync(new URL(file, deployment), join(stage, file));
   const meta = {
     name: "@harrylabsj/kiwi-workbuddy-adapter-candidate",
-    version: "0.2.109",
+    version: "0.2.110",
     private: true,
     type: "module",
     license: "Apache-2.0",
     bin: { "kiwi-workbuddy-adapter": "cli.mjs" },
     engines: { node: ">=22.19.0" },
-    exports: {"./opening-host":"./opening-host.mjs"},
-    files: ["cli.mjs", "opening-host.mjs", ...inspectors, "mcp-excel.json", "README.md", "LICENSE"],
+    exports: {"./opening-host":"./opening-host.mjs", "./opening-mcp":"./opening-mcp.mjs"},
+    files: ["cli.mjs", "opening-host.mjs", "opening-mcp.mjs", ...inspectors, "mcp-excel.json", "README.md", "LICENSE"],
   };
   const guide = readFileSync(new URL("skills/kiwi-store/SKILL.md", import.meta.url), "utf8");
   const header = guide.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
@@ -72,10 +72,16 @@ try {
     entryPoints:[fileURLToPath(new URL("opening-host.mjs",import.meta.url))],
     outfile:join(stage,"opening-host.mjs"), bundle:true,platform:"node",target:"node22.19",format:"esm",
   });
+  await build({
+    absWorkingDir: repo,
+    entryPoints: [fileURLToPath(new URL("opening-mcp.mjs", import.meta.url))],
+    outfile: join(stage, "opening-mcp.mjs"), bundle: true, platform: "node", target: "node22.19", format: "esm",
+    banner: { js: 'import { createRequire as createMcpRequire } from "node:module"; const require = createMcpRequire(import.meta.url);' },
+  });
   // A stand-alone skill must start without the checkout or global npm modules.
   execFileSync(process.execPath, [
     "--no-global-search-paths", "--input-type=module", "--eval",
-    'await import("./cli.mjs"); const h = await import("./opening-host.mjs"); if(typeof h.createWorkBuddyStoreHost !== "function") throw Error("Missing store entry");',
+    'await import("./cli.mjs"); await import("./opening-mcp.mjs"); const h = await import("./opening-host.mjs"); if(typeof h.createWorkBuddyStoreHost !== "function") throw Error("Missing store entry");',
   ], { cwd: stage, env: { ...process.env, NODE_PATH: "", NODE_OPTIONS: "" } });
   chmodSync(join(stage, "cli.mjs"), 0o755);
   execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--json"], {
@@ -94,7 +100,13 @@ try {
     const relative="references/"+name+".md";
     copyFileSync(fileURLToPath(new URL("skills/kiwi-store/"+relative,import.meta.url)),join(skill,relative));
   }
-  copyFileSync(join(stage, "cli.mjs"), join(skill, "scripts/merchant.mjs"));
+  // The model-visible script executes the guarded CLI only. Do not export
+  // private host factories or allow the skill to supply an identity reader.
+  await build({
+    stdin:{contents:'import "./src/workbuddy-adapter/cli.ts";',resolveDir:repo},
+    outfile:join(skill,"scripts/merchant.mjs"),bundle:true,platform:"node",target:"node22.19",format:"esm",
+    legalComments:"inline",
+  });
   copyFileSync(join(repo, "LICENSE"), join(skill, "LICENSE"));
   const archive = "kiwi-store-" + meta.version + ".zip";
   execFileSync("zip", ["-q", "-X", "-r", join(stage, archive), "SKILL.md", "scripts", "references", "LICENSE"], { cwd: skill });
