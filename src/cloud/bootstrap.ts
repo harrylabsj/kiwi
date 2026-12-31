@@ -181,6 +181,7 @@ import {
 } from "./config.js";
 import { createChallengeResponder } from "./binding/runtime-challenge.js";
 import type { BindingChallengeStore } from "./binding/proofs.js";
+import { createSingleItem } from "./single-item.js";
 import { originalClaimHandler } from "./original-claim.js";
 import { createCloudRouter, type CloudRequestListener } from "./http-router.js";
 import {
@@ -2400,6 +2401,20 @@ export async function bootstrapCloudRuntime(
       },
     } } : {}),
   });
+  const itemEnv = options.env ?? process.env;
+  const itemGrant = itemEnv.KIWI_WORKBUDDY_SINGLE_ITEM_GRANT;
+  // Keep this one-SKU capability outside the general Excel/MCP scope set.
+  const singleItem = itemGrant && !installed && !config.workbuddyOpening && !config.sample &&
+    directConnection && filePublication?.visibility && productsFilePath && config.a2aAuth.mode === "signature" &&
+    assembly.serverOptions.checkWorkBuddyOwner && isWorkbuddyAppOrigin(new URL(config.publicOrigin))
+    ? createSingleItem({
+        grant:itemGrant,appId:itemEnv.KIWI_WORKBUDDY_ORIGINAL_APP_ID ?? "",
+        account:itemEnv.KIWI_WORKBUDDY_ORIGINAL_ACCOUNT_SCOPE ?? "", actor:profile.agent_id,
+        origin:config.publicOrigin,connection:directConnection,visibility:filePublication.visibility,
+        publisher:createProductPublisher({merchantId:profile.owner_id,dataDir:config.dataDir,
+          productsFile:productsFilePath,publication:filePublication,refreshRules:marketplacePlatforms,
+          operating:()=>serviceState.state==="OPERATING"}),
+      }) : undefined;
   const router = createCloudRouter({
     a2aHandler: core.server.handler(),
     merchantHandler: merchantHandler.handler,
@@ -2421,7 +2436,7 @@ export async function bootstrapCloudRuntime(
     automaticOpening:!!installed,
     ...(!installed && !config.workbuddyOpening && directConnection && assembly.serverOptions.checkWorkBuddyOwner
       ? { originalClaim: originalClaimHandler(assembly.serverOptions.checkWorkBuddyOwner, directConnection,
-          nonce => ({...instanceProof(nonce), publicKeyPem: signingIdentity.publicKeyPem})) }
+          nonce => ({...instanceProof(nonce), publicKeyPem: signingIdentity.publicKeyPem}), singleItem) }
       : {}),
     readiness,
     a2aPaths: [CLOUD_A2A_PATH],

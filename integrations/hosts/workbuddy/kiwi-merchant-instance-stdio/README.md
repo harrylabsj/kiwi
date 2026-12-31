@@ -580,3 +580,9 @@ WorkBuddy 会话 shell 提供 `CODEBUDDY_SESSION_ID`；命令不接受会话、�
 本地验证使用 `npm run build` 后的 `node scripts/verify-original-claim.mjs`。该脚本使用临时账号、本地 Catalog 和运行时，模拟平台证明与本人确认。正式环境须单独接入可信来源，不可复用测试签发方。
 
 会话内确认独立等待 5 分钟。调用方需为整个操作预留前置核验和确认后复核时间，支持取消。取消、超时、主动拒绝分别返回 CLAIM_CANCELLED、CLAIM_REVIEW_EXPIRED、AUTHORIZATION_DENIED。确认时重新验证账号、应用、公钥和申请。不同阶段不延长已有签名的有效期。返回 expired 时只读查询不写入。须经店主重新确认、核实原实例及目录未绑定后才签发 renew 操作。运行 node scripts/verify-original-claim.mjs --expired 可验证过期续办。
+
+### 已绑定原应用的单商品验收
+
+此能力默认关闭。仅在原应用的私有宿主提供固定的 `singleItemSku` 且运行时设置匹配的 `KIWI_WORKBUDDY_SINGLE_ITEM_GRANT` 时使用。值为按顺序包含 `kiwi.single-item.v1`、原站 origin、应用 ID、账号范围摘要、商家 ID、目录 agent ID、绑定 ID、实例公钥指纹和 SKU 的数组的 JCS SHA-256 摘要（含 sha256: 前缀）。部署侧独立核对以上字段。摘要不代替每次请求的店主签名。验收结束移除该设置。不得打开通用 Excel 发布权限。
+
+`node scripts/verify-original-claim.mjs --single-item` 在隔离的真实目录中检查签名、单商品上架、公开搜索和撤下。

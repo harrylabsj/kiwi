@@ -1,7 +1,7 @@
 // Original application commands use signed host requests. Catalog retains the owner session,
 // and stay scoped to the verified target. No private provider comes from MCP.
 import { randomBytes, verify, createHash, createPublicKey } from "node:crypto";
-import { reviewClaim } from "./claim-review.mjs";
+import { reviewClaim, reviewItem } from "./claim-review.mjs";
 
 const blocked = (code) => ({ status: "blocked", code });
 const pending = { status: "pending", code: "CHECK_ORIGINAL_CLAIM" };
@@ -166,6 +166,51 @@ export function createOriginalClaim(p) {
       };
       await proveInstance(runtime, target);
       const before = await status();
+      const action = conversation?.itemAction;
+      if (action) {
+        const sku = p.singleItemSku;
+        requireClaim(
+          before === "verified" &&
+            validId(sku) &&
+            ["item_status", "item_publish", "item_withdraw"].includes(action),
+          "ITEM_SCOPE_REQUIRED",
+        );
+        const unknown = { status: "unknown", code: "CHECK_ORIGINAL_LISTING" };
+        const item = await runtime("item_status", { sku });
+        if (
+          item.status !== "verified" ||
+          item.sku !== sku ||
+          !digest(item.revision) ||
+          !["UNLISTED", "ACTIVE", "WITHDRAWN"].includes(item.state)
+        )
+          return unknown;
+        await recheck();
+        if (action === "item_status") return { status: "verified", sku, state: item.state };
+        const publish = action === "item_publish";
+        requireClaim(
+          item.state === (publish ? "UNLISTED" : "ACTIVE") &&
+            (!publish ||
+              [item.title, item.category].every((v) => typeof v === "string" && v.trim())),
+          "PRODUCT_NOT_READY",
+        );
+        signal = deadline(300000);
+        const decision = await reviewItem(target, conversation, signal, item, publish);
+        if (decision !== "approved") return blocked(decision);
+        signal.throwIfAborted();
+        signal = deadline(120000);
+        await recheck();
+        await proveInstance(runtime, target);
+        if ((await status()) !== "verified") return unknown;
+        signal.throwIfAborted();
+        const result = await runtime(action, { sku, expected_revision: item.revision }).catch(
+          () => null,
+        );
+        return result?.status === "succeeded" &&
+          result.sku === sku &&
+          result.state === (publish ? "ACTIVE" : "WITHDRAWN")
+          ? { status: "succeeded", sku, state: result.state }
+          : unknown;
+      }
       if (before === "verified" || before === "binding_pending") return await finish(before);
       if (readOnly && before === "expired")
         return { status: "expired", code: "OWNER_REVIEW_REQUIRED" };

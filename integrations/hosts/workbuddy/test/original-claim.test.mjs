@@ -30,6 +30,7 @@ async function setup(t, opts = {}) {
     switched = false,
     promptError;
   const provider = {
+    singleItemSku: opts.item ? "QA01" : undefined,
     authorityKey: publicKey,
     async currentOwner() {
       return {
@@ -74,9 +75,23 @@ async function setup(t, opts = {}) {
         : { state: "absent" };
     },
     async runtime(_, path, body) {
+      if (path === "item_status")
+        return {
+          status: "verified",
+          sku: "QA01",
+          title: "工具盒",
+          category: "五金",
+          revision: target.cardDigest,
+          state: "UNLISTED",
+        };
+      if (path === "item_publish") {
+        counts.stage++;
+        assert.deepEqual(body, { sku: "QA01", expected_revision: target.cardDigest });
+        return { status: "succeeded", state: "ACTIVE", sku: "QA01" };
+      }
       if (path === "instance") {
         const expires = Date.now() + 60000,
-          version = "0.12.55";
+          version = "0.12.56";
         const message = [
           "kiwi.original-instance.v1",
           target.origin,
@@ -161,7 +176,7 @@ async function setup(t, opts = {}) {
         assert.equal(params.url, undefined);
         assert.match(params.message, /验收店 <QA>/);
         if (opts.state === "expired") assert.match(params.message, /上次申请已过期/);
-        assert.match(params.message, /分享码/);
+        assert.match(params.message, opts.item ? /QA01/ : /分享码/);
         assert.doesNotMatch(params.message, /sharecode=|user_code|127\.0\.0\.1|https?:/);
         assert.deepEqual(params.requestedSchema.required, ["decision"]);
         assert.equal(params.requestedSchema.properties.decision.default, undefined);
@@ -174,7 +189,12 @@ async function setup(t, opts = {}) {
         return {
           action: "accept",
           content: {
-            decision: opts.no ? "暂不认领" : "确认认领并发布名片",
+            decision:
+              opts.item && !opts.wrong
+                ? "确认上架单件商品"
+                : opts.no
+                  ? "暂不认领"
+                  : "确认认领并发布名片",
             ...(opts.extra ? { other: true } : {}),
           },
         };
@@ -267,3 +287,15 @@ test("拒绝过期续办不提交", async (t) => {
   assert.equal((await call(claim)).code, "AUTHORIZATION_DENIED");
   assert.equal(counts.begin + counts.grant, 0);
 });
+
+for (const flag of ["unsupported", "switch", "deny", "untrusted", "wrong", "extra", "ok"]) {
+  test("仅会话内店主可授权指定单品 " + flag, async (t) => {
+    const { call, counts } = await setup(t, { state: "published", item: true, [flag]: true });
+    const name = "kiwi_publish_single_item";
+    assert.equal((await call(name, { sku: "OTHER" })).code, "INVALID_CLAIM_REQUEST");
+    assert.equal((await call(name, { confirm: true })).code, "INVALID_CLAIM_REQUEST");
+    assert.equal((await call("kiwi_check_single_item")).state, "UNLISTED");
+    assert.equal((await call(name)).status, flag === "ok" ? "succeeded" : "blocked");
+    assert.equal(counts.stage, flag === "ok" ? 1 : 0);
+  });
+}

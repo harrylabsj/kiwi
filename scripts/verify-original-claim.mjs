@@ -26,6 +26,13 @@ import { runtimePublicKey } from "../dist/cloud/catalog-client.js";
 import { contentDigest } from "../dist/negotiation/jcs.js";
 import { buildAgentCard } from "../dist/a2a/server/card.js";
 
+import { createSingleItem } from "../dist/cloud/single-item.js";
+import { createProductPublisher } from "../dist/cloud/merchant-excel.js";
+import { createFileListingPublicationService } from "../dist/cloud/file-listing-publication.js";
+const single = process.argv.includes("--single-item");
+const sku = "QA1230",
+  owner = "original-owner";
+let handleItem;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const cwd = resolve(process.env.KIWI_CATALOG_REPO ?? join(repo, "../kiwi-catalog"));
 const python = process.env.KIWI_CATALOG_PYTHON ?? join(cwd, ".venv/bin/python");
@@ -123,7 +130,30 @@ function account(path, body) {
 const merchantId = account("/v1/accounts/me").merchant_id;
 config.claimFixture.pins[merchantId] = { [origin]: keyThumbprint };
 const products = join(root, "products.json");
-const retained = JSON.stringify({ products: [{ sku: "QA1230", title: "仅验收，不销售" }] });
+const retained = JSON.stringify(
+  single
+    ? {
+        schema_version: "0.1.2",
+        runtime_owner_id: owner,
+        merchant_id: merchantId,
+        source: "merchant_upload",
+        generated_at: new Date().toISOString(),
+        products: [
+          {
+            sku,
+            title: "蓝杉工具盒",
+            category: "五金工具/工具箱",
+            currency: "CNY",
+            unit: "piece",
+            price: 29.9,
+            updated_at: new Date().toISOString(),
+            valid_until: new Date(Date.now() + 86400000).toISOString(),
+            status: "active",
+          },
+        ],
+      }
+    : { products: [{ sku: "QA1230", title: "仅验收，不销售" }] },
+);
 writeFileSync(products, retained, { mode: 0o600 });
 const renewal = process.argv.includes("--expired");
 const create = (now = () => new Date()) =>
@@ -166,21 +196,26 @@ const listener = createServer((req, res) => {
   assert.equal(req.url, CLAIM_PATH);
   assert.equal(req.headers.cookie, undefined);
   assert.equal(req.headers["x-share-code"], config.claimFixture.testAccess);
-  originalClaimHandler(gate, service, (nonce) => {
-    const expires = Date.now() + 60000,
-      version = "0.12.55";
-    const message = ["kiwi.original-instance.v1", origin, keyThumbprint, version, nonce, expires];
-    return {
-      origin,
-      thumbprint: keyThumbprint,
-      version,
-      expires,
-      publicKeyPem: raw.publicKeyPem,
-      signature: sign(null, Buffer.from(JSON.stringify(message)), raw.privateKeyPem).toString(
-        "hex",
-      ),
-    };
-  })(req, res);
+  originalClaimHandler(
+    gate,
+    service,
+    (nonce) => {
+      const expires = Date.now() + 60000,
+        version = "0.12.56";
+      const message = ["kiwi.original-instance.v1", origin, keyThumbprint, version, nonce, expires];
+      return {
+        origin,
+        thumbprint: keyThumbprint,
+        version,
+        expires,
+        publicKeyPem: raw.publicKeyPem,
+        signature: sign(null, Buffer.from(JSON.stringify(message)), raw.privateKeyPem).toString(
+          "hex",
+        ),
+      };
+    },
+    handleItem,
+  )(req, res);
 });
 listener.listen(0, "127.0.0.1");
 await once(listener, "listening");
@@ -204,6 +239,7 @@ const transport = signedClaimTransport({
   },
 });
 const server = createClaimMcpServer({
+  singleItemSku: single ? sku : undefined,
   authorityKey: authority.publicKey,
   async currentOwner() {
     return {
@@ -266,6 +302,15 @@ client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
   assert.equal(params.mode, "form");
   assert.equal(params.url, undefined);
   assert.ok(params.message.includes(card.name));
+  if (params.message.includes("SKU：")) {
+    assert.ok(params.message.includes(sku));
+    return {
+      action: "accept",
+      content: {
+        decision: params.message.includes("上架") ? "确认上架单件商品" : "确认撤下单件商品",
+      },
+    };
+  }
   assert.equal(begins, 0);
   approvalCount++;
   return { action: "accept", content: { decision: "确认认领并发布名片" } };
@@ -318,6 +363,75 @@ try {
   const publicCard = dispatch("GET", "/v1/agents/" + binding.agentId + "/agent-card.json");
   assert.equal(publicCard.status, 200);
   assert.equal(JSON.parse(publicCard.text).name, card.name);
+  if (single) {
+    await assert.rejects(transport(target, "item_status", { sku }));
+    const opts = { dataDir: root, productsFile: products, operating: () => true };
+    const publication = createFileListingPublicationService({
+      ...opts,
+      profile: { owner_id: owner },
+      catalogUrl: catalog,
+      publicOrigin: origin,
+      discoveryOnly: true,
+      fetchImpl,
+    });
+    const publisher = createProductPublisher({
+      ...opts,
+      merchantId: owner,
+      publication,
+      refreshRules: async () => [],
+    });
+    handleItem = createSingleItem({
+      grant: contentDigest([
+        "kiwi.single-item.v1",
+        origin,
+        target.appId,
+        target.accountScope,
+        merchantId,
+        binding.agentId,
+        binding.bindingId,
+        keyThumbprint,
+        sku,
+      ]),
+      appId: target.appId,
+      account: target.accountScope,
+      origin,
+      actor: owner,
+      connection: service,
+      publisher,
+      visibility: publication.visibility,
+    });
+    assert.equal((await transport(target, "item_status", { sku: "other" })).status, "blocked");
+    assert.equal(
+      (await transport(target, "item_publish", { sku, expected_revision: contentDigest([]) }))
+        .status,
+      "blocked",
+    );
+    const search = () => {
+      const r = dispatch(
+        "GET",
+        "/v1/listings/search?q=" +
+          encodeURIComponent("蓝杉工具盒") +
+          "&listing_type=product&limit=50",
+      );
+      assert.equal(r.status, 200);
+      return r.text.includes("蓝杉工具盒");
+    };
+    assert.equal(search(), false);
+    for (const [action, state] of [
+      ["check", "UNLISTED"],
+      ["publish", "ACTIVE"],
+      ["withdraw", "WITHDRAWN"],
+    ]) {
+      const result = await call("kiwi_" + action + "_single_item");
+      assert.deepEqual(result, {
+        status: action === "check" ? "verified" : "succeeded",
+        sku,
+        state,
+      });
+      assert.equal(search(), state === "ACTIVE");
+    }
+    console.log("PASS signed single item, public search and withdrawal");
+  }
   console.log(
     "PASS original application, one approval, automatic binding, public card, restart and replay",
   );
