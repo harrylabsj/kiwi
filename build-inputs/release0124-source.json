@@ -4790,7 +4790,7 @@
     },
     {
       "path": "portfolio-products.json",
-      "sha256": "sha256:cc41bdbc001b0cd6beeaeaa7125d4e8b61c80e9547f808b6c67d7654009d0df9"
+      "sha256": "sha256:4dcd67286afe79e1aa18218090cafd2a0e22e8ae45aaacaea7f390ea9dcde20b"
     },
     {
       "path": "portfolio.lock.json",
@@ -6194,7 +6194,7 @@
     },
     {
       "path": "src/buyer-core/open-inquiry-signer.ts",
-      "sha256": "sha256:ef0344d0e4cdc3ea40728f1f8ceb27cfaf613ca9c743986b6baead07bb9298cf"
+      "sha256": "sha256:23d7d98d71b640167be312aaadd4103c02fc2c8aee166d32871a6d3a476b6695"
     },
     {
       "path": "src/buyer-core/procurement/cases.ts",
@@ -8698,9 +8698,9 @@
     },
     {
       "path": "supply-chain.sbom.json",
-      "sha256": "sha256:3a373a1a71a290c29861ce0dd899b4db7df2d94cd44dc6a491d8ebb174226073",
+      "sha256": "sha256:b63b169026bdd3591799f25ce328aa816c18a90564680881cbd01f1cbf761d40",
       "digest_policy": "generated-SBOM-only-generated_at-excluded",
-      "raw_sha256": "sha256:cc2b992baec52ef4417766e0ee058909e94be8091107b9b6a8ca5e93eca5cfa6"
+      "raw_sha256": "sha256:47f680c2bd970332984cfcc210458d962c3ed303ce6f8cffebea3c85b31d3693"
     },
     {
       "path": "tests/a-handoff-intent-binding.test.ts",
@@ -10744,7 +10744,7 @@
     },
     {
       "path": "tests/open-inquiry-signer.test.ts",
-      "sha256": "sha256:25c951ecdb42ef730810a496c9089c25b0d3c546b0c441ee649fa55a571e2c37"
+      "sha256": "sha256:5abbc32131d6849c11f2ecc7f7ebd43decbf41eb648692fd4d142de4bc0c2394"
     },
     {
       "path": "tests/open-inquiry-source.test.ts",

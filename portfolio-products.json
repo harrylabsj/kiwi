@@ -1,6 +1,6 @@
 {
   "schema": "kiwi.portfolio.products.v1",
-  "snapshot_date": "2026-12-30",
+  "snapshot_date": "2026-12-31",
   "version_policy": "Versions remain independent by product. The portfolio release bundle binds each available source commit, package version, candidate artifact hash, and external approval state.",
   "products": [
     {

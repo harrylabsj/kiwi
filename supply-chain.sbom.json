@@ -72,13 +72,13 @@
   ],
   "artifact": {
     "name": "harrylabsj-kiwi-0.12.55.tgz",
-    "sha256": "3714a4ad1ef6814ee2357298ecec132a7d18c1d93b9f6f7614707f029c7ff813",
-    "bytes": 4168434
+    "sha256": "7e0be2ddd291cbd8a6ecbf81d83713ed0978c7dc90cb75a98835f35e88960f03",
+    "bytes": 4168550
   },
   "mcp_protocol_versions": [
     "2024-11-05",
     "2025-06-18",
     "2025-11-25"
   ],
-  "generated_at": "2026-12-30T23:24:25.205Z"
+  "generated_at": "2026-12-31T00:02:48.608Z"
 }

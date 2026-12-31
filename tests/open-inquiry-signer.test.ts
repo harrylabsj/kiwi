@@ -16,7 +16,7 @@
  * 商家侧任务所有权绑定在自证会话公钥上，所以：
  *   - 不同 (principal, buyerAgentId) 必须拿到不同密钥（同机多买家不共用身份）；
  *   - 同一主体重启必须拿回同一密钥（否则读不回自己的旧任务）；
- *   - 并发首启绝不互相覆盖（linkSync 原子发布，输家读赢家）——用真实子进程竞速；
+ *   - 并发首启绝不互相覆盖（同级目录原子发布，输家读赢家）——用真实子进程竞速；
  *   - 恢复后同一主体能读自己的旧任务，他人不能；重放原样请求仍被拒。
  */
 import { spawn } from "node:child_process";
@@ -82,6 +82,28 @@ describe("open-inquiry session key ownership", () => {
     expect(statSync(path.dirname(keyFileOf(dataDir, "principal-A", "buyer-1"))).mode & 0o777).toBe(0o700);
   });
 
+  it("旧版硬链接被拒后留下空目录时可以恢复，已损坏的身份不得覆盖", () => {
+    const dataDir = scratch("retry");
+    const dir = scopeDirOf(dataDir, "principal-D", "buyer-retry");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const signer = loadOpenInquirySigner(dataDir, "principal-D", "buyer-retry");
+    expect(loadOpenInquirySigner(dataDir, "principal-D", "buyer-retry").keyid).toBe(signer.keyid);
+    const file = keyFileOf(dataDir, "principal-D", "buyer-retry");
+    writeFileSync(file, "broken");
+    expect(() => loadOpenInquirySigner(dataDir, "principal-D", "buyer-retry")).toThrow();
+    expect(readFileSync(file, "utf8")).toBe("broken");
+  });
+
+  it("非空目录缺失身份时停止，保留原目录并清理本次暂存目录", () => {
+    const dataDir = scratch("partial");
+    const dir = scopeDirOf(dataDir, "principal-E", "buyer-partial");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dir, "unrelated"), "keep");
+    expect(() => loadOpenInquirySigner(dataDir, "principal-E", "buyer-partial")).toThrow();
+    expect(readdirSync(dir)).toEqual(["unrelated"]);
+    expect(readdirSync(path.dirname(dir))).toEqual([path.basename(dir)]);
+  });
+
   it("并发首启：8 个真实子进程竞速后全部拿到同一密钥，无覆盖、无临时文件残留", async () => {
     const work = scratch("concurrent");
     const dataDir = path.join(work, "state");
@@ -125,6 +147,7 @@ process.stdout.write(loadOpenInquirySigner(dataDir, principal, buyerAgentId).key
     expect(new Set(outputs).size).toBe(1);
     const stored = JSON.parse(readFileSync(keyFileOf(dataDir, "principal-C", "buyer-race"), "utf8")) as { publicKeyRaw: string };
     expect(outputs[0]).toBe(selfCertifyingKeyid(stored.publicKeyRaw));
+    expect(readdirSync(path.join(dataDir, "open-inquiry-sessions"))).toHaveLength(1);
     expect(readdirSync(path.dirname(keyFileOf(dataDir, "principal-C", "buyer-race")))
       .filter((name) => name.startsWith(".signing-"))).toEqual([]);
     expect(loadOpenInquirySigner(dataDir, "principal-C", "buyer-race").keyid).toBe(outputs[0]);
