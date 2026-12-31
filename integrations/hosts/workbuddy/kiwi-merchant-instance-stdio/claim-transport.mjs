@@ -21,7 +21,17 @@ export function signedClaimTransport({
     requireValid(
       typeof origin === "string" &&
         /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.app\.workbuddy\.host$/.test(origin) &&
-        ["instance", "status", "reference", "begin", "renew", "handoff"].includes(action) &&
+        [
+          "instance",
+          "status",
+          "reference",
+          "begin",
+          "renew",
+          "handoff",
+          "item_status",
+          "item_publish",
+          "item_withdraw",
+        ].includes(action) &&
         (await currentAccount()) === scope,
     );
     const access = await readAccess(target, signal);

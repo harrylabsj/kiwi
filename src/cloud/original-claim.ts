@@ -12,6 +12,7 @@ export function originalClaimHandler(
   check: WorkBuddyCheck,
   service: MerchantConnectionService,
   prove: (nonce: string) => object,
+  singleItem?: (request: Record<string, unknown>) => Promise<Record<string, unknown>>,
 ): CloudRequestListener {
   let starting = false;
   return async (req, res) => {
@@ -39,6 +40,8 @@ export function originalClaimHandler(
       const data = JSON.parse(raw);
       if (!data || typeof data !== "object" || Array.isArray(data) || JSON.stringify(data) !== raw)
         return deny();
+      if (singleItem && ["item_status", "item_publish", "item_withdraw"].includes(data.action))
+        return send(200, await singleItem(data));
       const only = (...keys: string[]) =>
         Object.keys(data).length === keys.length + 1 && keys.every((k) => Object.hasOwn(data, k));
       if (

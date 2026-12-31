@@ -101,3 +101,5 @@ CSV 不传 worksheet，直接沿用商家指定的文件。Excel 指定某张工
 - 店主明确说“取消首批上架，保留店铺”时，已提交部署的原单由可信宿主使用 cancelFirstWorkbook，无需重选文件或输入编号。仅在收到 cancelled 和 uploaded 为 false 后报告已撤回未发出的商品任务。只取消上架不撤销店铺、不撤销登录授权。若商家只是询问，禁止取消或再次请求授权。
 - 仅当店主明确要求继续原店且这次不上架时，由可信宿主使用 resumeStoreOnly。FIRST_WORKBOOK_PENDING 代表首批仍在等待，只有明确要求取消才撤回并继续。opening_in_progress 时沿用当前任务。若已拒绝过授权，须有新的明确意图才能再次展示原店授权页，此次不会自动发布商品。收到店铺回执再报告状态。手动持有旧选单的兼容流程可用 `node scripts/merchant.mjs cancel-opening-excel` 追加原 selection，禁止要求商家抄写。
 - ALREADY_DISPATCHED 表示已经进入发送阶段，只查原回执，不能说已撤回或未上架。SELECTION_NOT_ACTIVE 只说明本机未找到有效选单，不能证明有没有发出。OPENING_EXPIRED 时先用 store 查原店。若没有本机授权，先核实原账号，店主明确要求后再用 kiwi_authorize_original_store，不重提部署，不恢复过期文件。新表仅按新的明确发布要求办理。
+
+仅当已绑定原店的受信宿主提供单件验收工具时，使用无参数的 `kiwi_check_single_item` 查询预设商品。店主明确要求上架或撤下时分别调用无参数的 `kiwi_publish_single_item` 或 `kiwi_withdraw_single_item`，由店主在会话中逐次核对确认。缺少可信确认能力时停止，不代答、不打开网页、不扩大授权。结果未知时仅查询，不自动重发。
